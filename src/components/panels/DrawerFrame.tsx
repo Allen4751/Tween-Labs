@@ -1,0 +1,65 @@
+import React, { useEffect, useRef } from 'react';
+import { X } from 'lucide-react';
+
+interface DrawerFrameProps {
+  title: string;
+  subtitle?: string;
+  onClose: () => void;
+  widthClass?: string;
+  ignoreOutside?: boolean;
+  children: React.ReactNode;
+}
+
+export const DrawerFrame: React.FC<DrawerFrameProps> = ({
+  title,
+  subtitle,
+  onClose,
+  widthClass = 'sm:w-[410px]',
+  ignoreOutside = false,
+  children,
+}) => {
+  const boxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (ignoreOutside) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (boxRef.current && boxRef.current.contains(target)) return;
+      if (target.closest('[data-drawer-btn]')) return;
+      onClose();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [onClose, ignoreOutside]);
+
+  return (
+    <div
+      ref={boxRef}
+      className={`fixed inset-x-2 sm:inset-x-auto sm:right-4 bottom-[162px] sm:bottom-[178px] z-40 w-auto ${widthClass} max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-220px)] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden`}
+    >
+      <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0 gap-2">
+        <div className="min-w-0">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white truncate">{title}</h3>
+          {subtitle && <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{subtitle}</p>}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close panel"
+          className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-slate-500 cursor-pointer shrink-0"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+      <div className="p-3.5 sm:p-4 overflow-y-auto studio-scroll space-y-3 text-xs">{children}</div>
+    </div>
+  );
+};

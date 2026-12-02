@@ -1,0 +1,481 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  Crosshair,
+  FlipHorizontal2,
+  FlipVertical2,
+  Frame,
+  Group,
+  Layers,
+  Maximize,
+  SlidersHorizontal,
+  Trash2,
+  Ungroup,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type { BrushId, EngineSnapshot } from '../types/studio';
+import type { StudioEngine } from '../engine/studioEngine';
+
+interface CanvasStageProps {
+  engine: StudioEngine;
+  snap: EngineSnapshot;
+}
+
+const BRUSHES: { id: BrushId; label: string }[] = [
+  { id: 'round', label: 'Round' },
+  { id: 'pencil', label: 'Pencil' },
+  { id: 'soft', label: 'Soft' },
+  { id: 'chalk', label: 'Chalk' },
+  { id: 'chisel', label: 'Chisel' },
+  { id: 'calli', label: 'Calligraphy' },
+];
+
+export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
+  const viewRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const paperRef = useRef<HTMLCanvasElement>(null);
+  const compRef = useRef<HTMLCanvasElement>(null);
+  const onionRef = useRef<HTMLCanvasElement>(null);
+  const liveRef = useRef<HTMLCanvasElement>(null);
+  const uiRef = useRef<HTMLCanvasElement>(null);
+
+  const [onionPopOpen, setOnionPopOpen] = useState(false);
+  const onionPopRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!viewRef.current || !stageRef.current || !paperRef.current || !compRef.current || !onionRef.current || !liveRef.current || !uiRef.current) {
+      return;
+    }
+    engine.attachCanvases({
+      view: viewRef.current,
+      stage: stageRef.current,
+      paper: paperRef.current,
+      comp: compRef.current,
+      onionC: onionRef.current,
+      live: liveRef.current,
+      uiC: uiRef.current,
+      wave: null,
+    });
+  }, [engine]);
+
+  useEffect(() => {
+    const el = viewRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        engine.zoomStep(e.deltaY < 0 ? 1.1 : 0.9, e.clientX, e.clientY);
+      } else {
+        engine.panX -= e.deltaX;
+        engine.panY -= e.deltaY;
+        engine.applyTx();
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [engine]);
+
+  useEffect(() => {
+    const onResize = () => engine.fitZoom();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [engine]);
+
+  useEffect(() => {
+    if (!onionPopOpen) return;
+    const onDoc = (e: PointerEvent) => {
+      if (onionPopRef.current && !onionPopRef.current.contains(e.target as Node)) setOnionPopOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOnionPopOpen(false);
+    };
+    document.addEventListener('pointerdown', onDoc, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDoc, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [onionPopOpen]);
+
+  const hasDockedSelection = snap.hasSelection && !!snap.selection && !snap.playing;
+  const showBrushOpts = !hasDockedSelection && ['pen', 'eraser', 'line', 'rect', 'ellipse'].includes(snap.tool);
+  const showShapeFill = !hasDockedSelection && ['rect', 'ellipse'].includes(snap.tool);
+
+  const toolHint =
+    !hasDockedSelection && !showBrushOpts
+      ? snap.tool === 'fill'
+        ? 'Paint Bucket: click any region to fill'
+        : snap.tool === 'pick'
+          ? 'Eyedropper: click stage to sample color'
+          : snap.tool === 'text'
+            ? 'Text Tool: click stage to insert caption'
+            : snap.tool === 'hand'
+              ? 'Pan: drag canvas (or hold Space)'
+              : snap.tool === 'lasso'
+                ? 'Lasso: draw around strokes to lift & edit'
+                : snap.tool === 'marq'
+                  ? 'Marquee: drag box to lift & edit'
+                  : 'Select: click an object or drag box'
+      : null;
+
+  const pickingLabel =
+    snap.pickingMode === 'pivot'
+      ? 'Click anywhere on canvas to set rotation pivot'
+      : snap.pickingMode === 'cam'
+        ? 'Drag anywhere on canvas to position camera focus'
+        : snap.pickingMode === 'loop'
+          ? 'Drag a rectangle around the art you want to loop-tween'
+          : snap.pickingMode === 'lip'
+            ? 'Click on canvas where the mouth should be placed'
+            : null;
+
+  const dockedBtn =
+    'inline-flex items-center justify-center gap-1 h-7 px-2 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer transition shrink-0';
+
+  return (
+    <div className="flex-1 min-w-0 flex flex-col bg-slate-100 dark:bg-[#141519] relative overflow-hidden">
+      {/* Docked Top Context & Tool Options Bar (glued above viewport) */}
+      <div className="min-h-10 px-2 sm:px-3 py-1 flex flex-wrap items-center gap-1.5 sm:gap-2 bg-white dark:bg-[#1c1e24] border-b border-slate-200 dark:border-slate-800 text-xs shrink-0 select-none z-10">
+        {hasDockedSelection && snap.selection ? (
+          <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0">
+            <span className="hidden lg:inline-flex items-center px-1.5 h-6 rounded bg-[#e8472f]/12 text-[#e8472f] text-[10px] font-bold uppercase tracking-wider shrink-0">
+              {snap.selection.isGroup
+                ? `${snap.selection.kidCount} items`
+                : snap.selection.hasText
+                  ? 'Text'
+                  : snap.selection.hasShape
+                    ? 'Shape'
+                    : 'Object'}
+            </span>
+            <input
+              type="text"
+              value={snap.selection.objectName}
+              onChange={(e) => engine.setSelectionName(e.target.value)}
+              aria-label="Object name"
+              className="w-24 sm:w-32 h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-[#e8472f]"
+            />
+            <button
+              type="button"
+              onClick={() => engine.flipSelection('h')}
+              className={dockedBtn}
+              title="Flip horizontal"
+            >
+              <FlipHorizontal2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.flipSelection('v')}
+              className={dockedBtn}
+              title="Flip vertical"
+            >
+              <FlipVertical2 className="w-3.5 h-3.5" />
+            </button>
+            {snap.selection.isGroup && snap.selection.isTempGroup && (
+              <button type="button" onClick={() => engine.groupSelection()} className={dockedBtn} title="Group (Ctrl+G)">
+                <Group className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Group</span>
+              </button>
+            )}
+            {snap.selection.isGroup && (
+              <button type="button" onClick={() => engine.ungroupSelection()} className={dockedBtn} title="Ungroup (Ctrl+Shift+G)">
+                <Ungroup className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Ungroup</span>
+              </button>
+            )}
+            <button type="button" onClick={() => engine.duplicateSelection()} className={dockedBtn} title="Duplicate (Ctrl+D)">
+              <Copy className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Duplicate</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.deleteSelection()}
+              className="inline-flex items-center justify-center gap-1 h-7 px-2 rounded-md text-xs font-medium border border-rose-200 dark:border-rose-900/50 bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/50 cursor-pointer shrink-0"
+              title="Delete (Del)"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Delete</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.commitFloat()}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white cursor-pointer shrink-0"
+              title="Done placing (Enter)"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Place</span>
+            </button>
+          </div>
+        ) : showBrushOpts ? (
+          <>
+            <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+              <span>Size</span>
+              <input
+                type="range"
+                min={1}
+                max={80}
+                value={snap.size}
+                onChange={(e) => engine.setToolProp({ size: Number(e.target.value) })}
+                className="w-16 sm:w-20"
+              />
+              <span className="font-mono-num w-6 text-right font-semibold text-slate-900 dark:text-white">
+                {snap.size}
+              </span>
+            </label>
+
+            <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+              <span>Opacity</span>
+              <input
+                type="range"
+                min={5}
+                max={100}
+                value={snap.alphaPct}
+                onChange={(e) => engine.setToolProp({ alphaPct: Number(e.target.value) })}
+                className="w-14 sm:w-16"
+              />
+              <span className="font-mono-num w-8 text-right">{snap.alphaPct}%</span>
+            </label>
+
+            {snap.tool === 'pen' && (
+              <>
+                <select
+                  value={snap.brush}
+                  onChange={(e) => engine.setToolProp({ brush: e.target.value as BrushId })}
+                  aria-label="Brush preset"
+                  className="h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-800 dark:text-slate-100 text-xs"
+                >
+                  {BRUSHES.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.label}
+                    </option>
+                  ))}
+                </select>
+
+                <label className="hidden md:flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                  <span>Smooth</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={snap.smooth}
+                    onChange={(e) => engine.setToolProp({ smooth: Number(e.target.value) })}
+                    className="w-16"
+                  />
+                </label>
+
+                <label className="hidden lg:flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={snap.pressureOn}
+                    onChange={(e) => engine.setToolProp({ press: e.target.checked })}
+                    className="accent-[#e8472f]"
+                  />
+                  <span>Pressure</span>
+                </label>
+              </>
+            )}
+
+            {showShapeFill && (
+              <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={snap.fillShape}
+                  onChange={(e) => engine.setFillShape(e.target.checked)}
+                  className="accent-[#e8472f]"
+                />
+                <span>Fill</span>
+              </label>
+            )}
+          </>
+        ) : (
+          toolHint && (
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate max-w-[14rem] sm:max-w-none">
+              {toolHint}
+            </span>
+          )
+        )}
+
+        <div className="flex-1" />
+
+        {/* Mode & View Toggles */}
+        <button
+          type="button"
+          onClick={() => engine.setObjMode(!snap.objMode)}
+          title="Objects mode keeps every stroke/shape individually movable & tweenable"
+          className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-semibold border transition cursor-pointer shrink-0 ${
+            snap.objMode
+              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+              : 'bg-slate-100 dark:bg-[#22252d] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5" />
+          <span>{snap.objMode ? 'Objects: On' : 'Raster Mode'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => engine.toggleSafeGuides()}
+          title="Safe-area guides & center crosshair"
+          className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium border cursor-pointer shrink-0 ${
+            snap.safeGuides
+              ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-500/40'
+              : 'bg-white dark:bg-[#22252d] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+          }`}
+        >
+          <Frame className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Guides</span>
+        </button>
+
+        {/* Onion Skin + Settings Popover */}
+        <div ref={onionPopRef} className="relative flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => engine.setOnion(!snap.onion)}
+            title="Toggle Onion Skin (K)"
+            className={`inline-flex items-center gap-1 h-7 px-2 rounded-l-md text-xs font-medium border cursor-pointer ${
+              snap.onion
+                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40'
+                : 'bg-white dark:bg-[#22252d] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+            }`}
+          >
+            <span>Onion</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setOnionPopOpen((v) => !v)}
+            title="Onion skin frames & opacity"
+            className="inline-flex items-center justify-center h-7 px-1.5 rounded-r-md border border-l-0 border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+          </button>
+          {onionPopOpen && (
+            <div className="absolute right-0 top-9 z-40 w-56 p-3 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-900 dark:text-white">Onion Skin</span>
+                <button
+                  type="button"
+                  onClick={() => engine.setOnion(!snap.onion)}
+                  className="text-[11px] font-semibold text-[#e8472f] cursor-pointer"
+                >
+                  {snap.onion ? 'Turn Off' : 'Turn On'}
+                </button>
+              </div>
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>Neighbor frames</span>
+                  <span className="font-mono-num">{snap.onionN}</span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={4}
+                  value={snap.onionN}
+                  onChange={(e) => engine.setOnion(true, Number(e.target.value), undefined)}
+                  className="w-full"
+                />
+              </label>
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>Opacity</span>
+                  <span className="font-mono-num">{snap.onionOpacityPct}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={5}
+                  max={80}
+                  value={snap.onionOpacityPct}
+                  onChange={(e) => engine.setOnion(true, undefined, Number(e.target.value))}
+                  className="w-full"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Docked Interactive Picking Sub-Bar (glued below top bar, never floating over stage) */}
+      {pickingLabel && (
+        <div className="px-3 py-1.5 bg-blue-600 text-white border-b border-blue-700 text-xs font-semibold flex flex-wrap items-center justify-center gap-2 shrink-0 select-none z-10">
+          <Crosshair className="w-3.5 h-3.5 shrink-0" />
+          <span>{pickingLabel}</span>
+          <button
+            type="button"
+            onClick={() => engine.setPickingMode(null)}
+            className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[11px] cursor-pointer shrink-0"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+
+      {/* Stage Viewport Wrapper */}
+      <div className="relative flex-1 min-h-0 flex">
+        {/* Stage Viewport */}
+        <div
+          ref={viewRef}
+          onPointerDown={(e) => engine.onStagePointerDown(e.nativeEvent)}
+          onPointerMove={(e) => engine.onStagePointerMove(e.nativeEvent)}
+          onPointerUp={(e) => engine.onStagePointerUp(e.nativeEvent)}
+          onPointerCancel={(e) => engine.onStagePointerUp(e.nativeEvent)}
+          onPointerLeave={() => engine.onStagePointerLeave()}
+          className={`flex-1 relative overflow-hidden touch-none select-none ${
+            snap.tool === 'hand' || engine.spaceDown
+              ? 'cursor-grab active:cursor-grabbing'
+              : snap.tool === 'sel'
+                ? 'cursor-default'
+                : 'cursor-crosshair'
+          }`}
+        >
+          <div
+            ref={stageRef}
+            className="absolute top-0 left-0 origin-top-left rounded-[2px] shadow-[0_14px_45px_rgba(0,0,0,0.28)] dark:shadow-[0_18px_60px_rgba(0,0,0,0.65)] ring-1 ring-black/10 dark:ring-white/10"
+          >
+            <canvas ref={paperRef} className="absolute inset-0 pointer-events-none block" />
+            <canvas ref={compRef} className="absolute inset-0 pointer-events-none block" />
+            <canvas ref={onionRef} className="absolute inset-0 pointer-events-none block" />
+            <canvas ref={liveRef} className="absolute inset-0 pointer-events-none block" />
+            <canvas ref={uiRef} className="absolute inset-0 pointer-events-none block" />
+          </div>
+        </div>
+
+        {/* Bottom-left Stage Status & Zoom HUD */}
+        <div className="absolute bottom-2.5 left-2.5 z-10 flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg bg-white/90 dark:bg-[#1c1e24]/90 border border-slate-200 dark:border-slate-700/80 shadow-md backdrop-blur-sm text-xs select-none max-w-[calc(100%-6.5rem)] sm:max-w-none">
+          <button
+            type="button"
+            onClick={() => engine.zoomStep(0.8)}
+            title="Zoom out (Ctrl+-)"
+            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-slate-600 dark:text-slate-300 cursor-pointer"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <span className="font-mono-num text-[11px] font-semibold px-1 text-slate-700 dark:text-slate-200">
+            {Math.round(snap.zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => engine.zoomStep(1.25)}
+            title="Zoom in (Ctrl+=)"
+            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-slate-600 dark:text-slate-300 cursor-pointer"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => engine.fitZoom()}
+            title="Fit stage to viewport (Ctrl+0)"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+          >
+            <Maximize className="w-3 h-3" />
+            <span className="hidden xs:inline sm:inline">Fit</span>
+          </button>
+          <div className="h-3.5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" />
+          <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            F {snap.frameIndex + 1}/{snap.frameCount}
+            <span className="hidden sm:inline"> · {snap.memMb.toFixed(1)} MB</span>
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};

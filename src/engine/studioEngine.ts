@@ -1,0 +1,4385 @@
+import type {
+  AudioTrackClip,
+  BrushId,
+  CameraKey,
+  CharacterLook,
+  CharacterPose,
+  EasingId,
+  EngineSnapshot,
+  FloatingSelection,
+  FrameData,
+  FrameFx,
+  LayerCanvas,
+  LayerMeta,
+  PaperBgMode,
+  Point,
+  ProjectMeta,
+  RigState,
+  SceneNode,
+  SelectionPropsSnapshot,
+  ShapeSpec,
+  TextSpec,
+  ToolId,
+  VideoImportInfo,
+} from '../types/studio';
+import { clamp, isValidHex } from '../utils/color';
+import { dataURLtoBlob, readText, readURL, triggerDownload } from '../utils/encoders';
+import { IDB } from '../utils/storage';
+import {
+  CHAR_EASE,
+  CHAR_PROPS,
+  POSE0,
+  charInfo,
+  charWalkPose,
+  compileScript,
+  lerp,
+  lerpPose,
+  propCanvas,
+  renderChar,
+} from './character';
+import {
+  type RulerState,
+  brushSeg,
+  buildColorFamilyMask,
+  floodFillCanvas,
+  nearRuler,
+  paintDot,
+  paintSeg,
+  paintShape,
+  projectOnRuler,
+  renderTextToBitmap,
+  seedNear,
+  wholeLayerMask,
+} from './drawingTools';
+import {
+  computeVisemes,
+  decodeAudioAndPeaks,
+  exportGifFromFrames,
+  exportPngZipFromFrames,
+  exportVideoFromFrames,
+  fitSize,
+  importCap,
+  makeFrameThumb,
+  memBudget,
+  projectMemMB,
+  shrinkAudioBlob,
+} from './mediaAndExport';
+import { NIGHT_ROOM_BG } from './nightRoomAsset';
+import {
+  EASE_MAP,
+  FX_DEF,
+  adjustThickness,
+  cleanFx,
+  cloneCanvas,
+  cloneFrame,
+  cloneFx,
+  cloneLayer,
+  cloneMetaList,
+  cloneNode,
+  colorFxActive,
+  composeChild,
+  fxActive,
+  hitNode,
+  makeCanvas,
+  makeGroupNode,
+  nextOid,
+  nodeBounds,
+  nodeIntersectsPoly,
+  objsOf,
+  paintNode,
+  pointInPoly,
+  recolorCanvas,
+  scaleNode,
+  snapObjs,
+  trimBitmap,
+} from './nodeUtils';
+import {
+  type SerializedProject,
+  deserializeFrames,
+  exportFullBackupJson,
+  importFullBackupJson,
+  loadImg,
+  makeUniqueProjId,
+  saveProjectToIDB,
+  serializeProject,
+} from './projectStorage';
+import { type AnimTemplate, buildTemplate, drawMouth, stageFit, stick } from './templates';
+
+const HIST_MAX = 40;
+const BASE_SWATCHES = ['#1b1f2a', '#ffffff', '#e8472f', '#f4a236', '#2e9e66', '#2d6cdf', '#7b4fe0'];
+const PT_MAP: Record<ToolId, string> = {
+  sel: 'v',
+  pen: 'b',
+  eraser: 'e',
+  line: 'l',
+  rect: 'r',
+  ellipse: 'o',
+  text: 't',
+  fill: 'g',
+  pick: 'i',
+  lasso: 's',
+  marq: 'm',
+  hand: 'h',
+};
+
+type UndoEntry =
+  | { kind: 'layer'; f: number; l: number; d: ImageData; b?: SceneNode[] }
+  | { kind: 'objs'; f: number; l: number; b: SceneNode[]; a?: SceneNode[] }
+  | { kind: 'struct'; frames: FrameData[]; fi: number; li: number };
+
+interface DragState {
+  mode: string;
+  p0: Point;
+  last: Point;
+  pts: Point[];
+  a0: number;
+  ruled?: boolean;
+  cx0?: number;
+  cy0?: number;
+  start?: { cx: number; cy: number; sx: number; sy: number; rot: number };
+  s?: Point;
+  h?: string;
+}
+
+export class StudioEngine {
+  W = 960;
+  H = 540;
+  paperBg: PaperBgMode = 'white';
+
+  frames: FrameData[] = [];
+  fi = 0;
+  li = 1;
+  fps = 12;
+  loop = true;
+  playing = false;
+  pausedSession = false;
+
+  tool: ToolId = 'pen';
+  prevTool: ToolId = 'pen';
+  color = '#1b1f2a';
+  recent: string[] = [];
+  penState = { size: 6, alpha: 1, brush: 'round' as BrushId, smooth: 0.35, press: true };
+  eraState = { size: 18, alpha: 1, brush: 'round' as BrushId, smooth: 0.35, press: false };
+  fillShape = false;
+  objMode = true;
+  safeGuides = false;
+
+  onion = false;
+  onionN = 2;
+  onionOp = 0.28;
+
+  ruler: RulerState = { on: false, x1: 220, y1: 270, x2: 740, y2: 270 };
+  rulerDrag: { handle: 0 | 1 | 2; p0: Point; r0: RulerState } | null = null;
+  rulerAnchor: Point | null = null;
+
+  zoom = 1;
+  panX = 0;
+  panY = 0;
+  spaceDown = false;
+  shiftDown = false;
+  ctrlDown = false;
+  panStart: { sx: number; sy: number; px: number; py: number } | null = null;
+
+  drag: DragState | null = null;
+  hoverPt: Point | null = null;
+  floatSel: FloatingSelection | null = null;
+  selClip: FloatingSelection | null = null;
+  pickingMode: null | 'pivot' | 'cam' | 'loop' | 'lip' | 'text' = null;
+  camDrag = false;
+  camS0: Point | null = null;
+  camK0: { x: number; y: number } | null = null;
+
+  layMulti = new Set<number>();
+  layMultiMode = false;
+  frameSel = new Set<number>();
+  frameSelMode = false;
+
+  projId = 'p1';
+  projName = 'Bouncing ball';
+  saveStatus: 'saved' | 'saving' | 'unsaved' = 'saved';
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private undoStack: UndoEntry[] = [];
+  private redoStack: UndoEntry[] = [];
+  private lastObjSnapshot: { c: LayerCanvas; objs: SceneNode[] } | null = null;
+
+  // Audio
+  audEl: HTMLAudioElement | null = null;
+  audBlob: Blob | null = null;
+  audUrl = '';
+  audName = '';
+  audDuration = 0;
+  audBuf: AudioBuffer | null = null;
+  audPeaks: Float32Array | null = null;
+  audVol = 1;
+  audStartFrame = 1;
+  audTrim = 0;
+  private audDelayTimer: ReturnType<typeof setTimeout> | null = null;
+  extraTracks: AudioTrackClip[] = [];
+  private recStream: MediaStream | null = null;
+  private recMedia: MediaRecorder | null = null;
+  private recChunks: BlobPart[] = [];
+  private recTimer: ReturnType<typeof setInterval> | null = null;
+  recording = false;
+  recordingPending = false;
+  lipPos: Point = { x: 480, y: 270 };
+
+  // DOM canvases
+  private viewEl: HTMLDivElement | null = null;
+  private stageEl: HTMLDivElement | null = null;
+  private paperC: HTMLCanvasElement | null = null;
+  private compC: HTMLCanvasElement | null = null;
+  private onionC: HTMLCanvasElement | null = null;
+  private liveC: HTMLCanvasElement | null = null;
+  private uiC: HTMLCanvasElement | null = null;
+  private waveC: HTMLCanvasElement | null = null;
+
+  // Playback RAF
+  private rafId: number | null = null;
+  private playStartTime = 0;
+  private pauseFrame = 0;
+  private tickHold = 0;
+  private tickIndex = 0;
+  private pointers = new Map<number, Point>();
+  private pinchStart: { d: number; z: number; cx: number; cy: number; px: number; py: number } | null = null;
+
+  // Subscribers & Callbacks
+  private listeners = new Set<() => void>();
+  private cachedSnap: EngineSnapshot | null = null;
+  onToast: (msg: string) => void = () => {};
+  onTextRequest: (pos: Point) => void = () => {};
+  onVideoDialog: (info: VideoImportInfo, file: File) => Promise<{ fps: number; audio: boolean; start: number; dur: number } | null> = async () => null;
+  onCamPickSample?: (cam: CameraKey) => void;
+  onLoopPickResult?: (x: number, y: number, w: number, h: number) => void;
+
+  readonly filterSupported: boolean;
+
+  constructor() {
+    try {
+      this.objMode = localStorage.getItem('tw-objmode') !== '0';
+      const rec = localStorage.getItem('tw-recent');
+      if (rec) this.recent = JSON.parse(rec);
+    } catch {
+      this.objMode = true;
+    }
+    const probe = document.createElement('canvas').getContext('2d');
+    this.filterSupported = !!(probe && 'filter' in probe);
+  }
+
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  };
+
+  private emit(): void {
+    this.cachedSnap = null;
+    this.listeners.forEach((fn) => fn());
+  }
+
+  getSnapshot = (): EngineSnapshot => {
+    if (this.cachedSnap) return this.cachedSnap;
+    const f = this.curF();
+    const meta = f ? f.meta : [];
+    const curMeta = meta[this.li] || { name: 'Layer', visible: true, opacity: 1, depth: 1 };
+    const st = this.curToolState();
+    let selSnap: SelectionPropsSnapshot | null = null;
+    if (this.floatSel) {
+      const fs = this.floatSel;
+      const sh = fs.shape;
+      selSnap = {
+        objectName: fs.objectName || 'Object',
+        x: Math.round(fs.cx),
+        y: Math.round(fs.cy),
+        w: Math.round(fs.w * Math.abs(fs.sx)),
+        h: Math.round(fs.h * Math.abs(fs.sy)),
+        rotDeg: Math.round(((fs.rot || 0) * 180) / Math.PI),
+        alphaPct: Math.round((fs.alpha == null ? 1 : fs.alpha) * 100),
+        isGroup: !!(fs.kids && fs.kids.length),
+        isTempGroup: !!fs.temp,
+        kidCount: fs.kids ? fs.kids.length : 0,
+        hasShape: !!sh,
+        shapeEditable: !!(sh && fs.sx === 1 && fs.sy === 1 && !fs.rot),
+        shapeSize: sh ? sh.size : 6,
+        shapeFill: sh ? !!sh.fill : false,
+        shapeColor: sh ? sh.color : '#1b1f2a',
+        hasText: !!fs.textSpec,
+        textColor: fs.textSpec ? fs.textSpec.color : '#1b1f2a',
+        hasPivot: !!fs.pivot,
+      };
+    }
+    const totalTicks = this.frames.reduce((a, fr) => a + (fr.hold || 1), 0);
+    const camKeys: number[] = [];
+    this.frames.forEach((fr, idx) => {
+      if (fr.cam) camKeys.push(idx + 1);
+    });
+    this.cachedSnap = {
+      width: this.W,
+      height: this.H,
+      paperBg: this.paperBg,
+      projectId: this.projId,
+      projectName: this.projName,
+      saveStatus: this.saveStatus,
+      tool: this.tool,
+      color: this.color,
+      recentColors: [...this.recent],
+      brush: st.brush,
+      size: st.size,
+      alphaPct: Math.round(st.alpha * 100),
+      smooth: Math.round(st.smooth * 100),
+      pressureOn: st.press,
+      fillShape: this.fillShape,
+      objMode: this.objMode,
+      rulerOn: this.ruler.on,
+      safeGuides: this.safeGuides,
+      onion: this.onion,
+      onionN: this.onionN,
+      onionOpacityPct: Math.round(this.onionOp * 100),
+      loop: this.loop,
+      fps: this.fps,
+      playing: this.playing,
+      sessionPaused: this.pausedSession,
+      recording: this.recording,
+      recordingPending: this.recordingPending,
+      zoom: this.zoom,
+      canUndo: this.undoStack.length > 0,
+      canRedo: this.redoStack.length > 0,
+      frameIndex: this.fi,
+      frameCount: this.frames.length,
+      frameHold: f ? f.hold || 1 : 1,
+      layerIndex: this.li,
+      layers: meta.map((m) => Object.assign({}, m)),
+      layerOpacityPct: Math.round((curMeta.opacity == null ? 1 : curMeta.opacity) * 100),
+      layerDepthPct: Math.round((curMeta.depth == null ? 1 : curMeta.depth) * 100),
+      multiLayerIndices: Array.from(this.layMulti).sort((a, b) => a - b),
+      layMultiMode: this.layMultiMode,
+      selectedFramesCount: this.frameSel.size,
+      frameSelectMode: this.frameSelMode,
+      selectedFrameIndices: Array.from(this.frameSel).sort((a, b) => a - b),
+      hasAudio: !!this.audEl,
+      audioName: this.audName,
+      audioDuration: this.audDuration,
+      audVolPct: Math.round(this.audVol * 100),
+      audStartFrame: this.audStartFrame,
+      audTrimSec: this.audTrim,
+      extraTracks: this.extraTracks.map((t) => ({
+        id: t.id,
+        name: t.name,
+        vol: t.vol,
+        offset: t.offset,
+        trim: t.trim,
+        trimEnd: t.trimEnd,
+        duration: t.el.duration || 0,
+      })),
+      totalDurationSec: totalTicks / Math.max(1, this.fps),
+      hasSelection: !!this.floatSel,
+      selection: selSnap,
+      hasClipboard: !!this.selClip,
+      memMb: projectMemMB(this.frames, this.W, this.H),
+      camKeysFrames: camKeys,
+      currentFrameCam: f && f.cam ? Object.assign({}, f.cam) : null,
+      currentFrameFx: f && f.fx ? Object.assign({}, FX_DEF, f.fx) : Object.assign({}, FX_DEF),
+      filterSupported: this.filterSupported,
+      lipPos: Object.assign({}, this.lipPos),
+      estimatedTotalTimeSec: totalTicks / Math.max(1, this.fps),
+      pickingMode: this.pickingMode,
+    };
+    return this.cachedSnap;
+  };
+
+  toast(msg: string): void {
+    this.onToast(msg);
+  }
+
+  curF(): FrameData {
+    return this.frames[this.fi];
+  }
+
+  curL(): LayerCanvas {
+    return this.curF().layers[this.li];
+  }
+
+  curToolState() {
+    return this.tool === 'eraser' ? this.eraState : this.penState;
+  }
+
+  private resizeCanvasStack(): void {
+    [this.paperC, this.compC, this.onionC, this.liveC, this.uiC].forEach((c) => {
+      if (!c) return;
+      c.width = this.W;
+      c.height = this.H;
+    });
+    if (this.stageEl) {
+      this.stageEl.style.width = `${this.W}px`;
+      this.stageEl.style.height = `${this.H}px`;
+    }
+    this.drawPaper();
+  }
+
+  attachCanvases(els: {
+    view: HTMLDivElement;
+    stage: HTMLDivElement;
+    paper: HTMLCanvasElement;
+    comp: HTMLCanvasElement;
+    onionC: HTMLCanvasElement;
+    live: HTMLCanvasElement;
+    uiC: HTMLCanvasElement;
+    wave: HTMLCanvasElement | null;
+  }): void {
+    this.viewEl = els.view;
+    this.stageEl = els.stage;
+    this.paperC = els.paper;
+    this.compC = els.comp;
+    this.onionC = els.onionC;
+    this.liveC = els.live;
+    this.uiC = els.uiC;
+    this.waveC = els.wave;
+    this.resizeCanvasStack();
+    this.applyTx();
+    this.render();
+    this.drawWave();
+  }
+
+  setWaveCanvas(c: HTMLCanvasElement | null): void {
+    this.waveC = c;
+    this.drawWave();
+  }
+
+  async init(): Promise<void> {
+    const id = await IDB.getK<string>('last');
+    if (id && (await this.loadProj(id))) {
+      this.toast(`Restored "${this.projName}"`);
+    } else {
+      this.seed();
+    }
+    this.fitZoom();
+    this.render();
+    this.emit();
+  }
+
+  // ---------- Paper & Stage Rendering ----------
+  drawPaper(): void {
+    if (!this.paperC) return;
+    const g = this.paperC.getContext('2d')!;
+    if (this.paperBg === 'cream') {
+      g.fillStyle = '#faf3e3';
+      g.fillRect(0, 0, this.W, this.H);
+    } else if (this.paperBg === 'slate') {
+      g.fillStyle = '#1e2430';
+      g.fillRect(0, 0, this.W, this.H);
+    } else if (this.paperBg === 'checker') {
+      const sz = 16;
+      for (let y = 0; y < this.H; y += sz) {
+        for (let x = 0; x < this.W; x += sz) {
+          g.fillStyle = ((x / sz + y / sz) & 1) === 0 ? '#ffffff' : '#e6eaf0';
+          g.fillRect(x, y, sz, sz);
+        }
+      }
+    } else {
+      g.fillStyle = '#ffffff';
+      g.fillRect(0, 0, this.W, this.H);
+    }
+  }
+
+  applyTx(): void {
+    if (!this.stageEl) return;
+    this.stageEl.style.transform = `translate(${this.panX}px,${this.panY}px) scale(${this.zoom})`;
+    this.drawUI();
+  }
+
+  fitZoom(): void {
+    if (!this.viewEl) return;
+    const r = this.viewEl.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const pad = window.innerWidth <= 900 ? 16 : 48;
+    const s = Math.min((r.width - pad) / this.W, (r.height - pad) / this.H, 1.5);
+    this.zoom = clamp(s, 0.12, 4);
+    this.panX = Math.round((r.width - this.W * this.zoom) / 2);
+    this.panY = Math.round((r.height - this.H * this.zoom) / 2);
+    this.applyTx();
+    this.emit();
+  }
+
+  zoomStep(factor: number, cx?: number, cy?: number): void {
+    if (!this.viewEl) return;
+    const r = this.viewEl.getBoundingClientRect();
+    const x = cx ?? r.left + r.width / 2;
+    const y = cy ?? r.top + r.height / 2;
+    const p = this.toStage(x, y);
+    this.zoom = clamp(this.zoom * factor, 0.12, 8);
+    this.panX = x - r.left - p.x * this.zoom;
+    this.panY = y - r.top - p.y * this.zoom;
+    this.applyTx();
+    this.emit();
+  }
+
+  toStage(cx: number, cy: number): Point {
+    if (!this.viewEl) return { x: this.W / 2, y: this.H / 2 };
+    const r = this.viewEl.getBoundingClientRect();
+    return {
+      x: (cx - r.left - this.panX) / this.zoom,
+      y: (cy - r.top - this.panY) / this.zoom,
+    };
+  }
+
+  // ---------- Camera Interpolation ----------
+  camFor(i: number): { x: number; y: number; z: number } {
+    const ks: { i: number; c: CameraKey }[] = [];
+    this.frames.forEach((f, k) => {
+      if (f.cam) ks.push({ i: k, c: f.cam });
+    });
+    if (!ks.length) return { x: this.W / 2, y: this.H / 2, z: 1 };
+    if (i <= ks[0].i) return ks[0].c;
+    if (i >= ks[ks.length - 1].i) return ks[ks.length - 1].c;
+    for (let k = 0; k < ks.length - 1; k++) {
+      const a = ks[k];
+      const b = ks[k + 1];
+      if (i >= a.i && i <= b.i) {
+        const u = (EASE_MAP[(b.c.e as EasingId) || 'inout'] || EASE_MAP.inout)((i - a.i) / Math.max(1, b.i - a.i));
+        return {
+          x: a.c.x + (b.c.x - a.c.x) * u,
+          y: a.c.y + (b.c.y - a.c.y) * u,
+          z: a.c.z + (b.c.z - a.c.z) * u,
+        };
+      }
+    }
+    return { x: this.W / 2, y: this.H / 2, z: 1 };
+  }
+
+  camApply(g: CanvasRenderingContext2D, c: { x: number; y: number; z: number }, depth?: number): void {
+    const d = depth == null ? 1 : depth;
+    if (!d || (c.z === 1 && c.x === this.W / 2 && c.y === this.H / 2)) return;
+    const z = 1 + (c.z - 1) * d;
+    const px = this.W / 2 + (c.x - this.W / 2) * d;
+    const py = this.H / 2 + (c.y - this.H / 2) * d;
+    g.translate(this.W / 2, this.H / 2);
+    g.scale(z, z);
+    g.translate(-px, -py);
+  }
+
+  private filterStr(fx: FrameFx): string {
+    const s: string[] = [];
+    if (fx.bri !== 100) s.push(`brightness(${fx.bri}%)`);
+    if (fx.con !== 100) s.push(`contrast(${fx.con}%)`);
+    if (fx.sat !== 100) s.push(`saturate(${fx.sat}%)`);
+    if (fx.hue !== 0) s.push(`hue-rotate(${fx.hue}deg)`);
+    if (fx.blur > 0) s.push(`blur(${fx.blur}px)`);
+    if (fx.inv) s.push('invert(100%)');
+    return s.join(' ') || 'none';
+  }
+
+  drawLayerOn(g: CanvasRenderingContext2D, f: FrameData, i: number): void {
+    const L = f.layers[i];
+    const m = f.meta[i];
+    const a = m.opacity == null ? 1 : m.opacity;
+    g.save();
+    g.globalAlpha = a;
+    g.drawImage(L, 0, 0);
+    g.restore();
+    if (L._objs && L._objs.length) {
+      L._objs.forEach((o) => {
+        if (this.floatSel && this.floatSel.frame === f && this.floatSel.li === i && this.floatSel.objectId === o.id) return;
+        paintNode(g, o, a);
+      });
+    }
+    if (this.floatSel && this.floatSel.frame === f && this.floatSel.li === i) this.drawFloat(g);
+  }
+
+  drawFrame = (f: FrameData, frameIdx: number | null, cv: HTMLCanvasElement, edit: boolean): void => {
+    const g = cv.getContext('2d')!;
+    g.clearRect(0, 0, this.W, this.H);
+    const fx = f.fx;
+    const camNow =
+      !edit && frameIdx != null && this.frames.some((fr) => fr.cam) ? this.camFor(frameIdx) : null;
+
+    if (!edit && fx && (fx.op !== 100 || colorFxActive(fx))) {
+      const buf = makeCanvas(this.W, this.H);
+      const bg = buf.getContext('2d')!;
+      f.layers.forEach((_l, i) => {
+        if (!f.meta[i].visible) return;
+        bg.save();
+        if (camNow) this.camApply(bg, camNow, f.meta[i].depth);
+        this.drawLayerOn(bg, f, i);
+        bg.restore();
+      });
+      g.save();
+      g.translate(this.W / 2, this.H / 2);
+      if (fx.rot) g.rotate((fx.rot * Math.PI) / 180);
+      if (fx.zoom !== 100 || fx.fh || fx.fv) {
+        const z = fx.zoom / 100;
+        g.scale((fx.fh ? -1 : 1) * z, (fx.fv ? -1 : 1) * z);
+      }
+      g.globalAlpha = fx.op / 100;
+      if (this.filterSupported) g.filter = this.filterStr(fx);
+      g.drawImage(buf, -this.W / 2, -this.H / 2);
+      g.restore();
+      return;
+    }
+
+    g.save();
+    if (!edit && fx && (fx.rot || fx.zoom !== 100 || fx.fh || fx.fv)) {
+      g.translate(this.W / 2, this.H / 2);
+      if (fx.rot) g.rotate((fx.rot * Math.PI) / 180);
+      const z = fx.zoom / 100;
+      g.scale((fx.fh ? -1 : 1) * z, (fx.fv ? -1 : 1) * z);
+      g.translate(-this.W / 2, -this.H / 2);
+    }
+    f.layers.forEach((_l, i) => {
+      if (!f.meta[i].visible) return;
+      g.save();
+      if (camNow) this.camApply(g, camNow, f.meta[i].depth);
+      this.drawLayerOn(g, f, i);
+      g.restore();
+    });
+    g.restore();
+  };
+
+  render(): void {
+    const f = this.curF();
+    if (!f || !this.compC) return;
+    this.drawFrame(f, this.fi, this.compC, !this.playing);
+    this.drawOnion();
+    this.drawUI();
+  }
+
+  private drawOnion(): void {
+    if (!this.onionC) return;
+    const g = this.onionC.getContext('2d')!;
+    g.clearRect(0, 0, this.W, this.H);
+    if (!this.onion || this.playing) return;
+    const tint = (fn: (b: CanvasRenderingContext2D) => void, col: string, a: number) => {
+      const c = makeCanvas(this.W, this.H);
+      const b = c.getContext('2d')!;
+      fn(b);
+      b.globalCompositeOperation = 'source-in';
+      b.fillStyle = col;
+      b.fillRect(0, 0, this.W, this.H);
+      g.save();
+      g.globalAlpha = a;
+      g.drawImage(c, 0, 0);
+      g.restore();
+    };
+    const drawAll = (fr: FrameData) => (b: CanvasRenderingContext2D) =>
+      fr.layers.forEach((_l, j) => {
+        if (fr.meta[j].visible) this.drawLayerOn(b, fr, j);
+      });
+    for (let k = 1; k <= this.onionN; k++) {
+      if (this.fi - k >= 0) tint(drawAll(this.frames[this.fi - k]), '#e8472f', this.onionOp / k);
+      if (this.fi + k < this.frames.length) tint(drawAll(this.frames[this.fi + k]), '#2d6cdf', this.onionOp / k);
+    }
+  }
+
+  // ---------- UI Overlay (handles, guides, ruler, camera box, hover brush ring) ----------
+  drawUI(): void {
+    if (!this.uiC) return;
+    const g = this.uiC.getContext('2d')!;
+    g.clearRect(0, 0, this.W, this.H);
+    if (this.playing) return;
+
+    const u = 1 / this.zoom;
+    if (this.safeGuides) {
+      g.save();
+      g.strokeStyle = 'rgba(45,108,223,.35)';
+      g.lineWidth = u;
+      g.setLineDash([6 * u, 4 * u]);
+      g.strokeRect(this.W * 0.05, this.H * 0.05, this.W * 0.9, this.H * 0.9);
+      g.strokeRect(this.W * 0.1, this.H * 0.1, this.W * 0.8, this.H * 0.8);
+      g.beginPath();
+      g.moveTo(this.W / 2, 0);
+      g.lineTo(this.W / 2, this.H);
+      g.moveTo(0, this.H / 2);
+      g.lineTo(this.W, this.H / 2);
+      g.stroke();
+      g.restore();
+    }
+
+    if (this.drag && (this.drag.mode === 'lasso' || this.drag.mode === 'marq')) {
+      g.save();
+      g.strokeStyle = '#e8472f';
+      g.lineWidth = 1.6 * u;
+      g.setLineDash([5 * u, 4 * u]);
+      if (this.drag.mode === 'marq' && this.drag.last) {
+        const a = this.drag.p0;
+        const b = this.drag.last;
+        g.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+      } else if (this.drag.pts.length > 1) {
+        g.beginPath();
+        this.drag.pts.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)));
+        g.stroke();
+      }
+      g.restore();
+    }
+
+    if (this.floatSel) this.drawHandles(g, this.floatSel);
+
+    // Camera viewfinder overlay when camera picking is active or cur frame has cam
+    const f = this.curF();
+    if (this.pickingMode === 'cam' || (f && f.cam)) {
+      const c = (f && f.cam) || this.camFor(this.fi);
+      if (c && (c.z !== 1 || c.x !== this.W / 2 || c.y !== this.H / 2 || this.pickingMode === 'cam')) {
+        const w = this.W / c.z;
+        const h = this.H / c.z;
+        g.save();
+        g.strokeStyle = '#ff6a4d';
+        g.lineWidth = 2 * u;
+        g.setLineDash([8 * u, 5 * u]);
+        g.strokeRect(c.x - w / 2, c.y - h / 2, w, h);
+        g.setLineDash([]);
+        g.fillStyle = '#ff6a4d';
+        g.beginPath();
+        g.arc(c.x, c.y, 4.5 * u, 0, Math.PI * 2);
+        g.fill();
+        g.restore();
+      }
+    }
+
+    if (this.ruler.on) this.drawRuler(g);
+
+    // Live Brush / Eraser / Line-width cursor preview
+    if (
+      this.hoverPt &&
+      !this.drag &&
+      !this.panStart &&
+      (this.tool === 'pen' || this.tool === 'eraser')
+    ) {
+      const r = Math.max(1.5, this.curToolState().size / 2);
+      g.save();
+      g.strokeStyle = this.tool === 'eraser' ? '#e8472f' : this.color === '#ffffff' ? '#475569' : this.color;
+      g.lineWidth = Math.max(1, 1.3 * u);
+      g.beginPath();
+      g.arc(this.hoverPt.x, this.hoverPt.y, r, 0, Math.PI * 2);
+      g.stroke();
+      g.strokeStyle = 'rgba(255,255,255,0.85)';
+      g.lineWidth = Math.max(0.7, 0.8 * u);
+      g.beginPath();
+      g.arc(this.hoverPt.x, this.hoverPt.y, Math.max(0.5, r - u), 0, Math.PI * 2);
+      g.stroke();
+      g.restore();
+    }
+  }
+
+  private rulerCenterHandle(): Point {
+    const dx = this.ruler.x2 - this.ruler.x1;
+    const dy = this.ruler.y2 - this.ruler.y1;
+    const L = Math.hypot(dx, dy) || 1;
+    const nx = -dy / L;
+    const ny = dx / L;
+    const offset = 18 / this.zoom;
+    return {
+      x: (this.ruler.x1 + this.ruler.x2) / 2 + nx * offset,
+      y: (this.ruler.y1 + this.ruler.y2) / 2 + ny * offset,
+    };
+  }
+
+  private drawRuler(g: CanvasRenderingContext2D): void {
+    const dx = this.ruler.x2 - this.ruler.x1;
+    const dy = this.ruler.y2 - this.ruler.y1;
+    const L = Math.hypot(dx, dy) || 1;
+    const ux = dx / L;
+    const uy = dy / L;
+    const nx = -uy;
+    const ny = ux;
+    const u = 1 / this.zoom;
+    const bodyT = 36 * u;
+    g.save();
+    // Extended guide line along ruler top edge
+    g.strokeStyle = 'rgba(45,108,223,.35)';
+    g.lineWidth = u;
+    g.setLineDash([6 * u, 6 * u]);
+    g.beginPath();
+    g.moveTo(this.ruler.x1 - ux * 2000, this.ruler.y1 - uy * 2000);
+    g.lineTo(this.ruler.x2 + ux * 2000, this.ruler.y2 + uy * 2000);
+    g.stroke();
+    g.setLineDash([]);
+
+    // Translucent ruler body below the drawing edge
+    g.fillStyle = 'rgba(245, 196, 70, 0.28)';
+    g.strokeStyle = 'rgba(180, 125, 10, 0.75)';
+    g.lineWidth = 1.3 * u;
+    g.beginPath();
+    g.moveTo(this.ruler.x1, this.ruler.y1);
+    g.lineTo(this.ruler.x2, this.ruler.y2);
+    g.lineTo(this.ruler.x2 + nx * bodyT, this.ruler.y2 + ny * bodyT);
+    g.lineTo(this.ruler.x1 + nx * bodyT, this.ruler.y1 + ny * bodyT);
+    g.closePath();
+    g.fill();
+    g.stroke();
+
+    // Tick marks along the drawing edge
+    const step = this.zoom >= 1.2 ? 10 : this.zoom >= 0.5 ? 20 : 50;
+    g.strokeStyle = 'rgba(120, 82, 5, 0.7)';
+    g.lineWidth = u;
+    for (let w = 0, k = 0; w <= L; w += step, k++) {
+      const tickLen = (k % 5 === 0 ? 12 : 6) * u;
+      const x = this.ruler.x1 + ux * w;
+      const y = this.ruler.y1 + uy * w;
+      g.beginPath();
+      g.moveTo(x, y);
+      g.lineTo(x + nx * tickLen, y + ny * tickLen);
+      g.stroke();
+    }
+
+    // Active blue drawing edge
+    g.strokeStyle = '#2d6cdf';
+    g.lineWidth = 2 * u;
+    g.beginPath();
+    g.moveTo(this.ruler.x1, this.ruler.y1);
+    g.lineTo(this.ruler.x2, this.ruler.y2);
+    g.stroke();
+
+    // Endpoint handles (A, B) + center move handle (C)
+    const hr = 6.5 * u;
+    const ch = this.rulerCenterHandle();
+    [
+      [this.ruler.x1, this.ruler.y1, '#2d6cdf'],
+      [this.ruler.x2, this.ruler.y2, '#2d6cdf'],
+      [ch.x, ch.y, '#d97706'],
+    ].forEach(([px, py, stroke]) => {
+      g.fillStyle = '#fff';
+      g.strokeStyle = stroke as string;
+      g.lineWidth = 2 * u;
+      g.beginPath();
+      g.arc(px as number, py as number, hr, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+    });
+    g.restore();
+  }
+
+  // ---------- Float & Transform ----------
+  private fPt(s: FloatingSelection, u: number, v: number): Point {
+    const c = Math.cos(s.rot || 0);
+    const sn = Math.sin(s.rot || 0);
+    const x = u * s.sx;
+    const y = v * s.sy;
+    return { x: s.cx + x * c - y * sn, y: s.cy + x * sn + y * c };
+  }
+
+  private drawFloat(g: CanvasRenderingContext2D): void {
+    const s = this.floatSel;
+    if (!s) return;
+    g.save();
+    g.globalAlpha = s.alpha == null ? 1 : s.alpha;
+    g.translate(s.cx, s.cy);
+    g.rotate(s.rot || 0);
+    g.scale(s.sx, s.sy);
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(s.bmp, -s.w / 2, -s.h / 2);
+    g.restore();
+  }
+
+  private handlePos(s: FloatingSelection): Record<string, Point> {
+    const hw = s.w / 2;
+    const hh = s.h / 2;
+    const out: Record<string, Point> = {
+      tl: this.fPt(s, -hw, -hh),
+      tr: this.fPt(s, hw, -hh),
+      br: this.fPt(s, hw, hh),
+      bl: this.fPt(s, -hw, hh),
+    };
+    const tm = this.fPt(s, 0, -hh);
+    const c = Math.cos(s.rot || 0);
+    const sn = Math.sin(s.rot || 0);
+    const dir = s.sy >= 0 ? 1 : -1;
+    out.rot = { x: tm.x + (sn * 26 * dir) / this.zoom, y: tm.y - (c * 26 * dir) / this.zoom };
+    return out;
+  }
+
+  private drawHandles(g: CanvasRenderingContext2D, s: FloatingSelection): void {
+    const u = 1 / this.zoom;
+    const hp = this.handlePos(s);
+    g.save();
+    g.strokeStyle = '#2d6cdf';
+    g.lineWidth = 1.6 * u;
+    g.setLineDash([4 * u, 3 * u]);
+    g.beginPath();
+    g.moveTo(hp.tl.x, hp.tl.y);
+    g.lineTo(hp.tr.x, hp.tr.y);
+    g.lineTo(hp.br.x, hp.br.y);
+    g.lineTo(hp.bl.x, hp.bl.y);
+    g.closePath();
+    g.stroke();
+    g.setLineDash([]);
+    const tm = { x: (hp.tl.x + hp.tr.x) / 2, y: (hp.tl.y + hp.tr.y) / 2 };
+    g.beginPath();
+    g.moveTo(tm.x, tm.y);
+    g.lineTo(hp.rot.x, hp.rot.y);
+    g.stroke();
+    const r = 6 * u;
+    ['tl', 'tr', 'br', 'bl'].forEach((k) => {
+      const p = hp[k];
+      g.fillStyle = '#fff';
+      g.strokeStyle = '#2d6cdf';
+      g.fillRect(p.x - r / 2, p.y - r / 2, r, r);
+      g.strokeRect(p.x - r / 2, p.y - r / 2, r, r);
+    });
+    g.fillStyle = '#e8472f';
+    g.beginPath();
+    g.arc(hp.rot.x, hp.rot.y, 4.5 * u, 0, Math.PI * 2);
+    g.fill();
+    if (s.pivot) {
+      const pv = this.fPt(s, s.pivot.u, s.pivot.v);
+      const q = 5 * u;
+      g.strokeStyle = '#fff';
+      g.lineWidth = 3 * u;
+      g.beginPath();
+      g.arc(pv.x, pv.y, q, 0, Math.PI * 2);
+      g.stroke();
+      g.strokeStyle = '#e8472f';
+      g.lineWidth = 1.5 * u;
+      g.beginPath();
+      g.arc(pv.x, pv.y, q, 0, Math.PI * 2);
+      g.moveTo(pv.x - q * 1.5, pv.y);
+      g.lineTo(pv.x + q * 1.5, pv.y);
+      g.moveTo(pv.x, pv.y - q * 1.5);
+      g.lineTo(pv.x, pv.y + q * 1.5);
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  private hitHandle(p: Point, s: FloatingSelection): string | null {
+    const hp = this.handlePos(s);
+    const tol = 14 / this.zoom;
+    for (const k of ['rot', 'tl', 'tr', 'br', 'bl']) {
+      if (Math.hypot(p.x - hp[k].x, p.y - hp[k].y) <= tol) return k;
+    }
+    const c = Math.cos(s.rot || 0);
+    const sn = Math.sin(s.rot || 0);
+    const dx = p.x - s.cx;
+    const dy = p.y - s.cy;
+    const u = (dx * c + dy * sn) / s.sx;
+    const v = (-dx * sn + dy * c) / s.sy;
+    if (Math.abs(u) <= s.w / 2 + tol / Math.abs(s.sx) && Math.abs(v) <= s.h / 2 + tol / Math.abs(s.sy)) {
+      return 'move';
+    }
+    return null;
+  }
+
+  private setFloatPos(s: FloatingSelection, cx: number, cy: number, sx: number, sy: number, rot: number): void {
+    const p = s.pivot ? this.fPt(s, s.pivot.u, s.pivot.v) : null;
+    s.cx = cx;
+    s.cy = cy;
+    s.sx = sx;
+    s.sy = sy;
+    s.rot = rot;
+    if (p) {
+      const q = this.fPt(s, s.pivot!.u, s.pivot!.v);
+      s.cx += p.x - q.x;
+      s.cy += p.y - q.y;
+    }
+  }
+
+  // ---------- History (Undo / Redo) ----------
+  private pushUndo(entry: UndoEntry): void {
+    this.undoStack.push(entry);
+    if (this.undoStack.length > HIST_MAX) this.undoStack.shift();
+    this.redoStack.length = 0;
+  }
+
+  private saveStructUndo(): void {
+    this.pushUndo({
+      kind: 'struct',
+      frames: this.frames.map((f) => cloneFrame(f, this.W, this.H)),
+      fi: this.fi,
+      li: this.li,
+    });
+  }
+
+  private startObjUndo(): void {
+    const c = this.curL();
+    this.lastObjSnapshot = { c, objs: snapObjs(c) };
+  }
+
+  private commitObjUndo(): void {
+    if (!this.lastObjSnapshot) return;
+    const { c, objs } = this.lastObjSnapshot;
+    this.lastObjSnapshot = null;
+    const fi = this.frames.indexOf(this.curF());
+    const li = this.curF().layers.indexOf(c);
+    if (fi < 0 || li < 0) return;
+    this.pushUndo({ kind: 'objs', f: fi, l: li, b: objs, a: snapObjs(c) });
+  }
+
+  private makeFloat(
+    bmp: HTMLCanvasElement,
+    cx: number,
+    cy: number,
+    extra: Partial<FloatingSelection> = {},
+  ): void {
+    const f = this.curF();
+    this.floatSel = Object.assign(
+      {
+        bmp,
+        w: bmp.width,
+        h: bmp.height,
+        cx,
+        cy,
+        sx: 1,
+        sy: 1,
+        rot: 0,
+        alpha: 1,
+        frame: f,
+        li: this.li,
+        objectId: nextOid(),
+        objectName: 'Selection',
+        start: { cx, cy, sx: 1, sy: 1, rot: 0 },
+      },
+      extra,
+    );
+    this.render();
+    this.emit();
+  }
+
+  private bakeAt(s: FloatingSelection, L: LayerCanvas): void {
+    const g = L.getContext('2d')!;
+    g.save();
+    g.globalAlpha = s.alpha == null ? 1 : s.alpha;
+    g.translate(s.cx, s.cy);
+    g.rotate(s.rot || 0);
+    g.scale(s.sx, s.sy);
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(s.bmp, -s.w / 2, -s.h / 2);
+    g.restore();
+    L._d = 1;
+  }
+
+  private floatToNode(s: FloatingSelection): SceneNode {
+    return {
+      id: s.objectId,
+      name: s.objectName || 'Object',
+      bmp: s.bmp,
+      w: s.w,
+      h: s.h,
+      cx: s.cx,
+      cy: s.cy,
+      sx: s.sx,
+      sy: s.sy,
+      rot: s.rot || 0,
+      alpha: s.alpha == null ? 1 : s.alpha,
+      shape: s.shape ? Object.assign({}, s.shape) : null,
+      textSpec: s.textSpec ? Object.assign({}, s.textSpec) : null,
+      kids: s.kids || null,
+      bx: s.bx || 0,
+      by: s.by || 0,
+      temp: !!s.temp,
+    };
+  }
+
+  private dropFloat(s: FloatingSelection, L: LayerCanvas): void {
+    const a = objsOf(L);
+    if (s.kids && s.kids.length) {
+      if (s.temp) {
+        const list = s.kids.map((k) => composeChild(s, k));
+        a.splice(s.zi == null ? a.length : Math.min(s.zi, a.length), 0, ...list);
+      } else {
+        a.splice(s.zi == null ? a.length : Math.min(s.zi, a.length), 0, this.floatToNode(s));
+      }
+      L._d = 1;
+      return;
+    }
+    a.splice(s.zi == null ? a.length : Math.min(s.zi, a.length), 0, this.floatToNode(s));
+    L._d = 1;
+  }
+
+  commitFloat(): void {
+    const s = this.floatSel;
+    if (!s) return;
+    this.floatSel = null;
+    this.pickingMode = null;
+    const L = s.frame.layers[s.li];
+    const fi = this.frames.indexOf(s.frame);
+    if (s.rasterLift) {
+      if (s._own && fi >= 0) {
+        this.pushUndo({
+          kind: 'layer',
+          f: fi,
+          l: s.li,
+          d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
+          b: snapObjs(L),
+        });
+      }
+      this.bakeAt(s, L);
+      this.dirty();
+      this.render();
+      this.emit();
+      return;
+    }
+    const objsBefore = snapObjs(L);
+    this.dropFloat(s, L);
+    if (fi >= 0 && this.lastObjSnapshot && this.lastObjSnapshot.c === L) {
+      this.commitObjUndo();
+    } else if (fi >= 0) {
+      this.pushUndo({ kind: 'objs', f: fi, l: s.li, b: objsBefore, a: snapObjs(L) });
+    }
+    this.dirty();
+    this.render();
+    this.emit();
+  }
+
+  private promoteFloatToObjectLayer(s: FloatingSelection): void {
+    if (!s.rasterLift) return;
+    const f = s.frame;
+    const L = f.layers[s.li];
+    // Selection pixels were already lifted out of L; keep remaining raster art intact
+    s.rasterLift = false;
+    f.meta[s.li].object = true;
+    L._d = 1;
+    this.lastObjSnapshot = { c: L, objs: snapObjs(L) };
+  }
+
+  private cancelFloat(): void {
+    const s = this.floatSel;
+    if (!s) return;
+    this.floatSel = null;
+    this.pickingMode = null;
+    const L = s.frame.layers[s.li];
+    if (s.rasterLift) {
+      if (s.start) Object.assign(s, s.start);
+      this.bakeAt(s, L);
+    } else if (s._own) {
+      // Remove freshly added cancelled item? drop back where it was
+      this.dropFloat(s, L);
+    } else {
+      if (s.start) Object.assign(s, s.start);
+      this.dropFloat(s, L);
+    }
+    this.lastObjSnapshot = null;
+    this.render();
+    this.emit();
+  }
+
+  undo(): void {
+    if (this.floatSel) this.commitFloat();
+    const a = this.undoStack.pop();
+    if (!a) return;
+    if (a.kind === 'struct') {
+      this.redoStack.push({
+        kind: 'struct',
+        frames: this.frames.map((f) => cloneFrame(f, this.W, this.H)),
+        fi: this.fi,
+        li: this.li,
+      });
+      this.frames = a.frames;
+      this.fi = Math.min(a.fi, this.frames.length - 1);
+      this.li = Math.min(a.li, this.curF().layers.length - 1);
+      this.render();
+      this.dirty();
+      this.emit();
+      return;
+    }
+    const f = this.frames[a.f];
+    if (!f || !f.layers[a.l]) return;
+    const L = f.layers[a.l];
+    if (a.kind === 'objs') {
+      this.redoStack.push({ kind: 'objs', f: a.f, l: a.l, b: snapObjs(L) });
+      L._objs = a.b.map(cloneNode);
+    } else {
+      const g = L.getContext('2d')!;
+      this.redoStack.push({
+        kind: 'layer',
+        f: a.f,
+        l: a.l,
+        d: g.getImageData(0, 0, this.W, this.H),
+        b: snapObjs(L),
+      });
+      g.putImageData(a.d, 0, 0);
+      L._objs = (a.b || []).map(cloneNode);
+    }
+    L._d = 1;
+    this.fi = a.f;
+    this.li = a.l;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  redo(): void {
+    if (this.floatSel) this.commitFloat();
+    const a = this.redoStack.pop();
+    if (!a) return;
+    if (a.kind === 'struct') {
+      this.undoStack.push({
+        kind: 'struct',
+        frames: this.frames.map((f) => cloneFrame(f, this.W, this.H)),
+        fi: this.fi,
+        li: this.li,
+      });
+      this.frames = a.frames;
+      this.fi = Math.min(a.fi, this.frames.length - 1);
+      this.li = Math.min(a.li, this.curF().layers.length - 1);
+      this.render();
+      this.dirty();
+      this.emit();
+      return;
+    }
+    const f = this.frames[a.f];
+    if (!f || !f.layers[a.l]) return;
+    const L = f.layers[a.l];
+    if (a.kind === 'objs') {
+      this.undoStack.push({ kind: 'objs', f: a.f, l: a.l, b: snapObjs(L) });
+      L._objs = a.b.map(cloneNode);
+    } else {
+      const g = L.getContext('2d')!;
+      this.undoStack.push({
+        kind: 'layer',
+        f: a.f,
+        l: a.l,
+        d: g.getImageData(0, 0, this.W, this.H),
+        b: snapObjs(L),
+      });
+      g.putImageData(a.d, 0, 0);
+      L._objs = (a.b || []).map(cloneNode);
+    }
+    L._d = 1;
+    this.fi = a.f;
+    this.li = a.l;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  // ---------- Pointer / Drawing Handlers ----------
+  onStagePointerDown(e: PointerEvent): void {
+    if (!this.viewEl) return;
+    this.viewEl.setPointerCapture(e.pointerId);
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.pointers.size === 2) {
+      const pts = [...this.pointers.values()];
+      this.drag = null;
+      this.panStart = null;
+      if (this.liveC) this.liveC.getContext('2d')!.clearRect(0, 0, this.W, this.H);
+      this.pinchStart = {
+        d: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+        z: this.zoom,
+        cx: (pts[0].x + pts[1].x) / 2,
+        cy: (pts[0].y + pts[1].y) / 2,
+        px: this.panX,
+        py: this.panY,
+      };
+      return;
+    }
+    if (this.playing) return;
+    if (e.button === 1 || this.spaceDown || this.tool === 'hand') {
+      this.panStart = { sx: e.clientX, sy: e.clientY, px: this.panX, py: this.panY };
+      return;
+    }
+    if (e.button !== 0) return;
+
+    const p = this.toStage(e.clientX, e.clientY);
+
+    // Special interactive picking modes
+    if (this.pickingMode === 'pivot' && this.floatSel) {
+      this.pickPivot(p);
+      return;
+    }
+    if (this.pickingMode === 'lip') {
+      this.lipPos = { x: Math.round(p.x), y: Math.round(p.y) };
+      this.pickingMode = null;
+      this.toast(`Mouth position set to (${this.lipPos.x}, ${this.lipPos.y})`);
+      this.emit();
+      return;
+    }
+    if (this.pickingMode === 'cam') {
+      const f = this.curF();
+      const c = f.cam || this.camFor(this.fi);
+      this.camDrag = true;
+      this.camS0 = p;
+      this.camK0 = { x: c.x, y: c.y };
+      return;
+    }
+    if (this.pickingMode === 'loop') {
+      this.drag = { mode: 'loopPick', p0: p, last: p, pts: [], a0: 0 };
+      return;
+    }
+
+    // Ruler handle drag (endpoints or center move handle)
+    const rh = this.hitRulerHandle(p, e.pointerType);
+    if (rh != null) {
+      this.rulerDrag = { handle: rh, p0: p, r0: Object.assign({}, this.ruler) };
+      return;
+    }
+
+    // Floating transform interaction
+    if (this.floatSel) {
+      const h = this.hitHandle(p, this.floatSel);
+      if (h) {
+        const s = this.floatSel;
+        if (!s.rasterLift) this.startObjUndo();
+        this.drag = {
+          mode: 'tr',
+          h,
+          p0: p,
+          last: p,
+          pts: [],
+          s: this.fPt(s, 0, 0),
+          a0: Math.atan2(p.y - s.cy, p.x - s.cx),
+          start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot },
+        };
+        return;
+      }
+      this.commitFloat();
+    }
+
+    const m = this.curF().meta[this.li];
+    if (m.locked) {
+      this.toast('Layer is locked');
+      return;
+    }
+    if (this.tool === 'pick') {
+      this.pickAt(p);
+      return;
+    }
+    if (!m.visible) {
+      this.toast('Layer is hidden');
+      return;
+    }
+    if (this.tool === 'text') {
+      this.onTextRequest({ x: Math.round(p.x), y: Math.round(p.y) });
+      return;
+    }
+
+    // Object selection when in 'sel'
+    if (this.tool === 'sel') {
+      const f = this.curF();
+      const obj = this.hitObjects(f.layers[this.li], p);
+      if (obj) {
+        const L = f.layers[this.li];
+        this.lastObjSnapshot = { c: L, objs: snapObjs(L) };
+        const a = L._objs!;
+        const i = a.indexOf(obj);
+        a.splice(i, 1);
+        this.makeFloat(obj.bmp, obj.cx, obj.cy, {
+          sx: obj.sx,
+          sy: obj.sy,
+          rot: obj.rot,
+          alpha: obj.alpha,
+          objectId: obj.id,
+          objectName: obj.name,
+          shape: obj.shape || null,
+          textSpec: obj.textSpec || null,
+          kids: obj.kids || null,
+          bx: obj.bx || 0,
+          by: obj.by || 0,
+          temp: !!obj.temp,
+          zi: i,
+        });
+        const s = this.floatSel!;
+        this.drag = {
+          mode: 'tr',
+          h: 'move',
+          p0: p,
+          last: p,
+          pts: [],
+          a0: 0,
+          start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot },
+        };
+        return;
+      }
+      // Also allow dragging non-object layer if it has pixels
+      const L = f.layers[this.li];
+      if (!L._objs || !L._objs.length) {
+        const d = L.getContext('2d')!.getImageData(0, 0, this.W, this.H).data;
+        const w = wholeLayerMask(d, this.W, this.H);
+        if (w) {
+          this.liftMask(w, e.shiftKey);
+          if (this.floatSel) {
+            const s = this.floatSel;
+            this.drag = {
+              mode: 'tr',
+              h: 'move',
+              p0: p,
+              last: p,
+              pts: [],
+              a0: 0,
+              start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot },
+            };
+          }
+          return;
+        }
+      }
+      // Fall back to marquee drag in 'sel' so user can drag a box around objects
+      this.drag = { mode: 'marq', p0: p, last: p, pts: [], a0: 0 };
+      return;
+    }
+
+    if (this.tool === 'fill') {
+      if (!m.visible) {
+        this.toast('Layer is hidden');
+        return;
+      }
+      if (this.objMode) {
+        this.fillAsObject(p);
+      } else {
+        const L = this.curL();
+        const g = L.getContext('2d')!;
+        this.pushUndo({
+          kind: 'layer',
+          f: this.fi,
+          l: this.li,
+          d: g.getImageData(0, 0, this.W, this.H),
+          b: snapObjs(L),
+        });
+        if (L._objs && L._objs.length) this.flattenObjs(L);
+        floodFillCanvas(L, p.x, p.y, this.W, this.H, this.color, this.penState.alpha);
+        L._d = 1;
+        this.dirty();
+        this.render();
+        this.emit();
+      }
+      return;
+    }
+
+    if (this.tool === 'lasso' || this.tool === 'marq') {
+      this.drag = { mode: this.tool, p0: p, last: p, pts: [p], a0: 0 };
+      return;
+    }
+
+    if (!m.visible) {
+      this.toast('Layer is hidden');
+      return;
+    }
+
+    const ruled = this.ruler.on && (this.tool === 'pen' || this.tool === 'eraser') && nearRuler(this.ruler, p, this.zoom);
+    const sp = ruled ? projectOnRuler(this.ruler, p) : p;
+    this.drag = { mode: this.tool, p0: sp, last: sp, pts: [sp], a0: 0, ruled };
+
+    if (this.tool === 'pen' || this.tool === 'eraser') {
+      if (this.shiftDown) {
+        this.rulerAnchor = sp;
+        return;
+      }
+      const L = this.curL();
+      if (this.tool === 'pen' && this.objMode) {
+        // Object stroke is drawn onto liveC and promoted to object on pointerup
+      } else {
+        this.pushUndo({
+          kind: 'layer',
+          f: this.fi,
+          l: this.li,
+          d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
+          b: snapObjs(L),
+        });
+        if (this.tool === 'eraser' && L._objs && L._objs.length) {
+          this.flattenObjs(L);
+        }
+      }
+      const st = this.curToolState();
+      const target = this.tool === 'pen' && this.objMode ? this.liveC! : L;
+      const g = target.getContext('2d')!;
+      g.save();
+      g.globalAlpha = st.alpha;
+      if (this.tool === 'eraser') g.globalCompositeOperation = 'destination-out';
+      const w = st.size * this.pressScale(e.pressure);
+      if (this.tool === 'eraser' || st.brush === 'round') {
+        g.fillStyle = this.color;
+        paintDot(g, sp, w);
+      } else {
+        brushSeg(g, sp, sp, w, this.color, st.brush);
+      }
+      g.restore();
+      if (this.tool === 'eraser' && target === L) {
+        L._d = 1;
+      }
+      this.render();
+    }
+  }
+
+  onStagePointerMove(e: PointerEvent): void {
+    if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.pointers.size === 2 && this.pinchStart) {
+      const pts = [...this.pointers.values()];
+      const d = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const cx = (pts[0].x + pts[1].x) / 2;
+      const cy = (pts[0].y + pts[1].y) / 2;
+      const z = clamp((this.pinchStart.z * d) / (this.pinchStart.d || 1), 0.12, 8);
+      const r = this.viewEl!.getBoundingClientRect();
+      const sx = (this.pinchStart.cx - r.left - this.pinchStart.px) / this.pinchStart.z;
+      const sy = (this.pinchStart.cy - r.top - this.pinchStart.py) / this.pinchStart.z;
+      this.zoom = z;
+      this.panX = cx - r.left - sx * z;
+      this.panY = cy - r.top - sy * z;
+      this.applyTx();
+      this.emit();
+      return;
+    }
+
+    if (this.panStart) {
+      this.panX = this.panStart.px + (e.clientX - this.panStart.sx);
+      this.panY = this.panStart.py + (e.clientY - this.panStart.sy);
+      this.applyTx();
+      return;
+    }
+
+    const rawP = this.toStage(e.clientX, e.clientY);
+    this.hoverPt = rawP;
+
+    if (this.camDrag && this.camS0 && this.camK0) {
+      const f = this.curF();
+      const dx = rawP.x - this.camS0.x;
+      const dy = rawP.y - this.camS0.y;
+      if (!f.cam) f.cam = { x: this.W / 2, y: this.H / 2, z: 1, e: 'inout' };
+      f.cam.x = Math.round(clamp(this.camK0.x + dx, -this.W, this.W * 2));
+      f.cam.y = Math.round(clamp(this.camK0.y + dy, -this.H, this.H * 2));
+      if (this.onCamPickSample) this.onCamPickSample(Object.assign({}, f.cam));
+      this.drawUI();
+      this.emit();
+      return;
+    }
+
+    if (this.rulerDrag != null) {
+      const rd = this.rulerDrag;
+      if (rd.handle === 0) {
+        this.ruler.x1 = rawP.x;
+        this.ruler.y1 = rawP.y;
+      } else if (rd.handle === 1) {
+        this.ruler.x2 = rawP.x;
+        this.ruler.y2 = rawP.y;
+      } else {
+        const dx = rawP.x - rd.p0.x;
+        const dy = rawP.y - rd.p0.y;
+        this.ruler.x1 = rd.r0.x1 + dx;
+        this.ruler.y1 = rd.r0.y1 + dy;
+        this.ruler.x2 = rd.r0.x2 + dx;
+        this.ruler.y2 = rd.r0.y2 + dy;
+      }
+      this.drawUI();
+      return;
+    }
+
+    if (!this.drag) {
+      if (this.tool === 'pen' || this.tool === 'eraser') this.drawUI();
+      return;
+    }
+
+    let p = rawP;
+    if (this.drag.mode === 'lasso' || this.drag.mode === 'marq') {
+      this.drag.last = p;
+      if (this.drag.mode === 'lasso') {
+        const last = this.drag.pts[this.drag.pts.length - 1];
+        if (Math.hypot(p.x - last.x, p.y - last.y) >= 3) this.drag.pts.push(p);
+      }
+      this.drawUI();
+      return;
+    }
+
+    if (this.drag.mode === 'loopPick') {
+      this.drag.last = p;
+      const g = this.liveC!.getContext('2d')!;
+      g.clearRect(0, 0, this.W, this.H);
+      g.save();
+      g.strokeStyle = '#ff6a4d';
+      g.lineWidth = 2 / this.zoom;
+      g.setLineDash([6 / this.zoom, 4 / this.zoom]);
+      g.strokeRect(
+        Math.min(this.drag.p0.x, p.x),
+        Math.min(this.drag.p0.y, p.y),
+        Math.abs(p.x - this.drag.p0.x),
+        Math.abs(p.y - this.drag.p0.y),
+      );
+      g.restore();
+      return;
+    }
+
+    if (this.drag.mode === 'tr' && this.floatSel && this.drag.start) {
+      const s = this.floatSel;
+      const st = this.drag.start;
+      if (this.drag.h === 'move') {
+        s.cx = st.cx + p.x - this.drag.p0.x;
+        s.cy = st.cy + p.y - this.drag.p0.y;
+      } else if (this.drag.h === 'rot') {
+        let ang = st.rot + Math.atan2(p.y - s.cy, p.x - s.cx) - this.drag.a0;
+        if (e.shiftKey) ang = (Math.round((ang * 12) / Math.PI) * Math.PI) / 12;
+        this.setFloatPos(s, st.cx, st.cy, st.sx, st.sy, ang);
+      } else {
+        const c = Math.cos(st.rot || 0);
+        const sn = Math.sin(st.rot || 0);
+        const dx = p.x - st.cx;
+        const dy = p.y - st.cy;
+        const u = dx * c + dy * sn;
+        const v = -dx * sn + dy * c;
+        let sx = (2 * Math.abs(u)) / s.w;
+        let sy = (2 * Math.abs(v)) / s.h;
+        if (e.shiftKey) {
+          const k = Math.max(sx / Math.abs(st.sx), sy / Math.abs(st.sy));
+          sx = Math.abs(st.sx) * k;
+          sy = Math.abs(st.sy) * k;
+        }
+        this.setFloatPos(
+          s,
+          st.cx,
+          st.cy,
+          Math.max(0.05, sx) * Math.sign(st.sx || 1),
+          Math.max(0.05, sy) * Math.sign(st.sy || 1),
+          st.rot,
+        );
+      }
+      this.render();
+      this.emit();
+      return;
+    }
+
+    if (this.drag.mode === 'pen' || this.drag.mode === 'eraser') {
+      if (this.rulerAnchor) {
+        let q = this.drag.ruled ? projectOnRuler(this.ruler, p) : p;
+        if (!this.drag.ruled && (e.ctrlKey || e.metaKey)) {
+          const a = Math.round((Math.atan2(q.y - this.rulerAnchor.y, q.x - this.rulerAnchor.x) * 12) / Math.PI) * (Math.PI / 12);
+          const L = Math.hypot(q.x - this.rulerAnchor.x, q.y - this.rulerAnchor.y);
+          q = { x: this.rulerAnchor.x + Math.cos(a) * L, y: this.rulerAnchor.y + Math.sin(a) * L };
+        }
+        this.drag.last = q;
+        const g = this.liveC!.getContext('2d')!;
+        g.clearRect(0, 0, this.W, this.H);
+        const st = this.curToolState();
+        g.save();
+        g.globalAlpha = st.alpha;
+        if (this.drag.mode === 'eraser' || st.brush === 'round') {
+          g.strokeStyle = this.drag.mode === 'eraser' ? '#e8472f' : this.color;
+          g.fillStyle = this.color;
+          paintSeg(g, this.rulerAnchor, q, st.size);
+        } else {
+          brushSeg(g, this.rulerAnchor, q, st.size, this.color, st.brush);
+        }
+        g.restore();
+        return;
+      }
+
+      const st = this.curToolState();
+      const target = this.drag.mode === 'pen' && this.objMode ? this.liveC! : this.curL();
+      const dstPt = this.drag.ruled ? projectOnRuler(this.ruler, p) : p;
+      const k = this.drag.ruled ? 1 : 1 - st.smooth * 0.72;
+      const n = {
+        x: this.drag.last.x + (dstPt.x - this.drag.last.x) * k,
+        y: this.drag.last.y + (dstPt.y - this.drag.last.y) * k,
+      };
+      const g = target.getContext('2d')!;
+      g.save();
+      g.globalAlpha = st.alpha;
+      if (this.drag.mode === 'eraser') g.globalCompositeOperation = 'destination-out';
+      const w = st.size * this.pressScale(e.pressure);
+      if (this.drag.mode === 'eraser' || st.brush === 'round') {
+        g.strokeStyle = this.color;
+        g.fillStyle = this.color;
+        paintSeg(g, this.drag.last, n, w);
+      } else {
+        brushSeg(g, this.drag.last, n, w, this.color, st.brush);
+      }
+      g.restore();
+      this.drag.last = n;
+      if (target !== this.liveC) {
+        (target as LayerCanvas)._d = 1;
+        this.render();
+      }
+      return;
+    }
+
+    if (this.drag.mode === 'line' || this.drag.mode === 'rect' || this.drag.mode === 'ellipse') {
+      if (e.shiftKey) {
+        const dx = p.x - this.drag.p0.x;
+        const dy = p.y - this.drag.p0.y;
+        const m = Math.max(Math.abs(dx), Math.abs(dy));
+        p =
+          this.drag.mode === 'line'
+            ? Math.abs(dx) > Math.abs(dy)
+              ? { x: p.x, y: this.drag.p0.y }
+              : { x: this.drag.p0.x, y: p.y }
+            : { x: this.drag.p0.x + Math.sign(dx) * m, y: this.drag.p0.y + Math.sign(dy) * m };
+      }
+      this.drag.last = p;
+      const g = this.liveC!.getContext('2d')!;
+      g.clearRect(0, 0, this.W, this.H);
+      g.save();
+      g.globalAlpha = this.penState.alpha;
+      paintShape(g, this.drag.mode, this.drag.p0, p, this.penState.size, this.color, this.fillShape);
+      g.restore();
+    }
+  }
+
+  onStagePointerUp(e: PointerEvent): void {
+    this.pointers.delete(e.pointerId);
+    if (this.pointers.size < 2) this.pinchStart = null;
+    if (this.camDrag) {
+      this.camDrag = false;
+      this.camS0 = null;
+      this.camK0 = null;
+      this.dirty();
+      this.emit();
+      return;
+    }
+    if (this.panStart) {
+      this.panStart = null;
+      return;
+    }
+    if (this.rulerDrag != null) {
+      this.rulerDrag = null;
+      this.drawUI();
+      return;
+    }
+    if (!this.drag) return;
+
+    const d = this.drag;
+    this.drag = null;
+
+    if (d.mode === 'loopPick') {
+      this.liveC!.getContext('2d')!.clearRect(0, 0, this.W, this.H);
+      this.pickingMode = null;
+      const x = Math.round(Math.min(d.p0.x, d.last.x));
+      const y = Math.round(Math.min(d.p0.y, d.last.y));
+      const w = Math.max(20, Math.round(Math.abs(d.last.x - d.p0.x)));
+      const h = Math.max(20, Math.round(Math.abs(d.last.y - d.p0.y)));
+      if (this.onLoopPickResult) this.onLoopPickResult(x, y, w, h);
+      this.drawUI();
+      this.emit();
+      return;
+    }
+
+    if (d.mode === 'lasso' || d.mode === 'marq') {
+      const poly =
+        d.mode === 'marq'
+          ? [
+              d.p0,
+              { x: d.last.x, y: d.p0.y },
+              d.last,
+              { x: d.p0.x, y: d.last.y },
+            ]
+          : d.pts;
+      if (this.objMode && this.selectObjectsInPoly(poly, e.shiftKey)) {
+        this.drawUI();
+        return;
+      }
+      if (d.mode === 'lasso') this.lassoFinish(d.pts);
+      else this.marqFinish(d.p0, d.last);
+      this.drawUI();
+      return;
+    }
+
+    if (d.mode === 'tr') {
+      this.commitObjUndo();
+      this.render();
+      this.dirty();
+      this.emit();
+      return;
+    }
+
+    if (d.mode === 'pen' || d.mode === 'eraser') {
+      if (this.rulerAnchor) {
+        const a = this.rulerAnchor;
+        const b = d.last;
+        this.rulerAnchor = null;
+        this.liveC!.getContext('2d')!.clearRect(0, 0, this.W, this.H);
+        const L = this.curL();
+        const st = this.curToolState();
+        if (d.mode === 'pen' && this.objMode && st.brush === 'round') {
+          this.makeShapeObject('line', a, b, st.size, this.color, false);
+        } else if (d.mode === 'pen' && this.objMode) {
+          const g = this.liveC!.getContext('2d')!;
+          g.save();
+          brushSeg(g, a, b, st.size, this.color, st.brush);
+          g.restore();
+          this.liveToObject('Stroke');
+        } else {
+          this.pushUndo({
+            kind: 'layer',
+            f: this.fi,
+            l: this.li,
+            d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
+            b: snapObjs(L),
+          });
+          if (d.mode === 'eraser' && L._objs && L._objs.length) this.flattenObjs(L);
+          const g = L.getContext('2d')!;
+          g.save();
+          g.globalAlpha = st.alpha;
+          if (d.mode === 'eraser') g.globalCompositeOperation = 'destination-out';
+          if (d.mode === 'eraser' || st.brush === 'round') {
+            g.strokeStyle = this.color;
+            g.fillStyle = this.color;
+            paintSeg(g, a, b, st.size);
+          } else {
+            brushSeg(g, a, b, st.size, this.color, st.brush);
+          }
+          g.restore();
+          L._d = 1;
+        }
+        this.dirty();
+        this.render();
+        this.emit();
+        return;
+      }
+      if (d.mode === 'pen' && this.objMode) {
+        this.liveToObject('Stroke');
+      } else {
+        this.dirty();
+        this.render();
+        this.emit();
+      }
+      return;
+    }
+
+    if (d.mode === 'line' || d.mode === 'rect' || d.mode === 'ellipse') {
+      this.liveC!.getContext('2d')!.clearRect(0, 0, this.W, this.H);
+      if (Math.hypot(d.last.x - d.p0.x, d.last.y - d.p0.y) < 1) return;
+      if (this.objMode) {
+        this.makeShapeObject(d.mode, d.p0, d.last, this.penState.size, this.color, this.fillShape);
+      } else {
+        const L = this.curL();
+        this.pushUndo({
+          kind: 'layer',
+          f: this.fi,
+          l: this.li,
+          d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
+          b: snapObjs(L),
+        });
+        const g = L.getContext('2d')!;
+        g.save();
+        g.globalAlpha = this.penState.alpha;
+        paintShape(g, d.mode, d.p0, d.last, this.penState.size, this.color, this.fillShape);
+        g.restore();
+        L._d = 1;
+        this.render();
+      }
+      this.dirty();
+      this.emit();
+    }
+  }
+
+  onStagePointerLeave(): void {
+    this.hoverPt = null;
+    if (!this.drag) this.drawUI();
+  }
+
+  private pressScale(p: number): number {
+    const st = this.curToolState();
+    return st.press && p && p !== 0.5 ? 0.35 + p * 1.15 : 1;
+  }
+
+  private hitRulerHandle(p: Point, pointerType?: string): 0 | 1 | 2 | null {
+    if (!this.ruler.on) return null;
+    const t = (pointerType === 'touch' ? 20 : 12) / this.zoom;
+    if (Math.hypot(p.x - this.ruler.x1, p.y - this.ruler.y1) <= t) return 0;
+    if (Math.hypot(p.x - this.ruler.x2, p.y - this.ruler.y2) <= t) return 1;
+    const ch = this.rulerCenterHandle();
+    if (Math.hypot(p.x - ch.x, p.y - ch.y) <= t) return 2;
+    return null;
+  }
+
+  private fillAsObject(p: Point): void {
+    const L = this.curL();
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    if (x < 0 || y < 0 || x >= this.W || y >= this.H) return;
+    const T = makeCanvas(this.W, this.H);
+    const tg = T.getContext('2d')!;
+    tg.drawImage(L, 0, 0);
+    objsOf(L).forEach((n) => paintNode(tg, n, 1));
+    const before = tg.getImageData(0, 0, this.W, this.H);
+    const beforeAlphaAtSeed = before.data[(y * this.W + x) * 4 + 3];
+    floodFillCanvas(T, x, y, this.W, this.H, this.color, this.penState.alpha);
+    const after = tg.getImageData(0, 0, this.W, this.H);
+    const a = after.data;
+    const b = before.data;
+    let x0 = this.W;
+    let y0 = this.H;
+    let x1 = -1;
+    let y1 = -1;
+    for (let i = 0; i < a.length; i += 4) {
+      if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2] || a[i + 3] !== b[i + 3]) {
+        const q = i >> 2;
+        const px = q % this.W;
+        const py = (q / this.W) | 0;
+        if (px < x0) x0 = px;
+        if (px > x1) x1 = px;
+        if (py < y0) y0 = py;
+        if (py > y1) y1 = py;
+      }
+    }
+    if (x1 < 0) {
+      this.toast('Area is already this color');
+      return;
+    }
+    const w = x1 - x0 + 1;
+    const h = y1 - y0 + 1;
+    const out = new ImageData(w, h);
+    const od = out.data;
+    for (let yy = 0; yy < h; yy++) {
+      for (let xx = 0; xx < w; xx++) {
+        const i = ((yy + y0) * this.W + (xx + x0)) * 4;
+        if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2] || a[i + 3] !== b[i + 3]) {
+          const o = (yy * w + xx) * 4;
+          od[o] = a[i];
+          od[o + 1] = a[i + 1];
+          od[o + 2] = a[i + 2];
+          od[o + 3] = a[i + 3];
+        }
+      }
+    }
+    const bmp = document.createElement('canvas');
+    bmp.width = w;
+    bmp.height = h;
+    bmp.getContext('2d')!.putImageData(out, 0, 0);
+    const arr = objsOf(L);
+    const prevSnap = snapObjs(L);
+    const node: SceneNode = {
+      id: nextOid(),
+      name: 'Fill',
+      bmp,
+      w,
+      h,
+      cx: x0 + w / 2,
+      cy: y0 + h / 2,
+      sx: 1,
+      sy: 1,
+      rot: 0,
+      alpha: 1,
+    };
+    if (beforeAlphaAtSeed > 128) {
+      arr.push(node);
+    } else {
+      const firstOutline = arr.findIndex((o) => o.name !== 'Fill');
+      if (firstOutline < 0) arr.push(node);
+      else arr.splice(firstOutline, 0, node);
+    }
+    L._d = 1;
+    this.pushUndo({ kind: 'objs', f: this.fi, l: this.li, b: prevSnap, a: snapObjs(L) });
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  // ---------- Object helpers ----------
+  private flattenObjs(L: LayerCanvas): void {
+    const a = L._objs;
+    if (!a || !a.length) return;
+    const g = L.getContext('2d')!;
+    a.forEach((o) => paintNode(g, o, 1));
+    L._objs = [];
+  }
+
+  private addObject(name: string, bmp: HTMLCanvasElement, cx: number, cy: number, extra: Partial<SceneNode> = {}): SceneNode {
+    const L = this.curL();
+    const b = snapObjs(L);
+    const a = objsOf(L);
+    const n: SceneNode = Object.assign(
+      {
+        id: nextOid(),
+        name,
+        bmp,
+        w: bmp.width,
+        h: bmp.height,
+        cx,
+        cy,
+        sx: 1,
+        sy: 1,
+        rot: 0,
+        alpha: 1,
+      },
+      extra,
+    );
+    a.push(n);
+    L._d = 1;
+    this.pushUndo({ kind: 'objs', f: this.fi, l: this.li, b, a: snapObjs(L) });
+    this.render();
+    this.dirty();
+    this.emit();
+    return n;
+  }
+
+  private liveToObject(name: string): void {
+    const t = trimBitmap(this.liveC!);
+    this.liveC!.getContext('2d')!.clearRect(0, 0, this.W, this.H);
+    if (!t) return;
+    this.addObject(name || 'Stroke', t.c, t.x0 + t.c.width / 2, t.y0 + t.c.height / 2, {
+      alpha: this.penState.alpha,
+    });
+  }
+
+  private makeShapeObject(
+    t: 'line' | 'rect' | 'ellipse',
+    a: Point,
+    b: Point,
+    size: number,
+    color: string,
+    fill: boolean,
+  ): void {
+    paintShape(this.liveC!.getContext('2d')!, t, a, b, size, color, fill);
+    const tr = trimBitmap(this.liveC!);
+    this.liveC!.getContext('2d')!.clearRect(0, 0, this.W, this.H);
+    if (!tr) return;
+    const cx0 = tr.x0 + tr.c.width / 2;
+    const cy0 = tr.y0 + tr.c.height / 2;
+    const label = t === 'line' ? 'Line' : t === 'rect' ? 'Rectangle' : 'Ellipse';
+    this.addObject(label, tr.c, cx0, cy0, {
+      alpha: this.penState.alpha,
+      shape: { t, a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y }, size, color, fill, cx0, cy0 },
+    });
+  }
+
+  placeTextNode(spec: TextSpec, pos: Point): void {
+    const rendered = renderTextToBitmap(spec);
+    if (!rendered) {
+      this.toast('Enter some text first');
+      return;
+    }
+    const { bmp, w, h } = rendered;
+    const cx = clamp(pos.x, w / 2, Math.max(w / 2, this.W - w / 2));
+    const cy = clamp(pos.y, h / 2, Math.max(h / 2, this.H - h / 2));
+    if (this.objMode) {
+      this.commitFloat();
+      const L = this.curL();
+      const b = snapObjs(L);
+      const node: SceneNode = {
+        id: nextOid(),
+        name: `Text: ${spec.text.split(/\r?\n/)[0].slice(0, 14)}`,
+        bmp,
+        w,
+        h,
+        cx,
+        cy,
+        sx: 1,
+        sy: 1,
+        rot: 0,
+        alpha: this.penState.alpha,
+        textSpec: spec,
+      };
+      this.makeFloat(bmp, cx, cy, {
+        alpha: this.penState.alpha,
+        objectId: node.id,
+        objectName: node.name,
+        textSpec: spec,
+        _own: true,
+      });
+      this.lastObjSnapshot = { c: L, objs: b };
+      this.tool = 'sel';
+      this.emit();
+    } else {
+      const L = this.curL();
+      this.pushUndo({
+        kind: 'layer',
+        f: this.fi,
+        l: this.li,
+        d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
+        b: snapObjs(L),
+      });
+      const g = L.getContext('2d')!;
+      g.save();
+      g.globalAlpha = this.penState.alpha;
+      g.drawImage(bmp, cx - w / 2, cy - h / 2);
+      g.restore();
+      L._d = 1;
+      this.dirty();
+      this.render();
+      this.emit();
+    }
+  }
+
+  private hitObjects(L: LayerCanvas, p: Point): SceneNode | null {
+    const a = L._objs;
+    if (!a || !a.length) return null;
+    const tol = 8 / this.zoom;
+    for (let i = a.length - 1; i >= 0; i--) {
+      if (hitNode(a[i], p, tol)) return a[i];
+    }
+    return null;
+  }
+
+  private selectObjectsInPoly(poly: Point[], _whole: boolean): boolean {
+    const f = this.curF();
+    const L = f.layers[this.li];
+    const a = L._objs;
+    if (!a || !a.length || poly.length < 3) return false;
+    const hits = a.filter((n) => nodeIntersectsPoly(n, poly));
+    if (!hits.length) return false;
+    this.commitFloat();
+    this.lastObjSnapshot = { c: L, objs: snapObjs(L) };
+    if (hits.length === 1) {
+      const n = hits[0];
+      const zi = a.indexOf(n);
+      a.splice(zi, 1);
+      this.makeFloat(n.bmp, n.cx, n.cy, {
+        sx: n.sx,
+        sy: n.sy,
+        rot: n.rot,
+        alpha: n.alpha,
+        objectId: n.id,
+        objectName: n.name,
+        shape: n.shape || null,
+        textSpec: n.textSpec || null,
+        kids: n.kids || null,
+        bx: n.bx || 0,
+        by: n.by || 0,
+        temp: !!n.temp,
+        zi,
+      });
+      return true;
+    }
+    const zi = a.indexOf(hits[0]);
+    hits.forEach((n) => {
+      const k = a.indexOf(n);
+      if (k >= 0) a.splice(k, 1);
+    });
+    const grp = makeGroupNode(hits, true, this.W, this.H);
+    this.makeFloat(grp.bmp, grp.cx, grp.cy, {
+      objectId: grp.id,
+      objectName: grp.name,
+      kids: grp.kids,
+      bx: grp.bx,
+      by: grp.by,
+      temp: true,
+      zi,
+    });
+    return true;
+  }
+
+  private lassoFinish(pts: Point[]): void {
+    if (pts.length < 3) return;
+    let x0 = this.W;
+    let y0 = this.H;
+    let x1 = 0;
+    let y1 = 0;
+    pts.forEach((p) => {
+      x0 = Math.min(x0, p.x);
+      y0 = Math.min(y0, p.y);
+      x1 = Math.max(x1, p.x);
+      y1 = Math.max(y1, p.y);
+    });
+    x0 = clamp(Math.floor(x0), 0, this.W - 1);
+    y0 = clamp(Math.floor(y0), 0, this.H - 1);
+    x1 = clamp(Math.ceil(x1), 0, this.W);
+    y1 = clamp(Math.ceil(y1), 0, this.H);
+    if (x1 <= x0 + 2 || y1 <= y0 + 2) return;
+    const L = this.curL();
+    const d = L.getContext('2d')!.getImageData(0, 0, this.W, this.H).data;
+    const seeds: number[] = [];
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        if (pointInPoly({ x, y }, pts) && d[(y * this.W + x) * 4 + 3] > 24) seeds.push(y * this.W + x);
+      }
+    }
+    if (!seeds.length) return;
+    const m = buildColorFamilyMask(d, seeds, this.W, this.H);
+    if (m) this.liftMask(m, false);
+  }
+
+  private marqFinish(a: Point, b: Point): void {
+    const x0 = clamp(Math.floor(Math.min(a.x, b.x)), 0, this.W - 1);
+    const y0 = clamp(Math.floor(Math.min(a.y, b.y)), 0, this.H - 1);
+    const x1 = clamp(Math.ceil(Math.max(a.x, b.x)), 0, this.W);
+    const y1 = clamp(Math.ceil(Math.max(a.y, b.y)), 0, this.H);
+    if (x1 <= x0 + 2 || y1 <= y0 + 2) return;
+    const L = this.curL();
+    const d = L.getContext('2d')!.getImageData(0, 0, this.W, this.H).data;
+    const seeds: number[] = [];
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        if (d[(y * this.W + x) * 4 + 3] > 24) seeds.push(y * this.W + x);
+      }
+    }
+    if (!seeds.length) return;
+    const m = buildColorFamilyMask(d, seeds, this.W, this.H);
+    if (m) this.liftMask(m, false);
+  }
+
+  private liftMask(m: { mask: Uint8Array; x0: number; y0: number; x1: number; y1: number; exact?: boolean }, all: boolean): void {
+    const L = this.curL();
+    const g = L.getContext('2d')!;
+    const img = g.getImageData(0, 0, this.W, this.H);
+    const d = img.data;
+    this.pushUndo({
+      kind: 'layer',
+      f: this.fi,
+      l: this.li,
+      d: new ImageData(new Uint8ClampedArray(d), this.W, this.H),
+      b: snapObjs(L),
+    });
+    const w = m.x1 - m.x0 + 1;
+    const h = m.y1 - m.y0 + 1;
+    const bmp = document.createElement('canvas');
+    bmp.width = w;
+    bmp.height = h;
+    const bg = bmp.getContext('2d')!;
+    const out = bg.createImageData(w, h);
+    const od = out.data;
+    const pad = m.exact ? 0 : 1;
+    for (let y = m.y0; y <= m.y1; y++) {
+      for (let x = m.x0; x <= m.x1; x++) {
+        const q = y * this.W + x;
+        let hit = m.mask[q] === 1;
+        if (!hit && pad) {
+          for (let dy = -1; dy <= 1 && !hit; dy++) {
+            for (let dx = -1; dx <= 1 && !hit; dx++) {
+              const xx = x + dx;
+              const yy = y + dy;
+              if (xx >= 0 && xx < this.W && yy >= 0 && yy < this.H && m.mask[yy * this.W + xx]) hit = true;
+            }
+          }
+        }
+        if (hit && d[q * 4 + 3] > 0) {
+          const i = q * 4;
+          const o = ((y - m.y0) * w + (x - m.x0)) * 4;
+          od[o] = d[i];
+          od[o + 1] = d[i + 1];
+          od[o + 2] = d[i + 2];
+          od[o + 3] = d[i + 3];
+          d[i + 3] = 0;
+        }
+      }
+    }
+    bg.putImageData(out, 0, 0);
+    g.putImageData(img, 0, 0);
+    L._d = 1;
+    this.makeFloat(bmp, m.x0 + w / 2, m.y0 + h / 2, {
+      rasterLift: true,
+      objectName: all ? this.curF().meta[this.li].name || 'Selection' : 'Selection',
+    });
+  }
+
+  private pickAt(p: Point): void {
+    if (!this.compC) return;
+    this.render();
+    const x = clamp(Math.floor(p.x), 0, this.W - 1);
+    const y = clamp(Math.floor(p.y), 0, this.H - 1);
+    const d = this.compC.getContext('2d')!.getImageData(x, y, 1, 1).data;
+    if (d[3]) {
+      const hex = '#' + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+      this.setColor(hex);
+    } else if (this.paperC && this.paperBg !== 'checker') {
+      const pd = this.paperC.getContext('2d')!.getImageData(x, y, 1, 1).data;
+      const hex = '#' + [pd[0], pd[1], pd[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+      this.setColor(hex);
+    } else {
+      this.toast('Transparent pixel — no color picked');
+    }
+    this.setTool(this.prevTool === 'pick' ? 'pen' : this.prevTool);
+  }
+
+  // ---------- Tool & Selection Property Actions ----------
+  setTool(t: ToolId): void {
+    if (this.floatSel && t !== 'sel') this.commitFloat();
+    if (t !== 'pick') this.prevTool = this.tool === 'pick' ? this.prevTool : this.tool;
+    this.tool = t;
+    this.emit();
+    this.drawUI();
+  }
+
+  setColor(c: string): void {
+    if (!isValidHex(c)) return;
+    this.color = c.toLowerCase();
+    if (!BASE_SWATCHES.includes(this.color)) {
+      this.recent = [this.color, ...this.recent.filter((x) => x !== this.color)].slice(0, 12);
+      try {
+        localStorage.setItem('tw-recent', JSON.stringify(this.recent));
+      } catch {
+        // ignore
+      }
+    }
+    this.emit();
+    this.drawUI();
+  }
+
+  setToolProp(patch: { size?: number; alphaPct?: number; brush?: BrushId; smooth?: number; press?: boolean }): void {
+    const st = this.curToolState();
+    if (patch.size != null) st.size = clamp(patch.size, 1, 80);
+    if (patch.alphaPct != null) st.alpha = clamp(patch.alphaPct, 5, 100) / 100;
+    if (patch.brush != null) st.brush = patch.brush;
+    if (patch.smooth != null) st.smooth = clamp(patch.smooth, 0, 100) / 100;
+    if (patch.press != null) st.press = patch.press;
+    this.emit();
+    this.drawUI();
+  }
+
+  setFillShape(v: boolean): void {
+    this.fillShape = v;
+    this.emit();
+  }
+
+  setObjMode(v: boolean): void {
+    this.objMode = v;
+    try {
+      localStorage.setItem('tw-objmode', v ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    this.emit();
+  }
+
+  toggleRuler(): void {
+    this.ruler.on = !this.ruler.on;
+    this.drawUI();
+    this.emit();
+  }
+
+  toggleSafeGuides(): void {
+    this.safeGuides = !this.safeGuides;
+    this.drawUI();
+    this.emit();
+  }
+
+  setOnion(on?: boolean, frames?: number, opacityPct?: number): void {
+    if (on != null) this.onion = on;
+    if (frames != null) this.onionN = clamp(frames, 1, 4);
+    if (opacityPct != null) this.onionOp = clamp(opacityPct, 5, 80) / 100;
+    this.drawOnion();
+    this.emit();
+  }
+
+  // Selection Mutators
+  setSelectionName(name: string): void {
+    if (!this.floatSel) return;
+    this.floatSel.objectName = name.trim() || 'Object';
+    this.emit();
+  }
+
+  setSelectionOpacity(pct: number): void {
+    if (!this.floatSel) return;
+    this.promoteFloatToObjectLayer(this.floatSel);
+    this.floatSel.alpha = clamp(pct, 5, 100) / 100;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  setSelectionBox(box: { x?: number; y?: number; w?: number; h?: number; rotDeg?: number }): void {
+    const s = this.floatSel;
+    if (!s) return;
+    this.promoteFloatToObjectLayer(s);
+    if (box.x != null) s.cx = box.x;
+    if (box.y != null) s.cy = box.y;
+    if (box.w != null) s.sx = Math.max(0.05, box.w / s.w) * Math.sign(s.sx || 1);
+    if (box.h != null) s.sy = Math.max(0.05, box.h / s.h) * Math.sign(s.sy || 1);
+    if (box.rotDeg != null) s.rot = (box.rotDeg * Math.PI) / 180;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  flipSelection(axis: 'h' | 'v'): void {
+    const s = this.floatSel;
+    if (!s) return;
+    this.promoteFloatToObjectLayer(s);
+    if (axis === 'h') this.setFloatPos(s, s.cx, s.cy, -s.sx, s.sy, s.rot);
+    else this.setFloatPos(s, s.cx, s.cy, s.sx, -s.sy, s.rot);
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  recolorSelection(hex: string): void {
+    const s = this.floatSel;
+    if (!s || !isValidHex(hex)) return;
+    this.promoteFloatToObjectLayer(s);
+    if (s.shape && s.sx === 1 && s.sy === 1 && !s.rot) {
+      s.shape.color = hex;
+      this.redrawFloatShape();
+      return;
+    }
+    if (s.kids && s.kids.length) {
+      s.kids = s.kids.map((k) => Object.assign({}, k, { bmp: recolorCanvas(k.bmp, hex) }));
+      const g = makeGroupNode(s.kids, !!s.temp, this.W, this.H);
+      s.bmp = g.bmp;
+    } else {
+      s.bmp = recolorCanvas(s.bmp, hex);
+      if (s.textSpec) s.textSpec.color = hex;
+    }
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  setSelectionShape(patch: { size?: number; fill?: boolean }): void {
+    const s = this.floatSel;
+    if (!s || !s.shape) return;
+    if (patch.size != null) s.shape.size = clamp(patch.size, 1, 80);
+    if (patch.fill != null) s.shape.fill = patch.fill;
+    this.redrawFloatShape();
+  }
+
+  private redrawFloatShape(): void {
+    const s = this.floatSel;
+    if (!s || !s.shape) return;
+    const sh = s.shape;
+    const g = this.liveC!.getContext('2d')!;
+    g.clearRect(0, 0, this.W, this.H);
+    paintShape(g, sh.t, sh.a, sh.b, sh.size, sh.color, sh.fill);
+    const tr = trimBitmap(this.liveC!);
+    g.clearRect(0, 0, this.W, this.H);
+    if (!tr) return;
+    const cx1 = tr.x0 + tr.c.width / 2;
+    const cy1 = tr.y0 + tr.c.height / 2;
+    s.cx += cx1 - sh.cx0;
+    s.cy += cy1 - sh.cy0;
+    sh.cx0 = cx1;
+    sh.cy0 = cy1;
+    s.bmp = tr.c;
+    s.w = tr.c.width;
+    s.h = tr.c.height;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  thickenSelection(dir: 1 | -1): void {
+    const s = this.floatSel;
+    if (!s) return;
+    this.promoteFloatToObjectLayer(s);
+    if (s.shape && s.sx === 1 && s.sy === 1 && !s.rot) {
+      s.shape.size = clamp(s.shape.size + dir * 2, 1, 80);
+      this.redrawFloatShape();
+      return;
+    }
+    s.bmp = adjustThickness(s.bmp, dir);
+    s.w = s.bmp.width;
+    s.h = s.bmp.height;
+    s.shape = null;
+    s.kids = null;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  private pickPivot(p: Point): void {
+    const s = this.floatSel;
+    if (!s) return;
+    const c = Math.cos(s.rot || 0);
+    const sn = Math.sin(s.rot || 0);
+    const dx = p.x - s.cx;
+    const dy = p.y - s.cy;
+    s.pivot = { u: (dx * c + dy * sn) / s.sx, v: (-dx * sn + dy * c) / s.sy };
+    this.pickingMode = null;
+    this.drawUI();
+    this.emit();
+  }
+
+  clearPivot(): void {
+    if (!this.floatSel) return;
+    this.floatSel.pivot = null;
+    this.pickingMode = null;
+    this.drawUI();
+    this.emit();
+  }
+
+  togglePickPivot(): void {
+    if (!this.floatSel) return;
+    this.pickingMode = this.pickingMode === 'pivot' ? null : 'pivot';
+    this.emit();
+  }
+
+  groupSelection(): void {
+    const s = this.floatSel;
+    if (!s || !s.kids || !s.temp) return;
+    s.temp = false;
+    s.objectName = 'Group';
+    this.emit();
+    this.toast('Objects grouped');
+  }
+
+  ungroupSelection(): void {
+    const s = this.floatSel;
+    if (!s || !s.kids || !s.kids.length) return;
+    const L = s.frame.layers[s.li];
+    const b = snapObjs(L);
+    const a = objsOf(L);
+    const items = s.kids.map((k) => composeChild(s, k));
+    a.splice(s.zi == null ? a.length : Math.min(s.zi, a.length), 0, ...items);
+    L._d = 1;
+    this.floatSel = null;
+    this.pushUndo({ kind: 'objs', f: this.frames.indexOf(s.frame), l: s.li, b, a: snapObjs(L) });
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast('Ungrouped');
+  }
+
+  duplicateSelection(): void {
+    if (!this.floatSel) return;
+    this.copySelection();
+    this.commitFloat();
+    this.pasteSelection();
+  }
+
+  copySelection(): void {
+    const s = this.floatSel;
+    if (!s) return;
+    this.selClip = Object.assign({}, s, {
+      bmp: cloneCanvas(s.bmp),
+      shape: s.shape ? Object.assign({}, s.shape) : null,
+      textSpec: s.textSpec ? Object.assign({}, s.textSpec) : null,
+      kids: s.kids ? s.kids.map(cloneNode) : null,
+    });
+    this.emit();
+    this.toast('Copied');
+  }
+
+  pasteSelection(): void {
+    if (!this.selClip) return;
+    if (this.floatSel) this.commitFloat();
+    const o = this.selClip;
+    const L = this.curL();
+    if (!o.rasterLift) this.lastObjSnapshot = { c: L, objs: snapObjs(L) };
+    this.makeFloat(cloneCanvas(o.bmp), o.cx + 16, o.cy + 16, {
+      sx: o.sx,
+      sy: o.sy,
+      rot: o.rot,
+      alpha: o.alpha,
+      objectId: nextOid(),
+      objectName: o.objectName || 'Object',
+      shape: o.shape ? Object.assign({}, o.shape) : null,
+      textSpec: o.textSpec ? Object.assign({}, o.textSpec) : null,
+      kids: o.kids ? o.kids.map(cloneNode) : null,
+      bx: o.bx || 0,
+      by: o.by || 0,
+      temp: !!o.temp,
+      rasterLift: !!o.rasterLift,
+      _own: true,
+    });
+  }
+
+  deleteSelection(): void {
+    if (!this.floatSel) return;
+    const s = this.floatSel;
+    this.floatSel = null;
+    if (!s.rasterLift) {
+      if (this.lastObjSnapshot && this.lastObjSnapshot.c === s.frame.layers[s.li]) {
+        this.commitObjUndo();
+      } else {
+        this.pushUndo({ kind: 'objs', f: this.frames.indexOf(s.frame), l: s.li, b: snapObjs(s.frame.layers[s.li]) });
+      }
+    }
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  applyObjTween(n: number, easeId: EasingId): void {
+    const s = this.floatSel;
+    if (!s || n < 1) return;
+    const a = Object.assign({}, s.start);
+    const b = { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot };
+    const ez = EASE_MAP[easeId] || EASE_MAP.inout;
+    const fromFi = this.fi;
+    const li = s.li;
+    const L = s.frame.layers[li];
+    const objId = s.objectId;
+    const node = this.floatToNode(s);
+    this.floatSel = null;
+    this.dropFloat(s, L);
+    this.saveStructUndo();
+    while (this.frames.length <= fromFi + n) {
+      const f = this.curF();
+      this.frames.push({
+        layers: f.layers.map((_l, k) => (k === li ? makeCanvas(this.W, this.H) : cloneLayer(f.layers[k], this.W, this.H))),
+        meta: cloneMetaList(f.meta),
+        hold: 1,
+        fx: null,
+      });
+    }
+    const baseNode = (L._objs || []).find((o) => o.id === objId) || node;
+    for (let k = 0; k <= n; k++) {
+      const u = ez(k / n);
+      const tr = {
+        cx: a.cx + (b.cx - a.cx) * u,
+        cy: a.cy + (b.cy - a.cy) * u,
+        sx: a.sx + (b.sx - a.sx) * u,
+        sy: a.sy + (b.sy - a.sy) * u,
+        rot: a.rot + (b.rot - a.rot) * u,
+      };
+      const f = this.frames[fromFi + k];
+      const dst = f.layers[li];
+      const obj = Object.assign(cloneNode(baseNode), tr);
+      const arr = objsOf(dst);
+      const idx = arr.findIndex((o) => o.id === objId);
+      if (idx >= 0) arr[idx] = obj;
+      else arr.push(obj);
+      dst._d = 1;
+    }
+    this.fi = fromFi + n;
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(`Tweened across ${n + 1} frames`);
+  }
+
+  // ---------- Layers ----------
+  selectLayer(i: number): void {
+    this.commitFloat();
+    this.li = clamp(i, 0, this.curF().layers.length - 1);
+    this.render();
+    this.emit();
+  }
+
+  toggleLayerMulti(i: number, on?: boolean): void {
+    if (on === true || (on == null && !this.layMulti.has(i))) this.layMulti.add(i);
+    else this.layMulti.delete(i);
+    this.emit();
+  }
+
+  setLayMultiMode(v: boolean): void {
+    this.layMultiMode = v;
+    if (!v) this.layMulti.clear();
+    this.emit();
+  }
+
+  groupSelectedLayers(): void {
+    if (this.layMulti.size < 2) {
+      this.toast('Select at least 2 layers first');
+      return;
+    }
+    this.commitFloat();
+    this.saveStructUndo();
+    const gid = 'g' + Date.now().toString(36);
+    const idxs = [...this.layMulti].sort((a, b) => a - b);
+    const f = this.curF();
+    const gname = `${f.meta[idxs[0]].name} group`;
+    this.frames.forEach((fr) => {
+      idxs.forEach((i) => {
+        if (fr.meta[i]) {
+          fr.meta[i].groupId = gid;
+          fr.meta[i].groupName = gname;
+        }
+      });
+    });
+    this.layMulti.clear();
+    this.layMultiMode = false;
+    this.dirty();
+    this.emit();
+    this.toast('Layers grouped');
+  }
+
+  ungroupSelectedLayers(): void {
+    const f = this.curF();
+    const gid = f.meta[this.li]?.groupId;
+    if (!gid && !this.layMulti.size) return;
+    this.saveStructUndo();
+    this.frames.forEach((fr) => {
+      fr.meta.forEach((m, idx) => {
+        if ((gid && m.groupId === gid) || this.layMulti.has(idx)) {
+          delete m.groupId;
+          delete m.groupName;
+        }
+      });
+    });
+    this.layMulti.clear();
+    this.dirty();
+    this.emit();
+    this.toast('Layers ungrouped');
+  }
+
+  addLayer(allFrames = false): void {
+    this.commitFloat();
+    this.saveStructUndo();
+    const name = `Layer ${this.curF().layers.length + 1}`;
+    const list = allFrames ? this.frames : [this.curF()];
+    list.forEach((f) => {
+      f.layers.push(makeCanvas(this.W, this.H));
+      f.meta.push({ name, visible: true, opacity: 1 });
+    });
+    this.li = this.curF().layers.length - 1;
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(allFrames ? `${name} added to all frames` : `${name} added`);
+  }
+
+  deleteLayer(): void {
+    const f = this.curF();
+    if (f.layers.length <= 1) {
+      this.toast('Cannot delete last layer');
+      return;
+    }
+    this.commitFloat();
+    this.saveStructUndo();
+    f.layers.splice(this.li, 1);
+    f.meta.splice(this.li, 1);
+    if (this.li >= f.layers.length) this.li = f.layers.length - 1;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  toggleLayerVisible(i: number): void {
+    const f = this.curF();
+    if (!f.meta[i]) return;
+    f.meta[i].visible = !f.meta[i].visible;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  toggleLayerLock(i: number): void {
+    const cur = this.curF().meta[i];
+    if (!cur) return;
+    const locked = !cur.locked;
+    this.frames.forEach((f) => {
+      if (f.meta[i]) f.meta[i].locked = locked;
+    });
+    this.dirty();
+    this.emit();
+  }
+
+  renameLayer(i: number, name: string): void {
+    const clean = name.trim();
+    if (!clean) return;
+    this.frames.forEach((f) => {
+      if (f.meta[i]) f.meta[i].name = clean;
+    });
+    this.dirty();
+    this.emit();
+  }
+
+  setLayerOpacity(pct: number): void {
+    const m = this.curF().meta[this.li];
+    if (!m) return;
+    m.opacity = clamp(pct, 0, 100) / 100;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  setLayerDepth(pct: number): void {
+    const d = clamp(pct, 0, 200) / 100;
+    this.frames.forEach((f) => {
+      if (f.meta[this.li]) f.meta[this.li].depth = d;
+    });
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  moveLayer(i: number, dir: -1 | 1): void {
+    const f = this.curF();
+    const j = i + dir;
+    if (j < 0 || j >= f.layers.length) return;
+    this.commitFloat();
+    this.saveStructUndo();
+    [f.layers[i], f.layers[j]] = [f.layers[j], f.layers[i]];
+    [f.meta[i], f.meta[j]] = [f.meta[j], f.meta[i]];
+    this.li = j;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  // ---------- Frames & Timeline ----------
+  selectFrame(i: number): void {
+    this.commitFloat();
+    this.fi = clamp(i, 0, this.frames.length - 1);
+    if (this.li >= this.curF().layers.length) this.li = this.curF().layers.length - 1;
+    this.render();
+    this.emit();
+  }
+
+  setFrameSelectMode(v: boolean): void {
+    this.frameSelMode = v;
+    if (!v) this.frameSel.clear();
+    this.emit();
+  }
+
+  toggleFrameSelected(i: number, force?: boolean): void {
+    const add = force != null ? force : !this.frameSel.has(i);
+    if (add) this.frameSel.add(i);
+    else this.frameSel.delete(i);
+    this.emit();
+  }
+
+  selectAllFrames(): void {
+    if (this.frameSel.size === this.frames.length) this.frameSel.clear();
+    else this.frames.forEach((_, idx) => this.frameSel.add(idx));
+    this.emit();
+  }
+
+  clearFrameSelection(): void {
+    this.frameSel.clear();
+    this.frameSelMode = false;
+    this.emit();
+  }
+
+  addBlankFrame(at?: number): void {
+    this.commitFloat();
+    this.saveStructUndo();
+    const idx = at == null ? this.fi + 1 : at;
+    const ref = this.curF();
+    this.frames.splice(idx, 0, {
+      layers: ref.meta.map(() => makeCanvas(this.W, this.H)),
+      meta: cloneMetaList(ref.meta),
+      hold: 1,
+      fx: null,
+    });
+    this.fi = idx;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  dupFrame(at?: number): void {
+    this.commitFloat();
+    this.saveStructUndo();
+    const src = at == null ? this.fi : at;
+    this.frames.splice(src + 1, 0, cloneFrame(this.frames[src], this.W, this.H));
+    this.fi = src + 1;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  deleteFrame(at?: number): void {
+    if (this.frames.length <= 1) {
+      this.toast('Need at least 1 frame');
+      return;
+    }
+    this.commitFloat();
+    this.saveStructUndo();
+    const idx = at == null ? this.fi : at;
+    this.frames.splice(idx, 1);
+    if (this.fi >= this.frames.length) this.fi = this.frames.length - 1;
+    if (this.li >= this.curF().layers.length) this.li = this.curF().layers.length - 1;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  deleteSelectedFrames(): void {
+    if (!this.frameSel.size) return;
+    if (this.frameSel.size >= this.frames.length) {
+      this.toast('Keep at least 1 frame');
+      return;
+    }
+    this.commitFloat();
+    this.saveStructUndo();
+    this.frames = this.frames.filter((_, i) => !this.frameSel.has(i));
+    this.frameSel.clear();
+    this.frameSelMode = false;
+    this.fi = clamp(this.fi, 0, this.frames.length - 1);
+    this.li = clamp(this.li, 0, this.curF().layers.length - 1);
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast('Selected frames deleted');
+  }
+
+  setSelectedFramesHold(hold: number): void {
+    if (!this.frameSel.size) return;
+    const h = clamp(hold, 1, 24);
+    this.saveStructUndo();
+    this.frameSel.forEach((i) => {
+      if (this.frames[i]) this.frames[i].hold = h;
+    });
+    this.dirty();
+    this.emit();
+    this.toast(`Hold ×${h} set on ${this.frameSel.size} frames`);
+  }
+
+  moveFrame(dir: -1 | 1): void {
+    const j = this.fi + dir;
+    if (j < 0 || j >= this.frames.length) return;
+    this.commitFloat();
+    this.saveStructUndo();
+    [this.frames[this.fi], this.frames[j]] = [this.frames[j], this.frames[this.fi]];
+    this.fi = j;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  setFrameHold(hold: number): void {
+    const f = this.curF();
+    if (!f) return;
+    f.hold = clamp(hold, 1, 24);
+    this.dirty();
+    this.emit();
+  }
+
+  setFps(fps: number): void {
+    this.fps = clamp(fps, 1, 60);
+    this.dirty();
+    this.emit();
+  }
+
+  setLoop(v: boolean): void {
+    this.loop = v;
+    this.dirty();
+    this.emit();
+  }
+
+  // ---------- Playback ----------
+  togglePlay(): void {
+    if (this.playing) this.stop();
+    else this.play();
+  }
+
+  play(): void {
+    this.commitFloat();
+    if (this.playing) return;
+    this.playing = true;
+    this.pausedSession = false;
+    this.tickHold = 0;
+    this.tickIndex = this.fi;
+    this.playStartTime = performance.now();
+    this.startAllAudioAt(this.fi);
+    this.emit();
+    const step = (now: number) => {
+      if (!this.playing) return;
+      const msPerTick = 1000 / this.fps;
+      const elapsedTicks = Math.floor((now - this.playStartTime) / msPerTick);
+      if (elapsedTicks > this.tickHold) {
+        this.tickHold = elapsedTicks;
+        const f = this.curF();
+        const hold = f ? f.hold || 1 : 1;
+        this.tickIndex++;
+        if (this.tickIndex >= hold) {
+          this.tickIndex = 0;
+          if (this.fi + 1 < this.frames.length) {
+            this.fi++;
+          } else if (this.loop) {
+            this.fi = 0;
+            this.startAllAudioAt(0);
+          } else {
+            this.stop();
+            return;
+          }
+          this.render();
+          this.emit();
+        }
+      }
+      this.rafId = requestAnimationFrame(step);
+    };
+    this.rafId = requestAnimationFrame(step);
+  }
+
+  stop(): void {
+    if (this.rafId != null) cancelAnimationFrame(this.rafId);
+    this.rafId = null;
+    this.playing = false;
+    this.stopAllAudio();
+    this.render();
+    this.emit();
+  }
+
+  togglePauseSession(): void {
+    if (!this.playing && !this.pausedSession) {
+      this.toast('Press Play first to pause');
+      return;
+    }
+    if (!this.pausedSession) {
+      this.pauseFrame = this.fi;
+      this.pausedSession = true;
+      this.stop();
+      this.emit();
+    } else {
+      this.fi = clamp(this.pauseFrame, 0, this.frames.length - 1);
+      this.pausedSession = false;
+      this.play();
+    }
+  }
+
+  // ---------- Frame FX, Camera & Loop Tween ----------
+  setFrameFx(patch: Partial<FrameFx>): void {
+    const f = this.curF();
+    if (!f) return;
+    const base = Object.assign({}, FX_DEF, f.fx || {});
+    Object.assign(base, patch);
+    f.fx = fxActive(base) ? cleanFx(base) : null;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  resetFrameFx(): void {
+    const f = this.curF();
+    if (!f) return;
+    f.fx = null;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  applyFxToAllFrames(): void {
+    const f = this.curF();
+    if (!f) return;
+    this.saveStructUndo();
+    const src = cloneFx(f.fx);
+    this.frames.forEach((fr) => {
+      fr.fx = cloneFx(src);
+    });
+    this.dirty();
+    this.emit();
+    this.toast('Effects applied to all frames');
+  }
+
+  setCamKey(cam: CameraKey | null): void {
+    const f = this.curF();
+    if (!f) return;
+    f.cam = cam ? Object.assign({}, cam) : null;
+    this.drawUI();
+    this.dirty();
+    this.emit();
+  }
+
+  setPickingMode(mode: null | 'pivot' | 'cam' | 'loop' | 'lip' | 'text'): void {
+    this.pickingMode = this.pickingMode === mode ? null : mode;
+    this.drawUI();
+    this.emit();
+  }
+
+  applyLoopTween(p: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    n: number;
+    dx: number;
+    dy: number;
+    rotDeg: number;
+    scalePct: number;
+    opFrom: number;
+    opTo: number;
+    ease: EasingId;
+  }): void {
+    const L = this.curL();
+    const composite = makeCanvas(this.W, this.H);
+    const cg = composite.getContext('2d')!;
+    cg.drawImage(L, 0, 0);
+    objsOf(L).forEach((o) => paintNode(cg, o, 1));
+    const tmp = makeCanvas(p.w, p.h);
+    tmp.getContext('2d')!.drawImage(composite, p.x, p.y, p.w, p.h, 0, 0, p.w, p.h);
+    const t = trimBitmap(tmp);
+    if (!t) {
+      this.toast('That region is empty');
+      return;
+    }
+    const cx0 = p.x + t.x0 + t.c.width / 2;
+    const cy0 = p.y + t.y0 + t.c.height / 2;
+    this.saveStructUndo();
+    const base = makeCanvas(this.W, this.H);
+    base.getContext('2d')!.drawImage(composite, 0, 0);
+    base.getContext('2d')!.clearRect(p.x, p.y, p.w, p.h);
+    const ez = EASE_MAP[p.ease] || EASE_MAP.inout;
+    const fromFi = this.fi;
+    while (this.frames.length <= fromFi + p.n) {
+      const f = this.curF();
+      this.frames.push({
+        layers: f.layers.map((_l, k) => (k === this.li ? makeCanvas(this.W, this.H) : cloneLayer(f.layers[k], this.W, this.H))),
+        meta: cloneMetaList(f.meta),
+        hold: 1,
+        fx: null,
+      });
+    }
+    for (let k = 0; k <= p.n; k++) {
+      const u = ez(k / p.n);
+      const dst = this.frames[fromFi + k].layers[this.li];
+      dst._objs = [];
+      const g = dst.getContext('2d')!;
+      g.clearRect(0, 0, this.W, this.H);
+      g.drawImage(base, 0, 0);
+      g.save();
+      g.globalAlpha = (p.opFrom + (p.opTo - p.opFrom) * u) / 100;
+      g.translate(cx0 + p.dx * u, cy0 + p.dy * u);
+      g.rotate(((p.rotDeg * Math.PI) / 180) * u);
+      const sc = 1 + (p.scalePct / 100 - 1) * u;
+      g.scale(sc, sc);
+      g.drawImage(t.c, -t.c.width / 2, -t.c.height / 2);
+      g.restore();
+      dst._d = 1;
+    }
+    this.fi = fromFi + p.n;
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(`Loop tween built (${p.n + 1} frames)`);
+  }
+
+  // ---------- Audio, Multi-Audio, Mic Record & Lip Sync ----------
+  private ticksAt(fi: number): number {
+    let t = 0;
+    for (let i = 0; i < fi && i < this.frames.length; i++) t += this.frames[i].hold || 1;
+    return t;
+  }
+
+  async setAudioFile(file: File): Promise<void> {
+    const b = await shrinkAudioBlob(file);
+    await this.loadAudioBlob(b, file.name);
+    this.dirty();
+    this.emit();
+    this.toast(`Audio loaded: ${file.name}`);
+  }
+
+  async loadAudioBlob(blob: Blob, name: string): Promise<void> {
+    if (this.audUrl) URL.revokeObjectURL(this.audUrl);
+    this.audBlob = blob;
+    this.audName = name;
+    this.audUrl = URL.createObjectURL(blob);
+    const el = new Audio(this.audUrl);
+    el.preload = 'auto';
+    el.volume = this.audVol;
+    this.audEl = el;
+    el.onloadedmetadata = () => {
+      this.audDuration = el.duration || 0;
+      this.emit();
+    };
+    const { buf, peaks } = await decodeAudioAndPeaks(blob);
+    this.audBuf = buf;
+    this.audPeaks = peaks;
+    this.drawWave();
+    this.emit();
+  }
+
+  clearAudio(): void {
+    this.stopAllAudio();
+    if (this.audUrl) URL.revokeObjectURL(this.audUrl);
+    this.audUrl = '';
+    this.audEl = null;
+    this.audBlob = null;
+    this.audName = '';
+    this.audDuration = 0;
+    this.audBuf = null;
+    this.audPeaks = null;
+    this.drawWave();
+    this.dirty();
+    this.emit();
+  }
+
+  setAudioVol(pct: number): void {
+    this.audVol = clamp(pct, 0, 100) / 100;
+    if (this.audEl) this.audEl.volume = this.audVol;
+    this.dirty();
+    this.emit();
+  }
+
+  setAudioStartFrame(frameNum: number): void {
+    this.audStartFrame = Math.max(1, Math.round(frameNum));
+    this.drawWave();
+    this.dirty();
+    this.emit();
+  }
+
+  setAudioTrim(sec: number): void {
+    this.audTrim = Math.max(0, sec);
+    this.drawWave();
+    this.dirty();
+    this.emit();
+  }
+
+  seekAudio(frac: number): void {
+    if (!this.audEl || !this.audDuration) return;
+    this.audEl.currentTime = clamp(frac, 0, 1) * this.audDuration;
+  }
+
+  async addExtraAudio(file: File): Promise<void> {
+    const blob = await shrinkAudioBlob(file);
+    const url = URL.createObjectURL(blob);
+    const el = new Audio(url);
+    el.preload = 'auto';
+    el.volume = 1;
+    const clip: AudioTrackClip = {
+      id: 'tr' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+      name: file.name,
+      blob,
+      url,
+      el,
+      vol: 1,
+      offset: 0,
+      trim: 0,
+      trimEnd: 0,
+    };
+    el.onloadedmetadata = () => this.emit();
+    this.extraTracks.push(clip);
+    this.dirty();
+    this.emit();
+    this.toast(`Track added: ${file.name}`);
+  }
+
+  updateExtraAudio(id: string, patch: Partial<Pick<AudioTrackClip, 'vol' | 'offset' | 'trim' | 'trimEnd'>>): void {
+    const tr = this.extraTracks.find((x) => x.id === id);
+    if (!tr) return;
+    if (patch.vol != null) {
+      tr.vol = clamp(patch.vol, 0, 1);
+      tr.el.volume = tr.vol;
+    }
+    if (patch.offset != null) tr.offset = Math.max(-30, patch.offset);
+    if (patch.trim != null) tr.trim = Math.max(0, patch.trim);
+    if (patch.trimEnd != null) tr.trimEnd = Math.max(0, patch.trimEnd);
+    this.dirty();
+    this.emit();
+  }
+
+  removeExtraAudio(id: string): void {
+    const i = this.extraTracks.findIndex((x) => x.id === id);
+    if (i < 0) return;
+    const tr = this.extraTracks[i];
+    try {
+      tr.el.pause();
+    } catch {
+      // ignore
+    }
+    if (tr.url) URL.revokeObjectURL(tr.url);
+    this.extraTracks.splice(i, 1);
+    this.dirty();
+    this.emit();
+  }
+
+  private startAllAudioAt(fi: number): void {
+    this.stopAllAudio();
+    const playT = this.ticksAt(fi) / Math.max(1, this.fps);
+    if (this.audEl) {
+      const startSec = (this.audStartFrame - 1) / Math.max(1, this.fps);
+      const t = playT - startSec + this.audTrim;
+      if (t >= 0) {
+        if (t < (this.audDuration || 9999)) {
+          this.audEl.currentTime = t;
+          this.audEl.volume = this.audVol;
+          this.audEl.play().catch(() => {});
+        }
+      } else {
+        this.audDelayTimer = setTimeout(() => {
+          if (!this.playing || !this.audEl) return;
+          this.audEl.currentTime = this.audTrim;
+          this.audEl.volume = this.audVol;
+          this.audEl.play().catch(() => {});
+        }, -t * 1000);
+      }
+    }
+    this.extraTracks.forEach((tr) => {
+      const t = playT - tr.offset + tr.trim;
+      if (t >= 0) {
+        tr.el.currentTime = t;
+        tr.el.volume = tr.vol;
+        tr.el.play().catch(() => {});
+      } else {
+        tr._delayTimer = setTimeout(() => {
+          if (!this.playing) return;
+          tr.el.currentTime = tr.trim;
+          tr.el.volume = tr.vol;
+          tr.el.play().catch(() => {});
+        }, -t * 1000);
+      }
+    });
+  }
+
+  private stopAllAudio(): void {
+    if (this.audDelayTimer) {
+      clearTimeout(this.audDelayTimer);
+      this.audDelayTimer = null;
+    }
+    if (this.audEl) {
+      try {
+        this.audEl.pause();
+      } catch {
+        // ignore
+      }
+    }
+    this.extraTracks.forEach((tr) => {
+      if (tr._delayTimer) {
+        clearTimeout(tr._delayTimer);
+        tr._delayTimer = null;
+      }
+      try {
+        tr.el.pause();
+      } catch {
+        // ignore
+      }
+    });
+  }
+
+  drawWave(): void {
+    if (!this.waveC) return;
+    const c = this.waveC;
+    const g = c.getContext('2d');
+    if (!g) return;
+    g.clearRect(0, 0, c.width, c.height);
+    if (!this.audPeaks) return;
+    g.fillStyle = '#2d6cdf';
+    const n = this.audPeaks.length;
+    const bw = c.width / n;
+    for (let i = 0; i < n; i++) {
+      const h = Math.max(2, this.audPeaks[i] * c.height * 0.9);
+      g.fillRect(i * bw, (c.height - h) / 2, Math.max(1, bw - 0.5), h);
+    }
+  }
+
+  async toggleRecordWhilePlaying(): Promise<void> {
+    if (this.recording) {
+      this.stopRecording();
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      this.toast('Microphone access unavailable');
+      return;
+    }
+    this.recordingPending = true;
+    this.emit();
+    try {
+      this.recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      this.recChunks = [];
+      this.recMedia = new MediaRecorder(this.recStream);
+      this.recMedia.ondataavailable = (e) => {
+        if (e.data.size) this.recChunks.push(e.data);
+      };
+      this.recMedia.onstop = async () => {
+        const blob = new Blob(this.recChunks, { type: 'audio/webm' });
+        const f = new File([blob], 'mic_recording.webm', { type: 'audio/webm' });
+        await this.addExtraAudio(f);
+        if (this.recStream) this.recStream.getTracks().forEach((t) => t.stop());
+        this.recStream = null;
+        this.recording = false;
+        this.recordingPending = false;
+        this.emit();
+      };
+      this.recordingPending = false;
+      this.recording = true;
+      this.recMedia.start();
+      this.play();
+      this.emit();
+      this.toast('Recording mic while playing… click again to stop');
+    } catch {
+      this.recordingPending = false;
+      this.recording = false;
+      this.emit();
+      this.toast('Microphone permission denied');
+    }
+  }
+
+  stopRecording(): void {
+    if (this.recTimer) {
+      clearInterval(this.recTimer);
+      this.recTimer = null;
+    }
+    if (this.recMedia && this.recMedia.state !== 'inactive') this.recMedia.stop();
+    if (this.playing) this.stop();
+  }
+
+  runLipSync(size: number, sens: number, color: string): void {
+    if (!this.audBuf) {
+      this.toast('Load a main audio file first');
+      return;
+    }
+    this.commitFloat();
+    this.saveStructUndo();
+    const vis = computeVisemes(this.audBuf, this.frames, this.fps, this.audStartFrame, this.audTrim, sens);
+    let li = this.frames[0].meta.findIndex((m) => m.name.toLowerCase() === 'mouth');
+    if (li < 0) {
+      this.frames.forEach((f) => {
+        f.layers.push(makeCanvas(this.W, this.H));
+        f.meta.push({ name: 'Mouth', visible: true, opacity: 1 });
+      });
+      li = this.frames[0].meta.length - 1;
+    }
+    this.frames.forEach((f, idx) => {
+      const L = f.layers[li];
+      const g = L.getContext('2d')!;
+      g.clearRect(0, 0, this.W, this.H);
+      drawMouth(g, vis[idx] || 'A', this.lipPos.x, this.lipPos.y, size, color);
+      L._d = 1;
+    });
+    this.li = li;
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(`Lip sync applied across ${this.frames.length} frames`);
+  }
+
+  // ---------- Templates, Stick Rig, Character & Script ----------
+  insertTemplate(t: AnimTemplate, replaceAll: boolean): void {
+    this.commitFloat();
+    this.saveStructUndo();
+    const built = buildTemplate(t, this.W, this.H);
+    if (replaceAll) {
+      this.frames = built;
+      this.fi = 0;
+      this.li = Math.min(1, built[0].layers.length - 1);
+      this.fps = t.fps;
+    } else {
+      this.frames.splice(this.fi + 1, 0, ...built);
+      this.fi++;
+    }
+    if (t.lip) {
+      const fit = stageFit(this.W, this.H);
+      this.lipPos = { x: Math.round(fit.tx + 480 * fit.s), y: Math.round(fit.ty + 360 * fit.s) };
+    }
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(`Inserted "${t.title}"`);
+  }
+
+  private renderRigToBitmap(rig: RigState): { bmp: HTMLCanvasElement; x0: number; y0: number } | null {
+    const c = makeCanvas(this.W, this.H);
+    const g = c.getContext('2d')!;
+    const T = rig.legLen;
+    let d = 0;
+    const th: [number, number] = [rig.thN, rig.thF];
+    const sh: [number, number] = [rig.thN + rig.knN, rig.thF + rig.knF];
+    for (let k = 0; k < 2; k++) d = Math.max(d, Math.cos(th[k]) * T + Math.cos(sh[k]) * T);
+    stick(g, {
+      x: rig.x,
+      gy: rig.gy,
+      f: rig.f,
+      lean: rig.lean,
+      hd: rig.hd,
+      th,
+      sh,
+      ua: [rig.uaN, rig.uaF],
+      fa: [rig.uaN + rig.elN, rig.uaF + rig.elF],
+      hy: rig.gy - d - rig.lift,
+      legLen: rig.legLen,
+      armLen: rig.armLen,
+      torsoLen: rig.torsoLen,
+      headSize: rig.headSize,
+    });
+    const tr = trimBitmap(c);
+    if (!tr) return null;
+    return { bmp: tr.c, x0: tr.x0, y0: tr.y0 };
+  }
+
+  rigPlace(rig: RigState): void {
+    this.commitFloat();
+    const ren = this.renderRigToBitmap(rig);
+    if (!ren) return;
+    if (this.objMode) {
+      this.addObject('Stick Figure', ren.bmp, ren.x0 + ren.bmp.width / 2, ren.y0 + ren.bmp.height / 2);
+    } else {
+      const L = this.curL();
+      this.pushUndo({ kind: 'layer', f: this.fi, l: this.li, d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H) });
+      L.getContext('2d')!.drawImage(ren.bmp, ren.x0, ren.y0);
+      L._d = 1;
+      this.render();
+      this.dirty();
+      this.emit();
+    }
+    this.toast('Pose placed');
+  }
+
+  rigTween(A: RigState, B: RigState, n: number): void {
+    this.commitFloat();
+    this.saveStructUndo();
+    const keys = Object.keys(A) as (keyof RigState)[];
+    const startFi = this.fi;
+    while (this.frames.length <= startFi + n) {
+      const f = this.curF();
+      this.frames.push({
+        layers: f.layers.map(() => makeCanvas(this.W, this.H)),
+        meta: cloneMetaList(f.meta),
+        hold: 1,
+        fx: null,
+      });
+    }
+    for (let i = 0; i <= n; i++) {
+      const u = i / n;
+      const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+      const pose: Record<string, number> = {};
+      keys.forEach((k) => {
+        pose[k] = k === 'f' ? (u < 0.5 ? A.f : B.f) : A[k] + (B[k] - A[k]) * e;
+      });
+      const ren = this.renderRigToBitmap(pose as unknown as RigState);
+      if (ren) {
+        const dst = this.frames[startFi + i].layers[this.li];
+        if (this.objMode) {
+          objsOf(dst).push({
+            id: nextOid(),
+            name: 'Stick Figure',
+            bmp: ren.bmp,
+            w: ren.bmp.width,
+            h: ren.bmp.height,
+            cx: ren.x0 + ren.bmp.width / 2,
+            cy: ren.y0 + ren.bmp.height / 2,
+            sx: 1,
+            sy: 1,
+            rot: 0,
+            alpha: 1,
+          });
+        } else {
+          dst.getContext('2d')!.drawImage(ren.bmp, ren.x0, ren.y0);
+        }
+        dst._d = 1;
+      }
+    }
+    this.fi = startFi + n;
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(`Tweened ${n + 1} frames`);
+  }
+
+  private placeCharOn(f: FrameData, li: number, P: CharacterLook, po: Partial<CharacterPose>, x: number, y: number, sc: number, prop: { k: string; on: boolean; pg: number } | null): void {
+    const r = renderChar(P, po, sc);
+    const dst = f.layers[li];
+    const cx = x - r.ax + r.w / 2;
+    const cy = y - r.ay + r.h / 2;
+    if (this.objMode) {
+      objsOf(dst).push({
+        id: nextOid(),
+        name: 'Character',
+        bmp: r.bmp,
+        w: r.w,
+        h: r.h,
+        cx,
+        cy,
+        sx: 1,
+        sy: 1,
+        rot: 0,
+        alpha: 1,
+      });
+    } else {
+      dst.getContext('2d')!.drawImage(r.bmp, x - r.ax, y - r.ay);
+    }
+    if (prop && prop.k) {
+      const pc = propCanvas(prop.k === 'radioon' ? 'radio' : prop.k, { on: prop.on, pg: prop.pg });
+      const info = charInfo(P, po);
+      const px =
+        prop.k === 'bookopen'
+          ? x + ((info.wA[0] + info.wB[0]) / 2) * sc
+          : prop.k === 'book'
+            ? x + info.wA[0] * sc
+            : x + info.head[0] * sc + (['exclaim', 'question', 'zzz', 'heart'].includes(prop.k) ? 45 * sc : -70 * sc);
+      const py =
+        prop.k === 'bookopen'
+          ? y + ((info.wA[1] + info.wB[1]) / 2) * sc - 16 * sc
+          : prop.k === 'book'
+            ? y + info.wA[1] * sc - 16 * sc
+            : y + info.head[1] * sc - 55 * sc;
+      if (this.objMode) {
+        objsOf(dst).push({
+          id: nextOid(),
+          name: CHAR_PROPS[prop.k] || 'Prop',
+          bmp: pc,
+          w: pc.width,
+          h: pc.height,
+          cx: px,
+          cy: py,
+          sx: sc,
+          sy: sc,
+          rot: 0,
+          alpha: 1,
+        });
+      } else {
+        dst.getContext('2d')!.drawImage(pc, px - (pc.width * sc) / 2, py - (pc.height * sc) / 2, pc.width * sc, pc.height * sc);
+      }
+    }
+    dst._d = 1;
+  }
+
+  charPlace(P: CharacterLook, po: CharacterPose, x: number, y: number, sc: number, prop: { k: string; on: boolean; pg: number } | null): void {
+    this.commitFloat();
+    this.saveStructUndo();
+    this.placeCharOn(this.curF(), this.li, P, po, x, y, sc, prop);
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast('Character placed');
+  }
+
+  charTween(
+    P: CharacterLook,
+    A: { po: CharacterPose; x: number; y: number; s: number },
+    B: { po: CharacterPose; x: number; y: number; s: number },
+    n: number,
+    ease: string,
+  ): void {
+    this.commitFloat();
+    this.saveStructUndo();
+    const ez = CHAR_EASE[ease] || CHAR_EASE.inout;
+    const startFi = this.fi;
+    while (this.frames.length <= startFi + n) {
+      const f = this.curF();
+      this.frames.push({
+        layers: f.layers.map(() => makeCanvas(this.W, this.H)),
+        meta: cloneMetaList(f.meta),
+        hold: 1,
+        fx: null,
+      });
+    }
+    for (let i = 0; i <= n; i++) {
+      const t = ez(i / n);
+      const po = lerpPose(A.po, B.po, t);
+      this.placeCharOn(this.frames[startFi + i], this.li, P, po, lerp(A.x, B.x, t), lerp(A.y, B.y, t), lerp(A.s, B.s, t), null);
+    }
+    this.fi = startFi + n;
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(`Character tweened (${n + 1} frames)`);
+  }
+
+  charWalk(P: CharacterLook, basePo: CharacterPose, x1: number, x2: number, y: number, sc: number, n: number, run: boolean): void {
+    this.commitFloat();
+    this.saveStructUndo();
+    const dir = x2 >= x1 ? 1 : -1;
+    const cycles = Math.max(1, Math.round(Math.abs(x2 - x1) / (run ? 170 : 130)));
+    const startFi = this.fi;
+    while (this.frames.length <= startFi + n) {
+      const f = this.curF();
+      this.frames.push({
+        layers: f.layers.map(() => makeCanvas(this.W, this.H)),
+        meta: cloneMetaList(f.meta),
+        hold: 1,
+        fx: null,
+      });
+    }
+    for (let i = 0; i <= n; i++) {
+      const u = i / n;
+      const po = Object.assign({}, POSE0, charWalkPose(u * cycles * Math.PI * 2, run, { dir, eyes: basePo.eyes, mouth: basePo.mouth }));
+      this.placeCharOn(this.frames[startFi + i], this.li, P, po, lerp(x1, x2, u), y, sc, null);
+    }
+    this.fi = startFi + n;
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(`Walk cycle built (${n + 1} frames)`);
+  }
+
+  async charBuildNightScene(P: CharacterLook, hold: number): Promise<void> {
+    this.commitFloat();
+    this.saveStructUndo();
+    const script = {
+      fps: 12,
+      background: 'nightroom',
+      actions: [
+        { do: 'wait', sec: 1 },
+        { do: 'enter', to: 'table' },
+        { do: 'radio', state: 'on' },
+        { do: 'walk', to: 'chair' },
+        { do: 'pickbook' },
+        { do: 'read', sec: 6, pages: 2 },
+      ],
+    };
+    await this.buildFromScript(script, P, hold, false);
+    this.toast('Night-room scene built!');
+  }
+
+  async buildFromScript(
+    script: { fps?: number; background?: string; actions?: import('./character').ScriptAction[] },
+    P: CharacterLook,
+    hold: number,
+    replaceAll = true,
+  ) {
+    this.commitFloat();
+    this.saveStructUndo();
+    const res = compileScript(script, P, { hold });
+    let bgImg: HTMLImageElement | null = null;
+    if (res.bg === 'nightroom') {
+      try {
+        bgImg = await loadImg(NIGHT_ROOM_BG);
+      } catch {
+        bgImg = null;
+      }
+    }
+    const newFrames: FrameData[] = res.shots.map((sh) => {
+      const bg = makeCanvas(this.W, this.H);
+      const ch = makeCanvas(this.W, this.H);
+      if (bgImg) {
+        bg.getContext('2d')!.drawImage(bgImg, 0, 0, this.W, this.H);
+      } else {
+        const g = bg.getContext('2d')!;
+        g.fillStyle = '#e7edf6';
+        g.fillRect(0, 0, this.W, this.H);
+      }
+      const f: FrameData = {
+        layers: [bg, ch],
+        meta: [
+          { name: 'Background', visible: true, opacity: 1 },
+          { name: 'Character', visible: true, opacity: 1 },
+        ],
+        hold: sh.hold || 1,
+        fx: null,
+      };
+      if (sh.po) {
+        this.placeCharOn(f, 1, P, sh.po, (sh.x / 960) * this.W, (sh.y / 540) * this.H, (sh.s * this.W) / 960, null);
+      }
+      if (sh.ex && sh.ex.length) {
+        sh.ex.forEach((ex) => {
+          const pc = propCanvas(ex.k);
+          const sc = ((ex.s || 1) * this.W) / 960;
+          const cx = (ex.x / 960) * this.W;
+          const cy = (ex.y / 540) * this.H;
+          if (this.objMode) {
+            objsOf(ch).push({
+              id: nextOid(),
+              name: CHAR_PROPS[ex.k] || ex.k,
+              bmp: pc,
+              w: pc.width,
+              h: pc.height,
+              cx,
+              cy,
+              sx: sc,
+              sy: sc,
+              rot: 0,
+              alpha: ex.a == null ? 1 : ex.a,
+            });
+          } else {
+            const cg = ch.getContext('2d')!;
+            cg.save();
+            cg.globalAlpha = ex.a == null ? 1 : ex.a;
+            cg.drawImage(pc, cx - (pc.width * sc) / 2, cy - (pc.height * sc) / 2, pc.width * sc, pc.height * sc);
+            cg.restore();
+          }
+        });
+      }
+      return f;
+    });
+
+    if (replaceAll) {
+      this.frames = newFrames;
+      this.fi = 0;
+      this.li = 1;
+      this.fps = res.fps;
+    } else {
+      this.frames.splice(this.fi + 1, 0, ...newFrames);
+      this.fi++;
+      this.li = 1;
+    }
+    this.render();
+    this.dirty();
+    this.emit();
+    return res;
+  }
+
+  // ---------- Import & Export ----------
+  async importImages(files: File[]): Promise<void> {
+    if (!files.length) return;
+    this.commitFloat();
+    this.saveStructUndo();
+    const sorted = [...files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    if (sorted.length === 1) {
+      const img = await loadImg(await readURL(sorted[0]));
+      const k = Math.min((this.W * 0.8) / img.width, (this.H * 0.8) / img.height, 1);
+      const c = makeCanvas(Math.max(2, Math.round(img.width * k)), Math.max(2, Math.round(img.height * k)));
+      c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height);
+      if (this.objMode) {
+        this.makeFloat(c, this.W / 2, this.H / 2, { objectName: sorted[0].name.replace(/\.[^.]+$/, ''), _own: true });
+        this.tool = 'sel';
+      } else {
+        const L = this.curL();
+        this.pushUndo({ kind: 'layer', f: this.fi, l: this.li, d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H) });
+        L.getContext('2d')!.drawImage(c, (this.W - c.width) / 2, (this.H - c.height) / 2);
+        L._d = 1;
+      }
+      this.render();
+      this.dirty();
+      this.emit();
+      this.toast('Image imported');
+      return;
+    }
+
+    const { cap } = importCap(this.frames, this.W, this.H);
+    const list = sorted.slice(0, cap);
+    const ref = this.curF();
+    for (let i = 0; i < list.length; i++) {
+      const img = await loadImg(await readURL(list[i]));
+      const f: FrameData = {
+        layers: ref.meta.map(() => makeCanvas(this.W, this.H)),
+        meta: cloneMetaList(ref.meta),
+        hold: 1,
+        fx: null,
+      };
+      const k = Math.min(this.W / img.width, this.H / img.height);
+      const dw = img.width * k;
+      const dh = img.height * k;
+      f.layers[this.li].getContext('2d')!.drawImage(img, (this.W - dw) / 2, (this.H - dh) / 2, dw, dh);
+      f.layers[this.li]._d = 1;
+      this.frames.splice(this.fi + 1 + i, 0, f);
+    }
+    this.fi++;
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(`Imported ${list.length} image frames`);
+  }
+
+  async importVideoFile(file: File): Promise<void> {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement('video');
+    v.src = url;
+    v.muted = true;
+    v.playsInline = true;
+    try {
+      await new Promise<void>((res, rej) => {
+        v.onloadedmetadata = () => res();
+        v.onerror = () => rej(new Error('Could not read video'));
+      });
+      const ci = importCap(this.frames, this.W, this.H);
+      const choice = await this.onVideoDialog(
+        {
+          name: file.name,
+          duration: v.duration || 0,
+          videoWidth: v.videoWidth || this.W,
+          videoHeight: v.videoHeight || this.H,
+          maxFrames: ci.cap,
+          estMbPerFrame: ci.per,
+          memBudgetMb: ci.budget,
+          usedMb: ci.used,
+        },
+        file,
+      );
+      if (!choice) return;
+      this.commitFloat();
+      this.saveStructUndo();
+      const s = fitSize(v.videoWidth || this.W, v.videoHeight || this.H, this.W, this.H);
+      const nF = clamp(Math.floor(choice.dur * choice.fps), 1, ci.cap);
+      const ref = this.curF();
+      for (let i = 0; i < nF; i++) {
+        const tm = choice.start + i / choice.fps;
+        v.currentTime = Math.min(v.duration - 0.01, tm);
+        await new Promise<void>((res) => {
+          v.onseeked = () => res();
+        });
+        const f: FrameData = {
+          layers: ref.meta.map(() => makeCanvas(this.W, this.H)),
+          meta: cloneMetaList(ref.meta),
+          hold: 1,
+          fx: null,
+        };
+        f.layers[this.li].getContext('2d')!.drawImage(v, (this.W - s.w) / 2, (this.H - s.h) / 2, s.w, s.h);
+        f.layers[this.li]._d = 1;
+        this.frames.splice(this.fi + 1 + i, 0, f);
+      }
+      if (choice.audio) {
+        await this.loadAudioBlob(await shrinkAudioBlob(file), `${file.name} audio`);
+      }
+      this.fi++;
+      this.render();
+      this.dirty();
+      this.emit();
+      this.toast(`Imported ${nF} video frames`);
+    } catch (e) {
+      this.toast((e as Error).message || 'Video import failed');
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  exportPng(): void {
+    this.commitFloat();
+    const c = makeCanvas(this.W, this.H);
+    this.drawFrame(this.curF(), this.fi, c, false);
+    c.toBlob((b) => {
+      if (b) triggerDownload(`${this.projName || 'frame'}_f${this.fi + 1}.png`, b);
+    }, 'image/png');
+  }
+
+  exportGif(): void {
+    this.commitFloat();
+    this.toast('Building GIF…');
+    setTimeout(() => {
+      exportGifFromFrames(this.frames, this.drawFrame, this.W, this.H, this.fps, this.projName);
+      this.toast('GIF ready!');
+    }, 30);
+  }
+
+  async exportPngZip(): Promise<void> {
+    this.commitFloat();
+    this.toast('Packing PNG sequence ZIP…');
+    await exportPngZipFromFrames(this.frames, this.drawFrame, this.W, this.H, this.projName);
+    this.toast('PNG ZIP ready!');
+  }
+
+  async exportVideo(fmt: 'webm' | 'mp4'): Promise<void> {
+    this.commitFloat();
+    this.toast(`Rendering ${fmt.toUpperCase()} video…`);
+    const ext = await exportVideoFromFrames({
+      fmt,
+      frames: this.frames,
+      renderFn: this.drawFrame,
+      w: this.W,
+      h: this.H,
+      fps: this.fps,
+      name: this.projName,
+      audBlob: this.audBlob,
+      audVol: this.audVol,
+      audStartFrame: this.audStartFrame,
+      audTrim: this.audTrim,
+      extraTracks: this.extraTracks,
+    });
+    if (!ext) this.toast('Video recording not supported in this browser — try GIF or PNG ZIP');
+    else this.toast(`Saved ${ext.toUpperCase()}!`);
+  }
+
+  async exportProjectJson(): Promise<void> {
+    this.commitFloat();
+    let audData: string | null = null;
+    if (this.audBlob) audData = await readURL(this.audBlob);
+    const extraAudios = await Promise.all(
+      this.extraTracks.map(async (t) => ({
+        name: t.name,
+        vol: t.vol,
+        offset: t.offset,
+        trim: t.trim,
+        trimEnd: t.trimEnd,
+        data: await readURL(t.blob),
+      })),
+    );
+    const ser = serializeProject(
+      {
+        projId: this.projId,
+        projName: this.projName,
+        W: this.W,
+        H: this.H,
+        fps: this.fps,
+        fi: this.fi,
+        li: this.li,
+        loop: this.loop,
+        onion: this.onion,
+        onionN: this.onionN,
+        audStartFrame: this.audStartFrame,
+        audVol: this.audVol,
+        audTrim: this.audTrim,
+        audName: this.audName,
+        paperBg: this.paperBg,
+        frames: this.frames,
+      },
+      { audData, extraAudios },
+    );
+    triggerDownload(`${this.projName || 'animation'}.json`, JSON.stringify(ser));
+    this.toast('Project JSON saved');
+  }
+
+  async importProjectJson(file: File): Promise<void> {
+    const d = JSON.parse(await readText(file)) as SerializedProject;
+    if (!d.frames || !d.frames.length) throw new Error('Invalid project file');
+    await this.applySerialized(d, makeUniqueProjId());
+    if (d.audio) {
+      const b = dataURLtoBlob(d.audio);
+      if (b) await this.loadAudioBlob(b, d.audName || 'audio');
+    }
+    if (d.extraAudios && d.extraAudios.length) {
+      for (const ea of d.extraAudios) {
+        const b = dataURLtoBlob(ea.data);
+        if (b) {
+          const f = new File([b], ea.name);
+          await this.addExtraAudio(f);
+          const tr = this.extraTracks[this.extraTracks.length - 1];
+          if (tr) this.updateExtraAudio(tr.id, { vol: ea.vol, offset: ea.offset, trim: ea.trim, trimEnd: ea.trimEnd });
+        }
+      }
+    }
+    this.fitZoom();
+    await this.saveNow();
+    this.toast(`Opened "${this.projName}"`);
+  }
+
+  // ---------- Canvas Size & Paper Background ----------
+  setCanvasSizeAndBg(w: number, h: number, mode: 'scale' | 'center', bg: PaperBgMode): void {
+    this.commitFloat();
+    const nw = clamp(Math.round(w), 160, 3840);
+    const nh = clamp(Math.round(h), 160, 2160);
+    this.paperBg = bg;
+    if (nw !== this.W || nh !== this.H) {
+      this.saveStructUndo();
+      const oldW = this.W;
+      const oldH = this.H;
+      const kx = nw / oldW;
+      const ky = nh / oldH;
+      const dx = (nw - oldW) / 2;
+      const dy = (nh - oldH) / 2;
+      this.frames.forEach((f) => {
+        f.layers = f.layers.map((L) => {
+          const nc = makeCanvas(nw, nh);
+          const ng = nc.getContext('2d')!;
+          if (mode === 'scale') ng.drawImage(L, 0, 0, nw, nh);
+          else ng.drawImage(L, dx, dy);
+          if (L._objs && L._objs.length) {
+            nc._objs = L._objs.map((o) => {
+              const c = cloneNode(o);
+              if (mode === 'scale') scaleNode(c, kx, ky, 0, 0);
+              else {
+                c.cx += dx;
+                c.cy += dy;
+              }
+              return c;
+            });
+          }
+          nc._d = 1;
+          return nc;
+        });
+      });
+      this.W = nw;
+      this.H = nh;
+      this.resizeCanvasStack();
+      this.fitZoom();
+    } else {
+      this.drawPaper();
+    }
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(`Canvas ${this.W}×${this.H}`);
+  }
+
+  // ---------- Storage & Project Library ----------
+  dirty(): void {
+    this.saveStatus = 'unsaved';
+    this.emit();
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      void this.saveNow();
+    }, 900);
+  }
+
+  async saveNow(): Promise<boolean> {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    this.saveStatus = 'saving';
+    this.emit();
+    const ser = serializeProject({
+      projId: this.projId,
+      projName: this.projName,
+      W: this.W,
+      H: this.H,
+      fps: this.fps,
+      fi: this.fi,
+      li: this.li,
+      loop: this.loop,
+      onion: this.onion,
+      onionN: this.onionN,
+      audStartFrame: this.audStartFrame,
+      audVol: this.audVol,
+      audTrim: this.audTrim,
+      audName: this.audName,
+      paperBg: this.paperBg,
+      frames: this.frames,
+    });
+    const thumb = makeFrameThumb(this.frames[0], this.drawFrame, this.W, this.H);
+    const ok = await saveProjectToIDB(ser, thumb, this.audBlob, this.audName, this.extraTracks);
+    this.saveStatus = ok ? 'saved' : 'unsaved';
+    this.emit();
+    return ok;
+  }
+
+  private async applySerialized(d: SerializedProject, forceId?: string): Promise<void> {
+    this.stop();
+    this.floatSel = null;
+    this.W = d.w || 960;
+    this.H = d.h || 540;
+    this.paperBg = d.paperBg || 'white';
+    this.resizeCanvasStack();
+    this.projId = forceId || d.id || makeUniqueProjId();
+    this.projName = d.name || 'Untitled';
+    this.fps = d.fps || 12;
+    this.loop = d.loop !== false;
+    this.onion = !!d.onion;
+    this.onionN = d.onionN || 2;
+    this.audStartFrame = d.audStartFrame || 1;
+    this.audVol = d.audVol == null ? 1 : d.audVol;
+    this.audTrim = d.audTrim || 0;
+    this.frames = await deserializeFrames(d.frames, this.W, this.H);
+    this.fi = clamp(d.fi || 0, 0, this.frames.length - 1);
+    this.li = clamp(d.li || 0, 0, this.curF().layers.length - 1);
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+    this.render();
+    this.emit();
+  }
+
+  async loadProj(id: string): Promise<boolean> {
+    const d = await IDB.getK<SerializedProject>('proj:' + id);
+    if (!d || !d.frames || !d.frames.length) return false;
+    this.clearAudioStateOnly();
+    await this.applySerialized(d);
+    const au = await IDB.getK<{ blob: Blob; name: string }>('aud:' + id);
+    if (au && au.blob) await this.loadAudioBlob(au.blob, au.name || 'audio');
+    const ma = await IDB.getK<{ name: string; blob: Blob; vol: number; offset: number; trim: number; trimEnd: number }[]>('multiAud:' + id);
+    if (ma && ma.length) {
+      for (const item of ma) {
+        const f = new File([item.blob], item.name);
+        await this.addExtraAudio(f);
+        const tr = this.extraTracks[this.extraTracks.length - 1];
+        if (tr) this.updateExtraAudio(tr.id, { vol: item.vol, offset: item.offset, trim: item.trim, trimEnd: item.trimEnd });
+      }
+    }
+    this.fitZoom();
+    return true;
+  }
+
+  private clearAudioStateOnly(): void {
+    this.stopAllAudio();
+    if (this.audUrl) URL.revokeObjectURL(this.audUrl);
+    this.audUrl = '';
+    this.audEl = null;
+    this.audBlob = null;
+    this.audName = '';
+    this.audDuration = 0;
+    this.audBuf = null;
+    this.audPeaks = null;
+    this.extraTracks.forEach((t) => {
+      if (t.url) URL.revokeObjectURL(t.url);
+    });
+    this.extraTracks = [];
+  }
+
+  newProject(name = 'Untitled'): void {
+    this.stop();
+    this.clearAudioStateOnly();
+    this.projId = makeUniqueProjId();
+    this.projName = name;
+    this.frames = [
+      {
+        layers: [makeCanvas(this.W, this.H), makeCanvas(this.W, this.H)],
+        meta: [
+          { name: 'Background', visible: true, opacity: 1 },
+          { name: 'Layer 1', visible: true, opacity: 1 },
+        ],
+        hold: 1,
+        fx: null,
+      },
+    ];
+    this.fi = 0;
+    this.li = 1;
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+    this.floatSel = null;
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(`Created "${name}"`);
+  }
+
+  renameProject(name: string): void {
+    this.projName = name.trim() || 'Untitled';
+    this.dirty();
+    this.emit();
+  }
+
+  async listProjects(): Promise<ProjectMeta[]> {
+    await this.saveNow();
+    const list = await IDB.list<ProjectMeta>('meta:');
+    return list.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  }
+
+  async duplicateProject(id: string): Promise<void> {
+    const d = await IDB.getK<SerializedProject>('proj:' + id);
+    if (!d) return;
+    const nid = makeUniqueProjId();
+    const copy = Object.assign({}, d, { id: nid, name: `${d.name} (copy)` });
+    await IDB.putK('proj:' + nid, copy);
+    const m = await IDB.getK<ProjectMeta>('meta:' + id);
+    if (m) await IDB.putK('meta:' + nid, Object.assign({}, m, { id: nid, name: copy.name, updated: Date.now() }));
+    const au = await IDB.getK('aud:' + id);
+    if (au) await IDB.putK('aud:' + nid, au);
+    this.toast(`Duplicated "${d.name}"`);
+  }
+
+  async deleteProject(id: string): Promise<void> {
+    await IDB.delK('proj:' + id);
+    await IDB.delK('meta:' + id);
+    await IDB.delK('aud:' + id);
+    await IDB.delK('multiAud:' + id);
+    if (id === this.projId) {
+      const list = await IDB.list<ProjectMeta>('meta:');
+      if (list.length) await this.loadProj(list[0].id);
+      else this.newProject('Untitled');
+    }
+  }
+
+  async exportBackup(): Promise<void> {
+    await this.saveNow();
+    await exportFullBackupJson();
+    this.toast('Backup exported');
+  }
+
+  async importBackup(file: File): Promise<void> {
+    const firstId = await importFullBackupJson(file);
+    if (firstId) await this.loadProj(firstId);
+    this.toast('Backup restored!');
+  }
+
+  async clearAllSaved(): Promise<void> {
+    const metas = await IDB.list<ProjectMeta>('meta:');
+    for (const m of metas) {
+      await IDB.delK('proj:' + m.id);
+      await IDB.delK('meta:' + m.id);
+      await IDB.delK('aud:' + m.id);
+      await IDB.delK('multiAud:' + m.id);
+    }
+    await IDB.delK('last');
+    this.newProject('Untitled');
+    this.toast('Cleared all saved projects');
+  }
+
+  // ---------- Keyboard Shortcuts ----------
+  handleKeyDown(e: KeyboardEvent): void {
+    const tag = (e.target as HTMLElement)?.tagName;
+    const editable = (e.target as HTMLElement)?.isContentEditable;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || editable) {
+      if (e.key === 'Escape') (e.target as HTMLElement).blur();
+      return;
+    }
+    this.shiftDown = e.shiftKey;
+    this.ctrlDown = e.ctrlKey || e.metaKey;
+    if (e.code === 'Space' && !e.repeat) {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) this.togglePlay();
+      else this.spaceDown = true;
+      return;
+    }
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) this.redo();
+      else this.undo();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'y') {
+      e.preventDefault();
+      this.redo();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'c') {
+      e.preventDefault();
+      this.copySelection();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'v') {
+      e.preventDefault();
+      this.pasteSelection();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'd') {
+      e.preventDefault();
+      this.duplicateSelection();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'g') {
+      e.preventDefault();
+      if (e.shiftKey) this.ungroupSelection();
+      else this.groupSelection();
+      return;
+    }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && this.floatSel) {
+      e.preventDefault();
+      this.deleteSelection();
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (this.pickingMode) {
+        this.pickingMode = null;
+        this.drawUI();
+        this.emit();
+        return;
+      }
+      if (this.floatSel) {
+        this.cancelFloat();
+        return;
+      }
+    }
+    if (e.key === 'Enter' && this.floatSel) {
+      e.preventDefault();
+      this.commitFloat();
+      return;
+    }
+    const k = e.key.toLowerCase();
+    for (const [tid, keyChar] of Object.entries(PT_MAP) as [ToolId, string][]) {
+      if (k === keyChar && !mod) {
+        this.setTool(tid);
+        return;
+      }
+    }
+    if (k === 'u' && !mod) {
+      this.toggleRuler();
+      return;
+    }
+    if (k === 'k' && !mod) {
+      this.setOnion(!this.onion);
+      return;
+    }
+    if (e.key === '[') {
+      this.setToolProp({ size: this.curToolState().size - 2 });
+      return;
+    }
+    if (e.key === ']') {
+      this.setToolProp({ size: this.curToolState().size + 2 });
+      return;
+    }
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      this.selectFrame(this.fi - 1);
+      return;
+    }
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      this.selectFrame(this.fi + 1);
+      return;
+    }
+    if (e.key === ',') {
+      this.selectFrame(this.fi - 1);
+      return;
+    }
+    if (e.key === '.') {
+      this.selectFrame(this.fi + 1);
+      return;
+    }
+    if (k === 'n' && !mod) {
+      this.addBlankFrame();
+      return;
+    }
+    if (e.key === '0' && mod) {
+      e.preventDefault();
+      this.fitZoom();
+      return;
+    }
+    if ((e.key === '=' || e.key === '+') && mod) {
+      e.preventDefault();
+      this.zoomStep(1.25);
+      return;
+    }
+    if (e.key === '-' && mod) {
+      e.preventDefault();
+      this.zoomStep(0.8);
+    }
+  }
+
+  handleKeyUp(e: KeyboardEvent): void {
+    this.shiftDown = e.shiftKey;
+    this.ctrlDown = e.ctrlKey || e.metaKey;
+    if (e.code === 'Space') this.spaceDown = false;
+  }
+
+  // ---------- Initial Seed (12-frame bouncing ball) ----------
+  seed(): void {
+    this.projId = 'p1';
+    this.projName = 'Bouncing ball';
+    this.frames = [];
+    for (let i = 0; i < 12; i++) {
+      const f: FrameData = {
+        layers: [makeCanvas(this.W, this.H), makeCanvas(this.W, this.H)],
+        meta: [
+          { name: 'Ground', visible: true, opacity: 1 },
+          { name: 'Ball', visible: true, opacity: 1 },
+        ],
+        hold: 1,
+        fx: null,
+      };
+      const bg = f.layers[0].getContext('2d')!;
+      bg.strokeStyle = '#cbd5e1';
+      bg.lineWidth = 3;
+      bg.beginPath();
+      bg.moveTo(80, 440);
+      bg.lineTo(880, 440);
+      bg.stroke();
+      const t = i / 11;
+      const u = t < 0.5 ? t * 2 : (1 - t) * 2;
+      const y = 120 + u * u * 290;
+      const sq = u > 0.9 ? 1 + (u - 0.9) * 3.5 : 1;
+      const x = 160 + i * 58;
+      const sh = f.layers[0].getContext('2d')!;
+      sh.fillStyle = `rgba(0,0,0,${0.08 + u * 0.14})`;
+      sh.beginPath();
+      sh.ellipse(x, 442, 32 * sq, 7, 0, 0, Math.PI * 2);
+      sh.fill();
+      const b = f.layers[1].getContext('2d')!;
+      b.fillStyle = '#e8472f';
+      b.strokeStyle = '#1b1f2a';
+      b.lineWidth = 3;
+      b.beginPath();
+      b.ellipse(x, y, 28 * sq, 28 / sq, 0, 0, Math.PI * 2);
+      b.fill();
+      b.stroke();
+      this.frames.push(f);
+    }
+    this.fi = 0;
+    this.li = 1;
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+  }
+
+  // Utilities exposed for React UI
+  getMemBudget(): number {
+    return memBudget();
+  }
+}
+
+export { BASE_SWATCHES };

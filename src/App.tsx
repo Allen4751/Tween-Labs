@@ -1,0 +1,206 @@
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Layers } from 'lucide-react';
+import { StudioEngine } from './engine/studioEngine';
+import type { Point, ThemeMode, VideoImportInfo } from './types/studio';
+import { TopBar } from './components/TopBar';
+import { ToolRail } from './components/ToolRail';
+import { CanvasStage } from './components/CanvasStage';
+import { RightInspector } from './components/RightInspector';
+import { TimelineDock, type ActiveDrawer } from './components/TimelineDock';
+import { LipSyncDrawer, MultiAudioDrawer, SoundDrawer } from './components/panels/SoundAndAudioDrawers';
+import { CameraDrawer, FxDrawer, LoopTweenDrawer, TemplatesDrawer } from './components/panels/AnimationToolDrawers';
+import { CharacterStudioDrawer, StickRigDrawer } from './components/panels/RigAndCharacterDrawers';
+import { ScriptStudioDrawer } from './components/panels/ScriptStudioDrawer';
+import {
+  CanvasSizeModal,
+  HelpModal,
+  ProjectsModal,
+  ShortcutsModal,
+  TextToolModal,
+  VideoImportModal,
+} from './components/panels/WorkspaceModals';
+
+export default function App() {
+  const engineRef = useRef<StudioEngine | null>(null);
+  if (!engineRef.current) {
+    engineRef.current = new StudioEngine();
+  }
+  const engine = engineRef.current;
+
+  const snap = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
+
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      return localStorage.getItem('tw-theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+
+  const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>(null);
+  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [canvasSizeOpen, setCanvasSizeOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [mobileInspector, setMobileInspector] = useState(false);
+  const [textModalPos, setTextModalPos] = useState<Point | null>(null);
+  const [videoPrompt, setVideoPrompt] = useState<{
+    info: VideoImportInfo;
+    resolve: (c: { fps: number; audio: boolean; start: number; dur: number } | null) => void;
+  } | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') root.classList.add('dark');
+    else root.classList.remove('dark');
+    try {
+      localStorage.setItem('tw-theme', theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    engine.onToast = (msg) => {
+      setToastMsg(msg);
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+      toastTimer.current = setTimeout(() => setToastMsg(null), 2600);
+    };
+    engine.onTextRequest = (pos) => {
+      setTextModalPos(pos);
+    };
+    engine.onVideoDialog = (info) => {
+      return new Promise((resolve) => {
+        setVideoPrompt({ info, resolve });
+      });
+    };
+    void engine.init();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (e.key === '?' && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+      engine.handleKeyDown(e);
+    };
+    const onKeyUp = (e: KeyboardEvent) => engine.handleKeyUp(e);
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
+  }, [engine]);
+
+  useEffect(() => {
+    if (!mobileInspector) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileInspector(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [mobileInspector]);
+
+  return (
+    <div className="h-[100dvh] w-screen flex flex-col bg-slate-50 dark:bg-[#141519] text-slate-900 dark:text-slate-100 overflow-hidden">
+      <TopBar
+        engine={engine}
+        snap={snap}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onOpenProjects={() => setProjectsOpen(true)}
+        onOpenCanvasSize={() => setCanvasSizeOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onOpenHelp={() => setHelpOpen(true)}
+      />
+
+      <main className="flex-1 min-h-0 flex relative overflow-hidden">
+        <ToolRail engine={engine} snap={snap} />
+
+        <CanvasStage engine={engine} snap={snap} />
+
+        {/* Desktop Right Inspector */}
+        <div className="hidden md:flex">
+          <RightInspector engine={engine} snap={snap} />
+        </div>
+
+        {/* Compact Viewport Inspector Drawer Toggle */}
+        <button
+          type="button"
+          onClick={() => setMobileInspector((v) => !v)}
+          title="Layers & Properties"
+          className="md:hidden absolute right-2.5 bottom-2.5 z-20 inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-slate-700 shadow-lg text-xs font-semibold cursor-pointer"
+        >
+          <Layers className="w-3.5 h-3.5 text-[#e8472f]" />
+          <span>Layers</span>
+        </button>
+
+        {mobileInspector && (
+          <div className="md:hidden fixed inset-0 z-40 flex justify-end">
+            <div
+              className="absolute inset-0 bg-black/45 backdrop-blur-[1px]"
+              onClick={() => setMobileInspector(false)}
+            />
+            <div className="relative z-10 h-full flex shadow-2xl">
+              <RightInspector engine={engine} snap={snap} onClose={() => setMobileInspector(false)} />
+            </div>
+          </div>
+        )}
+      </main>
+
+      <TimelineDock
+        engine={engine}
+        snap={snap}
+        activeDrawer={activeDrawer}
+        onToggleDrawer={setActiveDrawer}
+      />
+
+      {/* Studio Drawers */}
+      {activeDrawer === 'sound' && <SoundDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
+      {activeDrawer === 'multiaud' && <MultiAudioDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
+      {activeDrawer === 'lipsync' && <LipSyncDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
+      {activeDrawer === 'fx' && <FxDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
+      {activeDrawer === 'camera' && <CameraDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
+      {activeDrawer === 'loop' && <LoopTweenDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
+      {activeDrawer === 'templates' && <TemplatesDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
+      {activeDrawer === 'rig' && <StickRigDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
+      {activeDrawer === 'character' && <CharacterStudioDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
+      {activeDrawer === 'script' && <ScriptStudioDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
+
+      {/* Modals */}
+      {projectsOpen && <ProjectsModal engine={engine} snap={snap} onClose={() => setProjectsOpen(false)} />}
+      {canvasSizeOpen && <CanvasSizeModal engine={engine} snap={snap} onClose={() => setCanvasSizeOpen(false)} />}
+      {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+      {helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}
+      {textModalPos && (
+        <TextToolModal
+          engine={engine}
+          snap={snap}
+          pos={textModalPos}
+          onClose={() => setTextModalPos(null)}
+        />
+      )}
+      {videoPrompt && (
+        <VideoImportModal
+          info={videoPrompt.info}
+          onResolve={(choice) => {
+            videoPrompt.resolve(choice);
+            setVideoPrompt(null);
+          }}
+        />
+      )}
+
+      {/* Toast Notification */}
+      {toastMsg && (
+        <div className="fixed bottom-44 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-900/95 dark:bg-white/95 text-white dark:text-slate-900 text-xs font-semibold shadow-xl pointer-events-none">
+          {toastMsg}
+        </div>
+      )}
+    </div>
+  );
+}

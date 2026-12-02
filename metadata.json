@@ -1,0 +1,6 @@
+{
+  "name": "Tween Studio",
+  "description": "2D frame-by-frame and object tweening animation studio with layers, onion skinning, camera keyframes, character studio, lip sync, and multi-track audio.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
