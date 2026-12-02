@@ -13,6 +13,7 @@ import { CharacterStudioDrawer, StickRigDrawer } from './components/panels/RigAn
 import { ScriptStudioDrawer } from './components/panels/ScriptStudioDrawer';
 import {
   CanvasSizeModal,
+  ClearAllProjectsModal,
   HelpModal,
   ProjectsModal,
   ShortcutsModal,
@@ -42,6 +43,7 @@ export default function App() {
   const [canvasSizeOpen, setCanvasSizeOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [clearAllOpen, setClearAllOpen] = useState(false);
   const [mobileInspector, setMobileInspector] = useState(false);
   const [textModalPos, setTextModalPos] = useState<Point | null>(null);
   const [videoPrompt, setVideoPrompt] = useState<{
@@ -117,6 +119,7 @@ export default function App() {
         onOpenCanvasSize={() => setCanvasSizeOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenHelp={() => setHelpOpen(true)}
+        onRequestClearAll={() => setClearAllOpen(true)}
       />
 
       <main className="flex-1 min-h-0 flex relative overflow-hidden">
@@ -177,6 +180,8 @@ export default function App() {
       {canvasSizeOpen && <CanvasSizeModal engine={engine} snap={snap} onClose={() => setCanvasSizeOpen(false)} />}
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
       {helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}
+      {clearAllOpen && <ClearAllProjectsModal engine={engine} onClose={() => setClearAllOpen(false)} />}
+      {clearAllOpen && <ClearAllProjectsModal engine={engine} onClose={() => setClearAllOpen(false)} />}
       {textModalPos && (
         <TextToolModal
           engine={engine}

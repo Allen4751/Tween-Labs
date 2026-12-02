@@ -1,4 +1,5 @@
 import type { FrameData, LayerCanvas } from '../types/studio';
+import { CHAR_DEF, POSE0, charWalkPose, drawChar } from './character';
 
 export const INK = '#1b1f2a';
 export const FAR = '#6b7385';
@@ -640,8 +641,489 @@ function eyesOnly(g: CanvasRenderingContext2D, o: EyeOpts) {
   eye(g, 580, 270, Object.assign({ skin: SKIN }, o));
 }
 
+// ---------- Rich Scene, Building, Vehicle & Full-Character Helpers ----------
+function drawCloud(g: CanvasRenderingContext2D, x: number, y: number, s = 1) {
+  g.save();
+  g.translate(x, y);
+  g.scale(s, s);
+  g.fillStyle = 'rgba(255,255,255,0.92)';
+  g.strokeStyle = 'rgba(148,163,184,0.4)';
+  g.lineWidth = 2.5;
+  g.beginPath();
+  g.arc(-32, 8, 22, 0, Math.PI * 2);
+  g.arc(0, -4, 30, 0, Math.PI * 2);
+  g.arc(36, 8, 24, 0, Math.PI * 2);
+  g.arc(4, 16, 26, 0, Math.PI * 2);
+  g.fill();
+  g.restore();
+}
+
+function drawSkyBackdrop(g: CanvasRenderingContext2D, shiftX = 0, topCol = '#8ec5fc', botCol = '#e0f2fe', withSun = true) {
+  const grad = g.createLinearGradient(0, 0, 0, 540);
+  grad.addColorStop(0, topCol);
+  grad.addColorStop(1, botCol);
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 960, 540);
+  if (withSun) {
+    g.fillStyle = '#fde047';
+    g.beginPath();
+    g.arc(820, 92, 42, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = 'rgba(253,224,71,0.22)';
+    g.beginPath();
+    g.arc(820, 92, 62, 0, Math.PI * 2);
+    g.fill();
+  }
+  drawCloud(g, ((160 + shiftX) % 1120) - 80, 96, 1.05);
+  drawCloud(g, ((520 + shiftX * 0.7) % 1120) - 80, 74, 0.85);
+  drawCloud(g, ((790 + shiftX * 0.5) % 1120) - 80, 148, 0.72);
+}
+
+function drawTree(g: CanvasRenderingContext2D, x: number, gy: number, s = 1, sway = 0) {
+  g.save();
+  g.translate(x, gy);
+  g.scale(s, s);
+  g.fillStyle = '#7c4a2d';
+  g.strokeStyle = INK;
+  g.lineWidth = 4;
+  rr(g, -13, -110, 26, 112, 6);
+  g.fill();
+  g.stroke();
+  g.translate(sway, 0);
+  g.fillStyle = '#2e9e66';
+  g.beginPath();
+  g.arc(-28, -120, 38, 0, Math.PI * 2);
+  g.arc(28, -120, 38, 0, Math.PI * 2);
+  g.arc(0, -158, 46, 0, Math.PI * 2);
+  g.fill();
+  g.strokeStyle = INK;
+  g.lineWidth = 4;
+  g.beginPath();
+  g.arc(-28, -120, 38, Math.PI * 0.45, Math.PI * 1.45);
+  g.arc(0, -158, 46, Math.PI * 1.1, Math.PI * 1.9);
+  g.arc(28, -120, 38, -Math.PI * 0.45, Math.PI * 0.55);
+  g.stroke();
+  g.fillStyle = '#4ade80';
+  g.beginPath();
+  g.arc(-10, -162, 18, 0, Math.PI * 2);
+  g.fill();
+  g.restore();
+}
+
+function drawHouse(g: CanvasRenderingContext2D, cx: number, gy: number, smokeTick = 0) {
+  g.save();
+  g.translate(cx, gy);
+  // Chimney + gentle smoke puffs
+  g.fillStyle = '#9f3d33';
+  g.strokeStyle = INK;
+  g.lineWidth = 4.5;
+  rr(g, 82, -268, 36, 76, 4);
+  g.fill();
+  g.stroke();
+  for (let k = 0; k < 3; k++) {
+    const u = ((smokeTick / 8 + k * 0.33) % 1);
+    g.fillStyle = `rgba(255,255,255,${0.75 * (1 - u)})`;
+    g.beginPath();
+    g.arc(100 + u * 26, -282 - u * 55, 10 + u * 14, 0, Math.PI * 2);
+    g.fill();
+  }
+  // Main house wall
+  g.fillStyle = '#fef3c7';
+  rr(g, -150, -182, 300, 182, 6);
+  g.fill();
+  g.stroke();
+  // Pitched roof
+  g.fillStyle = '#e8472f';
+  g.beginPath();
+  g.moveTo(-176, -176);
+  g.lineTo(0, -286);
+  g.lineTo(176, -176);
+  g.closePath();
+  g.fill();
+  g.stroke();
+  // Front door + porch step
+  g.fillStyle = '#8b5a2b';
+  rr(g, -30, -104, 60, 104, 6);
+  g.fill();
+  g.stroke();
+  g.fillStyle = '#fbbf24';
+  g.beginPath();
+  g.arc(18, -50, 5, 0, Math.PI * 2);
+  g.fill();
+  // Windows (left & right + attic)
+  const drawWin = (wx: number, wy: number, ww: number, wh: number) => {
+    g.fillStyle = '#bae6fd';
+    rr(g, wx, wy, ww, wh, 5);
+    g.fill();
+    g.stroke();
+    g.beginPath();
+    g.moveTo(wx + ww / 2, wy);
+    g.lineTo(wx + ww / 2, wy + wh);
+    g.moveTo(wx, wy + wh / 2);
+    g.lineTo(wx + ww, wy + wh / 2);
+    g.stroke();
+  };
+  drawWin(-122, -138, 64, 58);
+  drawWin(58, -138, 64, 58);
+  g.fillStyle = '#bae6fd';
+  g.beginPath();
+  g.arc(0, -216, 22, 0, Math.PI * 2);
+  g.fill();
+  g.stroke();
+  // Shrubs
+  g.fillStyle = '#2e9e66';
+  [-130, -96, 98, 132].forEach((bx, idx) => {
+    g.beginPath();
+    g.arc(bx, -14, idx % 2 ? 22 : 18, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+  });
+  g.restore();
+}
+
+function drawRoad(g: CanvasRenderingContext2D, yTop: number, h: number, dashOff = 0) {
+  g.fillStyle = '#334155';
+  g.fillRect(0, yTop, 960, h);
+  g.fillStyle = '#94a3b8';
+  g.fillRect(0, yTop, 960, 10);
+  g.fillStyle = '#facc15';
+  for (let x = -120 + (dashOff % 120); x < 1020; x += 120) {
+    rr(g, x, yTop + h * 0.5 - 4, 62, 8, 4);
+    g.fill();
+  }
+}
+
+function drawCar(g: CanvasRenderingContext2D, cx: number, gy: number, wheelRot: number, bounce = 0, bodyCol = '#e8472f', exTick = 0) {
+  g.save();
+  g.translate(cx, gy + bounce);
+  // Exhaust puff behind left tailpipe
+  const pu = (exTick % 8) / 8;
+  g.fillStyle = `rgba(226,232,240,${0.7 * (1 - pu)})`;
+  g.beginPath();
+  g.arc(-165 - pu * 45, -34 - pu * 14, 9 + pu * 10, 0, Math.PI * 2);
+  g.fill();
+  // Shadow
+  g.fillStyle = 'rgba(0,0,0,0.22)';
+  g.beginPath();
+  g.ellipse(0, 6 - bounce, 160, 12, 0, 0, Math.PI * 2);
+  g.fill();
+  // Cabin top
+  g.fillStyle = bodyCol;
+  g.strokeStyle = INK;
+  g.lineWidth = 4.5;
+  g.beginPath();
+  g.moveTo(-104, -76);
+  g.quadraticCurveTo(-76, -138, -28, -138);
+  g.lineTo(44, -138);
+  g.quadraticCurveTo(88, -136, 112, -76);
+  g.closePath();
+  g.fill();
+  g.stroke();
+  // Windows
+  g.fillStyle = '#bae6fd';
+  g.beginPath();
+  g.moveTo(-88, -80);
+  g.lineTo(-64, -124);
+  g.lineTo(-6, -124);
+  g.lineTo(-6, -80);
+  g.closePath();
+  g.fill();
+  g.stroke();
+  g.beginPath();
+  g.moveTo(8, -80);
+  g.lineTo(8, -124);
+  g.lineTo(52, -124);
+  g.lineTo(94, -80);
+  g.closePath();
+  g.fill();
+  g.stroke();
+  // Lower chassis
+  g.fillStyle = bodyCol;
+  rr(g, -154, -82, 308, 56, 18);
+  g.fill();
+  g.stroke();
+  // Headlight & Taillight
+  g.fillStyle = '#fef08a';
+  rr(g, 134, -72, 22, 18, 6);
+  g.fill();
+  g.stroke();
+  g.fillStyle = '#fca5a5';
+  rr(g, -156, -72, 14, 18, 4);
+  g.fill();
+  g.stroke();
+  // Door handle
+  g.fillStyle = '#cbd5e1';
+  rr(g, -4, -64, 24, 7, 3);
+  g.fill();
+  g.stroke();
+  // Rotating wheels
+  [-92, 92].forEach((wx) => {
+    g.save();
+    g.translate(wx, -26);
+    g.fillStyle = '#1e293b';
+    g.beginPath();
+    g.arc(0, 0, 32, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+    g.fillStyle = '#e2e8f0';
+    g.beginPath();
+    g.arc(0, 0, 17, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+    g.rotate(wheelRot);
+    g.lineWidth = 3;
+    for (let k = 0; k < 4; k++) {
+      g.beginPath();
+      g.moveTo(0, 0);
+      g.lineTo(Math.cos((k * Math.PI) / 2) * 14, Math.sin((k * Math.PI) / 2) * 14);
+      g.stroke();
+    }
+    g.restore();
+  });
+  g.restore();
+}
+
+function drawBus(g: CanvasRenderingContext2D, cx: number, gy: number, wheelRot: number, bounce = 0) {
+  g.save();
+  g.translate(cx, gy + bounce);
+  g.fillStyle = 'rgba(0,0,0,0.22)';
+  g.beginPath();
+  g.ellipse(0, 6 - bounce, 210, 13, 0, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = '#f59e0b';
+  g.strokeStyle = INK;
+  g.lineWidth = 4.5;
+  rr(g, -200, -170, 400, 142, 22);
+  g.fill();
+  g.stroke();
+  // Orange stripe
+  g.fillStyle = '#d97706';
+  g.fillRect(-198, -74, 396, 18);
+  // Windshield & passenger windows
+  g.fillStyle = '#bae6fd';
+  for (let i = 0; i < 4; i++) {
+    rr(g, -176 + i * 74, -148, 60, 56, 8);
+    g.fill();
+    g.stroke();
+  }
+  rr(g, 124, -148, 64, 72, 10);
+  g.fill();
+  g.stroke();
+  // Headlight
+  g.fillStyle = '#fef08a';
+  rr(g, 184, -64, 18, 20, 5);
+  g.fill();
+  g.stroke();
+  [-120, 120].forEach((wx) => {
+    g.save();
+    g.translate(wx, -28);
+    g.fillStyle = '#1e293b';
+    g.beginPath();
+    g.arc(0, 0, 34, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+    g.fillStyle = '#e2e8f0';
+    g.beginPath();
+    g.arc(0, 0, 17, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+    g.rotate(wheelRot);
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(-14, 0);
+    g.lineTo(14, 0);
+    g.moveTo(0, -14);
+    g.lineTo(0, 14);
+    g.stroke();
+    g.restore();
+  });
+  g.restore();
+}
+
+function drawCityBuildings(g: CanvasRenderingContext2D) {
+  const bld = [
+    { x: 40, w: 145, h: 250, col: '#64748b', win: '#fef08a' },
+    { x: 195, w: 170, h: 310, col: '#e2e8f0', win: '#7dd3fc' },
+    { x: 375, w: 155, h: 225, col: '#fca5a5', win: '#fef9c3' },
+    { x: 540, w: 185, h: 340, col: '#93c5fd', win: '#e0f2fe' },
+    { x: 735, w: 180, h: 270, col: '#fcd34d', win: '#fffbeb' },
+  ];
+  const baseY = 415;
+  bld.forEach((b) => {
+    g.fillStyle = b.col;
+    g.strokeStyle = INK;
+    g.lineWidth = 4;
+    rr(g, b.x, baseY - b.h, b.w, b.h, 6);
+    g.fill();
+    g.stroke();
+    const cols = Math.floor((b.w - 28) / 34);
+    const rows = Math.floor((b.h - 54) / 42);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        g.fillStyle = b.win;
+        rr(g, b.x + 18 + c * 34, baseY - b.h + 22 + r * 40, 22, 26, 3);
+        g.fill();
+        g.stroke();
+      }
+    }
+    // Storefront / door
+    g.fillStyle = '#334155';
+    rr(g, b.x + b.w / 2 - 20, baseY - 46, 40, 46, 4);
+    g.fill();
+    g.stroke();
+  });
+}
+
+function drawLivingRoom(bg: CanvasRenderingContext2D, fg: CanvasRenderingContext2D) {
+  // Back wall + baseboard + floor
+  bg.fillStyle = '#f5ebe0';
+  bg.fillRect(0, 0, 960, 390);
+  bg.fillStyle = '#d6ccc2';
+  bg.fillRect(0, 376, 960, 14);
+  bg.fillStyle = '#c89f78';
+  bg.fillRect(0, 390, 960, 150);
+  bg.strokeStyle = 'rgba(120,72,36,0.28)';
+  bg.lineWidth = 2;
+  for (let y = 420; y < 540; y += 34) {
+    bg.beginPath();
+    bg.moveTo(0, y);
+    bg.lineTo(960, y);
+    bg.stroke();
+  }
+  // Window
+  bg.fillStyle = '#bae6fd';
+  bg.strokeStyle = INK;
+  bg.lineWidth = 4.5;
+  rr(bg, 110, 78, 220, 178, 8);
+  bg.fill();
+  bg.stroke();
+  bg.beginPath();
+  bg.moveTo(220, 78);
+  bg.lineTo(220, 256);
+  bg.moveTo(110, 167);
+  bg.lineTo(330, 167);
+  bg.stroke();
+  // Framed wall picture
+  bg.fillStyle = '#fef3c7';
+  rr(bg, 450, 92, 130, 95, 6);
+  bg.fill();
+  bg.stroke();
+  bg.fillStyle = '#2e9e66';
+  bg.beginPath();
+  bg.moveTo(468, 174);
+  bg.lineTo(506, 126);
+  bg.lineTo(542, 162);
+  bg.lineTo(564, 174);
+  bg.closePath();
+  bg.fill();
+  // Rug
+  fg.fillStyle = '#93c5fd';
+  fg.strokeStyle = INK;
+  fg.lineWidth = 4;
+  fg.beginPath();
+  fg.ellipse(480, 472, 260, 42, 0, 0, Math.PI * 2);
+  fg.fill();
+  fg.stroke();
+  // Sofa
+  fg.fillStyle = '#e8472f';
+  rr(fg, 290, 272, 340, 128, 24);
+  fg.fill();
+  fg.stroke();
+  fg.fillStyle = '#ff6a4d';
+  rr(fg, 326, 332, 130, 56, 12);
+  fg.fill();
+  fg.stroke();
+  rr(fg, 464, 332, 130, 56, 12);
+  fg.fill();
+  fg.stroke();
+  rr(fg, 276, 314, 48, 92, 16);
+  fg.fill();
+  fg.stroke();
+  rr(fg, 596, 314, 48, 92, 16);
+  fg.fill();
+  fg.stroke();
+  // Floor lamp
+  fg.strokeStyle = INK;
+  fg.lineWidth = 8;
+  fg.beginPath();
+  fg.moveTo(760, 418);
+  fg.lineTo(760, 168);
+  fg.stroke();
+  fg.fillStyle = '#fde047';
+  fg.lineWidth = 4.5;
+  fg.beginPath();
+  fg.moveTo(712, 176);
+  gCone(fg, 760, 114, 712, 176, 808, 176);
+  fg.fill();
+  fg.stroke();
+  // Coffee table
+  fg.fillStyle = '#9a6b43';
+  rr(fg, 376, 420, 180, 22, 8);
+  fg.fill();
+  fg.stroke();
+  fg.fillRect(396, 442, 14, 34);
+  fg.fillRect(522, 442, 14, 34);
+}
+
+function gCone(g: CanvasRenderingContext2D, tx: number, ty: number, lx: number, ly: number, rx: number, ry: number) {
+  g.moveTo(lx, ly);
+  g.lineTo(tx - 24, ty);
+  g.lineTo(tx + 24, ty);
+  g.lineTo(rx, ry);
+  g.closePath();
+}
+
+function drawOfficeScene(bg: CanvasRenderingContext2D, fg: CanvasRenderingContext2D) {
+  bg.fillStyle = '#e2e8f0';
+  bg.fillRect(0, 0, 960, 405);
+  bg.fillStyle = '#b48a60';
+  bg.fillRect(0, 405, 960, 135);
+  // Whiteboard
+  bg.fillStyle = '#ffffff';
+  bg.strokeStyle = '#475569';
+  bg.lineWidth = 8;
+  rr(bg, 220, 68, 460, 200, 10);
+  bg.fill();
+  bg.stroke();
+  // Clock
+  bg.fillStyle = '#fff';
+  bg.strokeStyle = INK;
+  bg.lineWidth = 4;
+  bg.beginPath();
+  bg.arc(800, 120, 42, 0, Math.PI * 2);
+  bg.fill();
+  bg.stroke();
+  bg.beginPath();
+  bg.moveTo(800, 120);
+  bg.lineTo(800, 96);
+  bg.moveTo(800, 120);
+  bg.lineTo(820, 126);
+  bg.stroke();
+  // Desk & Monitor
+  fg.fillStyle = '#7c5338';
+  fg.strokeStyle = INK;
+  fg.lineWidth = 4.5;
+  rr(fg, 250, 360, 440, 26, 6);
+  fg.fill();
+  fg.stroke();
+  fg.fillRect(280, 386, 22, 110);
+  fg.fillRect(638, 386, 22, 110);
+  fg.fillStyle = '#1e293b';
+  rr(fg, 400, 252, 150, 92, 8);
+  fg.fill();
+  fg.stroke();
+  fg.fillStyle = '#38bdf8';
+  rr(fg, 410, 262, 130, 72, 4);
+  fg.fill();
+  fg.fillStyle = '#64748b';
+  fg.fillRect(465, 344, 20, 16);
+}
+
+export type TemplateCategory = 'Characters' | 'Buildings & Scenes' | 'Vehicles' | 'Stick & Faces';
+
 export interface AnimTemplate {
   id: string;
+  category: TemplateCategory;
   title: string;
   desc: string;
   layers: string[];
@@ -650,18 +1132,456 @@ export interface AnimTemplate {
   hold?: number;
   pv: number;
   lip?: number;
+  subjectLayer?: number;
   draw: (i: number, gs: CanvasRenderingContext2D[]) => void;
 }
 
 export const TEMPLATES: AnimTemplate[] = [
+  // -------- FULL RICO-STYLE CHARACTER ANIMATIONS --------
+  {
+    id: 'rico-walk',
+    category: 'Characters',
+    title: 'Full Character: Walk Cycle',
+    desc: 'Rico-style cartoon character walking smoothly across a scrolling sidewalk — ready to talk or animate.',
+    layers: ['Sidewalk', 'Character'],
+    n: 12,
+    fps: 12,
+    pv: 2,
+    subjectLayer: 1,
+    draw: (i, gs) => {
+      const off = -((i / 12) * 160) % 160;
+      gs[0].fillStyle = '#cbd5e1';
+      gs[0].fillRect(0, 456, 960, 84);
+      gs[0].strokeStyle = INK;
+      gs[0].lineWidth = 4;
+      gs[0].beginPath();
+      gs[0].moveTo(0, 456);
+      gs[0].lineTo(960, 456);
+      gs[0].stroke();
+      for (let x = off; x < 1040; x += 160) {
+        gs[0].beginPath();
+        gs[0].moveTo(x, 456);
+        gs[0].lineTo(x - 28, 540);
+        gs[0].stroke();
+      }
+      const ph = (i / 12) * Math.PI * 2;
+      const po = charWalkPose(ph, false, { dir: 1, eyes: i === 5 ? 'blink' : 'open', mouth: 'smile' });
+      drawChar(gs[1], CHAR_DEF, po, 480, 464, 0.96);
+    },
+  },
+  {
+    id: 'rico-talk',
+    category: 'Characters',
+    title: 'Full Character: Idle & Lip-Sync Ready',
+    desc: 'Front-facing Rico-style character gently breathing & blinking, with an extra Mouth layer for Lip Sync.',
+    layers: ['Backdrop', 'Character', 'Mouth'],
+    n: 12,
+    fps: 12,
+    pv: 0,
+    lip: 1,
+    subjectLayer: 1,
+    draw: (i, gs) => {
+      drawSkyBackdrop(gs[0], 0, '#dbeafe', '#f8fafc', false);
+      gs[0].fillStyle = '#e2e8f0';
+      gs[0].fillRect(0, 430, 960, 110);
+      const bob = Math.sin((i / 12) * Math.PI * 2) * 2;
+      drawChar(
+        gs[1],
+        CHAR_DEF,
+        Object.assign({}, POSE0, {
+          view: 'front',
+          t: bob * 0.4,
+          eyes: i === 6 ? 'blink' : 'open',
+          mouth: 'closed',
+        }),
+        480,
+        460,
+        1.05,
+      );
+    },
+  },
+  {
+    id: 'rico-wave',
+    category: 'Characters',
+    title: 'Full Character: Wave Hello',
+    desc: 'Friendly character smiling, blinking, and waving enthusiastically — 14-frame loop.',
+    layers: ['Ground', 'Character'],
+    n: 14,
+    fps: 12,
+    pv: 4,
+    subjectLayer: 1,
+    draw: (i, gs) => {
+      ground(gs[0], 464);
+      const waveAng = 148 + Math.sin((i / 14) * Math.PI * 4) * 22;
+      drawChar(
+        gs[1],
+        CHAR_DEF,
+        Object.assign({}, POSE0, {
+          view: 'front',
+          aA: [waveAng, 28],
+          aB: [-12, 16],
+          eyes: i === 7 ? 'happy' : 'open',
+          mouth: 'grin',
+          hd: Math.sin((i / 14) * Math.PI * 2) * 4,
+        }),
+        480,
+        464,
+        1.0,
+      );
+    },
+  },
+  {
+    id: 'rico-run',
+    category: 'Characters',
+    title: 'Full Character: Sprint Cycle',
+    desc: 'High-energy 10-frame running loop with forward lean and speed dust.',
+    layers: ['Road & Dust', 'Character'],
+    n: 10,
+    fps: 14,
+    pv: 2,
+    subjectLayer: 1,
+    draw: (i, gs) => {
+      ground(gs[0], 464, -((i / 10) * 110) % 110);
+      const ph = (i / 10) * Math.PI * 2;
+      const du = (i % 5) / 5;
+      gs[0].fillStyle = `rgba(148,163,184,${0.55 * (1 - du)})`;
+      gs[0].beginPath();
+      gs[0].arc(410 - du * 70, 456 - du * 16, 12 + du * 12, 0, Math.PI * 2);
+      gs[0].fill();
+      drawChar(gs[1], CHAR_DEF, charWalkPose(ph, true, { dir: 1, eyes: 'open', mouth: 'open' }), 480, 464, 0.96);
+    },
+  },
+  {
+    id: 'rico-duo',
+    category: 'Characters',
+    title: 'Two Characters: Dialogue Scene',
+    desc: 'Two distinct characters facing each other, blinking & gesturing — instant story or explainer setup.',
+    layers: ['Background', 'Character A', 'Character B'],
+    n: 12,
+    fps: 12,
+    pv: 3,
+    draw: (i, gs) => {
+      drawSkyBackdrop(gs[0], i * 4, '#e0f2fe', '#fef9c3', false);
+      gs[0].fillStyle = '#cbd5e1';
+      gs[0].fillRect(0, 435, 960, 105);
+      const bob = Math.sin((i / 12) * Math.PI * 2);
+      drawChar(
+        gs[1],
+        CHAR_DEF,
+        Object.assign({}, POSE0, {
+          dir: 1,
+          aA: [28 + bob * 18, 42],
+          eyes: i === 4 ? 'blink' : 'open',
+          mouth: i % 4 < 2 ? 'talk' : 'smile',
+        }),
+        300,
+        464,
+        0.92,
+      );
+      drawChar(
+        gs[2],
+        Object.assign({}, CHAR_DEF, { shirt: '#e8472f', hair: '#1e293b', pants: '#334155', glasses: 0, hairstyle: 'short' }),
+        Object.assign({}, POSE0, {
+          dir: -1,
+          aA: [16 - bob * 12, 24],
+          eyes: i === 9 ? 'blink' : 'open',
+          mouth: i % 4 >= 2 ? 'smile' : 'closed',
+        }),
+        660,
+        464,
+        0.92,
+      );
+    },
+  },
+
+  // -------- BUILDINGS & COMPLETE SCENES --------
+  {
+    id: 'scene-house',
+    category: 'Buildings & Scenes',
+    title: 'Suburban House & Yard',
+    desc: 'Charming illustrated house with chimney smoke, windows, lawn, tree & drifting clouds on separate layers.',
+    layers: ['Sky & Clouds', 'House & Yard'],
+    n: 8,
+    fps: 8,
+    pv: 2,
+    subjectLayer: 1,
+    draw: (i, gs) => {
+      drawSkyBackdrop(gs[0], i * 18, '#7dd3fc', '#e0f2fe', true);
+      gs[0].fillStyle = '#4ade80';
+      gs[0].fillRect(0, 420, 960, 120);
+      drawRoad(gs[0], 472, 68, 0);
+      drawTree(gs[1], 145, 432, 1.05, Math.sin((i / 8) * Math.PI * 2) * 2);
+      drawHouse(gs[1], 530, 436, i);
+      drawTree(gs[1], 835, 434, 0.85, Math.cos((i / 8) * Math.PI * 2) * 2);
+    },
+  },
+  {
+    id: 'scene-city',
+    category: 'Buildings & Scenes',
+    title: 'City Street & Buildings',
+    desc: 'Sky, multi-building city block & paved street with crosswalk — separate layers ideal for Parallax Camera pans.',
+    layers: ['Sky & Clouds', 'City Buildings', 'Street'],
+    n: 8,
+    fps: 10,
+    pv: 0,
+    subjectLayer: 1,
+    draw: (i, gs) => {
+      drawSkyBackdrop(gs[0], i * 20, '#93c5fd', '#f1f5f9', true);
+      drawCityBuildings(gs[1]);
+      gs[2].fillStyle = '#cbd5e1';
+      gs[2].fillRect(0, 415, 960, 26);
+      drawRoad(gs[2], 441, 99, 0);
+    },
+  },
+  {
+    id: 'scene-livingroom',
+    category: 'Buildings & Scenes',
+    title: 'Cozy Living Room Interior',
+    desc: 'Ready-to-use living room with window, sofa, coffee table, rug & lamp on separate Background/Furniture layers.',
+    layers: ['Room Wall', 'Furniture'],
+    n: 1,
+    fps: 12,
+    hold: 12,
+    pv: 0,
+    subjectLayer: 1,
+    draw: (_i, gs) => drawLivingRoom(gs[0], gs[1]),
+  },
+  {
+    id: 'scene-office',
+    category: 'Buildings & Scenes',
+    title: 'Office / Classroom Desk',
+    desc: 'Clean interior with whiteboard, wall clock, wooden desk & computer monitor.',
+    layers: ['Room Wall', 'Desk & Monitor'],
+    n: 1,
+    fps: 12,
+    hold: 12,
+    pv: 0,
+    subjectLayer: 1,
+    draw: (_i, gs) => drawOfficeScene(gs[0], gs[1]),
+  },
+  {
+    id: 'scene-park',
+    category: 'Buildings & Scenes',
+    title: 'Sunny Park & Trees',
+    desc: 'Rolling hills, gentle breeze in trees, drifting clouds & park bench — 12-frame loop.',
+    layers: ['Sky & Hills', 'Trees & Bench'],
+    n: 12,
+    fps: 8,
+    pv: 3,
+    subjectLayer: 1,
+    draw: (i, gs) => {
+      drawSkyBackdrop(gs[0], i * 16, '#60a5fa', '#dbeafe', true);
+      gs[0].fillStyle = '#86efac';
+      gs[0].beginPath();
+      gs[0].moveTo(0, 360);
+      gs[0].quadraticCurveTo(260, 290, 560, 355);
+      gs[0].quadraticCurveTo(790, 400, 960, 330);
+      gs[0].lineTo(960, 540);
+      gs[0].lineTo(0, 540);
+      gs[0].closePath();
+      gs[0].fill();
+      gs[0].fillStyle = '#4ade80';
+      gs[0].fillRect(0, 415, 960, 125);
+      gs[0].fillStyle = '#fde68a';
+      gs[0].fillRect(0, 452, 960, 58);
+      const sw = Math.sin((i / 12) * Math.PI * 2) * 3;
+      drawTree(gs[1], 180, 446, 1.15, sw);
+      drawTree(gs[1], 780, 444, 1.0, -sw);
+      // Park bench
+      gs[1].fillStyle = '#9a6b43';
+      gs[1].strokeStyle = INK;
+      gs[1].lineWidth = 4;
+      rr(gs[1], 390, 392, 180, 24, 5);
+      gs[1].fill();
+      gs[1].stroke();
+      rr(gs[1], 382, 422, 196, 18, 5);
+      gs[1].fill();
+      gs[1].stroke();
+      gs[1].fillStyle = '#334155';
+      gs[1].fillRect(404, 416, 12, 40);
+      gs[1].fillRect(544, 416, 12, 40);
+    },
+  },
+
+  // -------- VEHICLES & MOTION LOOPS --------
+  {
+    id: 'veh-car',
+    category: 'Vehicles',
+    title: 'Driving Sedan Car',
+    desc: 'Cartoon red car with rotating wheels, exhaust puffs & moving road — or drop the Car onto any scene as an Object.',
+    layers: ['Road', 'Sedan Car'],
+    n: 8,
+    fps: 12,
+    pv: 2,
+    subjectLayer: 1,
+    draw: (i, gs) => {
+      drawRoad(gs[0], 396, 144, -(i / 8) * 120);
+      drawCar(gs[1], 480, 462, (i / 8) * Math.PI * 2, Math.sin((i / 8) * Math.PI * 4) * 2.5, '#e8472f', i);
+    },
+  },
+  {
+    id: 'veh-bus',
+    category: 'Vehicles',
+    title: 'City Bus Passing',
+    desc: 'Amber city bus rolling smoothly along a street — drop into city scenes or animate across frames.',
+    layers: ['Road', 'City Bus'],
+    n: 8,
+    fps: 12,
+    pv: 2,
+    subjectLayer: 1,
+    draw: (i, gs) => {
+      drawRoad(gs[0], 396, 144, -(i / 8) * 120);
+      drawBus(gs[1], 480, 464, (i / 8) * Math.PI * 2, Math.sin((i / 8) * Math.PI * 4) * 2);
+    },
+  },
+  {
+    id: 'veh-plane',
+    category: 'Vehicles',
+    title: 'Propeller Airplane in Sky',
+    desc: 'Looping cartoon airplane with spinning propeller and passing clouds.',
+    layers: ['Sky & Clouds', 'Airplane'],
+    n: 12,
+    fps: 12,
+    pv: 3,
+    subjectLayer: 1,
+    draw: (i, gs) => {
+      drawSkyBackdrop(gs[0], -(i / 12) * 320 + 600, '#38bdf8', '#e0f2fe', false);
+      const g = gs[1];
+      const bob = Math.sin((i / 12) * Math.PI * 2) * 10;
+      g.save();
+      g.translate(480, 270 + bob);
+      g.fillStyle = '#e8472f';
+      g.strokeStyle = INK;
+      g.lineWidth = 4.5;
+      // Tail fin
+      g.beginPath();
+      g.moveTo(-125, -14);
+      g.lineTo(-158, -74);
+      g.lineTo(-105, -74);
+      g.lineTo(-78, -14);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      // Fuselage
+      g.fillStyle = '#ffffff';
+      g.beginPath();
+      g.ellipse(0, 0, 145, 44, 0, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+      // Wing
+      g.fillStyle = '#2d6cdf';
+      rr(g, -42, 6, 86, 20, 8);
+      g.fill();
+      g.stroke();
+      // Porthole windows
+      g.fillStyle = '#bae6fd';
+      [-50, -14, 22, 58].forEach((wx) => {
+        g.beginPath();
+        g.arc(wx, -6, 11, 0, Math.PI * 2);
+        g.fill();
+        g.stroke();
+      });
+      // Propeller
+      const ph = Math.abs(Math.cos((i / 12) * Math.PI * 6));
+      g.fillStyle = '#1e293b';
+      g.beginPath();
+      g.ellipse(152, 0, 7, 14 + ph * 34, 0, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    },
+  },
+  {
+    id: 'veh-rocket',
+    category: 'Vehicles',
+    title: 'Space Rocket Flight',
+    desc: 'Rocket blasting through twinkling stars with flickering thruster flame.',
+    layers: ['Space & Stars', 'Rocket'],
+    n: 12,
+    fps: 12,
+    pv: 4,
+    subjectLayer: 1,
+    draw: (i, gs) => {
+      const bg = gs[0];
+      bg.fillStyle = '#0f172a';
+      bg.fillRect(0, 0, 960, 540);
+      for (let s = 0; s < 24; s++) {
+        const sx = (s * 173 + 60) % 960;
+        const sy = ((s * 97 + i * 28) % 540);
+        bg.fillStyle = s % 3 === 0 ? '#fde047' : '#ffffff';
+        bg.beginPath();
+        bg.arc(sx, sy, (s % 2) + 1.5, 0, Math.PI * 2);
+        bg.fill();
+      }
+      const g = gs[1];
+      const bob = Math.sin((i / 12) * Math.PI * 2) * 8;
+      g.save();
+      g.translate(480, 270 + bob);
+      // Thruster flame
+      const fl = 52 + (i % 3) * 18;
+      g.fillStyle = '#f97316';
+      g.beginPath();
+      g.moveTo(-26, 94);
+      g.quadraticCurveTo(0, 94 + fl, 26, 94);
+      g.closePath();
+      g.fill();
+      g.fillStyle = '#fde047';
+      g.beginPath();
+      g.moveTo(-14, 94);
+      g.quadraticCurveTo(0, 82 + fl * 0.65, 14, 94);
+      g.closePath();
+      g.fill();
+      // Side fins
+      g.fillStyle = '#e8472f';
+      g.strokeStyle = INK;
+      g.lineWidth = 4.5;
+      g.beginPath();
+      g.moveTo(-42, 48);
+      g.lineTo(-78, 108);
+      g.lineTo(-34, 92);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      g.beginPath();
+      g.moveTo(42, 48);
+      g.lineTo(78, 108);
+      g.lineTo(34, 92);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      // Rocket body
+      g.fillStyle = '#f8fafc';
+      g.beginPath();
+      g.ellipse(0, 0, 48, 112, 0, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+      // Nose tip
+      g.fillStyle = '#e8472f';
+      g.beginPath();
+      g.arc(0, -56, 38, Math.PI * 1.15, Math.PI * 1.85);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      // Porthole window
+      g.fillStyle = '#38bdf8';
+      g.beginPath();
+      g.arc(0, -10, 22, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+      g.restore();
+    },
+  },
+
+  // -------- ORIGINAL STICK FIGURES, HANDS, FACES & LIP SYNC --------
   {
     id: 'walk',
+    category: 'Stick & Faces',
     title: 'Stick figure walk cycle',
     desc: 'A looping 8-frame side-view walk. The ground scrolls so you can drop it on any scene.',
     layers: ['Ground', 'Character'],
     n: 8,
     fps: 12,
     pv: 2,
+    subjectLayer: 1,
     draw: (i, gs) => {
       ground(gs[0], GY, -((222 * i) / 8) % 110);
       stick(gs[1], Object.assign(stickWalkPose((i / 8) * Math.PI * 2), { x: 480, gy: GY, f: 1 }));
@@ -669,22 +1589,26 @@ export const TEMPLATES: AnimTemplate[] = [
   },
   {
     id: 'sit',
+    category: 'Stick & Faces',
     title: 'Walk to a chair and sit',
     desc: 'A stick figure walks in, turns around, sits on a chair and waves. Character and scene are on separate layers.',
     layers: ['Scene', 'Character'],
     n: 26,
     fps: 12,
     pv: 23,
+    subjectLayer: 1,
     draw: sitFrame,
   },
   {
     id: 'wave',
+    category: 'Stick & Faces',
     title: 'Stick figure waves hello',
     desc: '12-frame waving loop.',
     layers: ['Ground', 'Character'],
     n: 12,
     fps: 12,
     pv: 3,
+    subjectLayer: 1,
     draw: (i, gs) => {
       ground(gs[0], GY);
       stick(gs[1], {
@@ -701,16 +1625,19 @@ export const TEMPLATES: AnimTemplate[] = [
   },
   {
     id: 'jump',
+    category: 'Stick & Faces',
     title: 'Stick figure jump',
     desc: 'Crouch, leap, land: 12 frames with a shadow.',
     layers: ['Ground', 'Character'],
     n: 12,
     fps: 12,
     pv: 5,
+    subjectLayer: 1,
     draw: jumpFrame,
   },
   {
     id: 'hands',
+    category: 'Stick & Faces',
     title: 'Hand poses',
     desc: 'Open palm, fist, pointing, thumbs up, peace and OK: one pose per frame, held for a few ticks.',
     layers: ['Hand'],
@@ -718,16 +1645,19 @@ export const TEMPLATES: AnimTemplate[] = [
     fps: 12,
     hold: 6,
     pv: 0,
+    subjectLayer: 0,
     draw: (i, gs) => hand(gs[0], HANDS[i], 480, 320, 2.1, 0),
   },
   {
     id: 'handwave',
+    category: 'Stick & Faces',
     title: 'Waving hand',
     desc: 'An open hand swinging from the wrist, 12 frames.',
     layers: ['Hand'],
     n: 12,
     fps: 12,
     pv: 0,
+    subjectLayer: 0,
     draw: (i, gs) => {
       const r = Math.sin((i / 12) * Math.PI * 2) * 0.35;
       const g = gs[0];
@@ -748,6 +1678,7 @@ export const TEMPLATES: AnimTemplate[] = [
   },
   {
     id: 'mouths',
+    category: 'Stick & Faces',
     title: 'Lip shapes (mouth set)',
     desc: 'The 7 mouth shapes used by Lip sync: rest, small, eh, ah, oh, oo, ee.',
     layers: ['Mouth'],
@@ -755,10 +1686,12 @@ export const TEMPLATES: AnimTemplate[] = [
     fps: 12,
     hold: 6,
     pv: 3,
+    subjectLayer: 0,
     draw: (i, gs) => drawMouth(gs[0], 'ABCDEFG'[i], 480, 290, 400, INK),
   },
   {
     id: 'faces',
+    category: 'Stick & Faces',
     title: 'Face expressions',
     desc: 'Neutral, happy, sad, angry, surprised and wink.',
     layers: ['Face'],
@@ -766,10 +1699,12 @@ export const TEMPLATES: AnimTemplate[] = [
     fps: 12,
     hold: 6,
     pv: 1,
+    subjectLayer: 0,
     draw: (i, gs) => face(gs[0], FACES[i]),
   },
   {
     id: 'eyes',
+    category: 'Stick & Faces',
     title: 'Eye shapes',
     desc: 'Open, looking left, right, up, down, half closed, closed and happy.',
     layers: ['Eyes'],
@@ -777,20 +1712,24 @@ export const TEMPLATES: AnimTemplate[] = [
     fps: 12,
     hold: 6,
     pv: 1,
+    subjectLayer: 0,
     draw: (i, gs) => eyesOnly(gs[0], EYE_FRAMES[i]),
   },
   {
     id: 'blink',
+    category: 'Stick & Faces',
     title: 'Blink and look around',
     desc: 'A 16-frame idle eye animation: blinks, glances left and right.',
     layers: ['Eyes'],
     n: 16,
     fps: 12,
     pv: 7,
+    subjectLayer: 0,
     draw: (i, gs) => eyesOnly(gs[0], LOOK_FRAMES[i]),
   },
   {
     id: 'liphead',
+    category: 'Stick & Faces',
     title: 'Face ready for lip sync',
     desc: 'A head with eyes and brows plus an empty Mouth layer. Insert it, then run Lip sync to fill the mouth from audio.',
     layers: ['Face', 'Mouth'],
@@ -798,6 +1737,7 @@ export const TEMPLATES: AnimTemplate[] = [
     fps: 12,
     pv: 0,
     lip: 1,
+    subjectLayer: 0,
     draw: (_i, gs) => face(gs[0], 'lip'),
   },
 ];

@@ -26,6 +26,7 @@ interface TopBarProps {
   onOpenCanvasSize: () => void;
   onOpenShortcuts: () => void;
   onOpenHelp: () => void;
+  onRequestClearAll: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -37,13 +38,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenCanvasSize,
   onOpenShortcuts,
   onOpenHelp,
+  onRequestClearAll,
 }) => {
   const [nameDraft, setNameDraft] = useState(snap.projectName);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportPos, setExportPos] = useState<{ top: number; left: number }>({ top: 48, left: 8 });
   const [newOpen, setNewOpen] = useState(false);
   const [newName, setNewName] = useState('Untitled');
-  const [armedClear, setArmedClear] = useState(false);
 
   const exportRef = useRef<HTMLDivElement>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
@@ -84,12 +85,6 @@ export const TopBar: React.FC<TopBarProps> = ({
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [newOpen]);
-
-  useEffect(() => {
-    if (!armedClear) return;
-    const t = setTimeout(() => setArmedClear(false), 3500);
-    return () => clearTimeout(t);
-  }, [armedClear]);
 
   const statusColor =
     snap.saveStatus === 'saved'
@@ -389,22 +384,13 @@ export const TopBar: React.FC<TopBarProps> = ({
       </button>
       <button
         type="button"
-        onClick={() => {
-          if (!armedClear) setArmedClear(true);
-          else {
-            setArmedClear(false);
-            void engine.clearAllSaved();
-          }
-        }}
-        className={
-          armedClear
-            ? 'inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-semibold bg-rose-600 text-white cursor-pointer shrink-0'
-            : btnCls
-        }
+        onClick={onRequestClearAll}
+        className={`${btnCls} text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30`}
         title="Clear all saved projects in browser"
+        aria-label="Clear all saved projects"
       >
         <Trash2 className="w-3.5 h-3.5" />
-        <span className="hidden xl:inline">{armedClear ? 'Confirm Clear?' : 'Clear'}</span>
+        <span className="hidden xl:inline">Clear</span>
       </button>
     </header>
   );

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Download, FolderOpen, Trash2, Upload, X } from 'lucide-react';
+import { AlertTriangle, Copy, Download, FolderOpen, Trash2, Upload, X } from 'lucide-react';
 import type { EngineSnapshot, PaperBgMode, Point, ProjectMeta, TextSpec, VideoImportInfo } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
 
@@ -472,6 +472,96 @@ export const HelpModal: React.FC<{ onClose: () => void }> = ({ onClose }) => (
       <p>
         <strong>Auto-Save:</strong> All projects and audio tracks save automatically to your browser&apos;s IndexedDB storage. Use <em>Projects → Back up all</em> to download a complete portable backup archive anytime.
       </p>
+    </div>
+  </ModalShell>
+);
+
+export const ClearAllProjectsModal: React.FC<{ engine: StudioEngine; onClose: () => void }> = ({ engine, onClose }) => (
+  <ModalShell title="Delete All Saved Projects?" onClose={onClose} widthClass="max-w-md">
+    <div className="flex items-start gap-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-900/70 text-rose-900 dark:text-rose-200">
+      <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+      <div className="space-y-1 leading-relaxed">
+        <div className="font-bold">This action cannot be undone.</div>
+        <p className="text-[11px] opacity-90">
+          Every saved animation project, frame, drawing, and audio track stored in this browser will be permanently erased, and your workspace will reset to a fresh blank canvas.
+        </p>
+      </div>
+    </div>
+
+    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+      <button
+        type="button"
+        onClick={() => void engine.exportBackup()}
+        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
+      >
+        <Download className="w-3.5 h-3.5" />
+        <span>Download Backup First</span>
+      </button>
+      <div className="flex items-center gap-2 ml-auto">
+        <button
+          type="button"
+          onClick={onClose}
+          className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            void engine.clearAllSaved();
+            onClose();
+          }}
+          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>Delete All Projects</span>
+        </button>
+      </div>
+    </div>
+  </ModalShell>
+);
+
+export const ClearAllProjectsModal: React.FC<{ engine: StudioEngine; onClose: () => void }> = ({ engine, onClose }) => (
+  <ModalShell title="Delete All Saved Projects?" onClose={onClose} widthClass="max-w-md">
+    <div className="flex items-start gap-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-900/70 text-rose-900 dark:text-rose-200">
+      <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+      <div className="space-y-1 leading-relaxed">
+        <div className="font-bold">This action cannot be undone.</div>
+        <p className="text-[11px] opacity-90">
+          Every saved animation project, frame, drawing, and audio track stored in this browser will be permanently erased, and your workspace will reset to a fresh blank canvas.
+        </p>
+      </div>
+    </div>
+
+    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+      <button
+        type="button"
+        onClick={() => void engine.exportBackup()}
+        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
+      >
+        <Download className="w-3.5 h-3.5" />
+        <span>Download Backup First</span>
+      </button>
+      <div className="flex items-center gap-2 ml-auto">
+        <button
+          type="button"
+          onClick={onClose}
+          className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            void engine.clearAllSaved();
+            onClose();
+          }}
+          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>Delete All Projects</span>
+        </button>
+      </div>
     </div>
   </ModalShell>
 );

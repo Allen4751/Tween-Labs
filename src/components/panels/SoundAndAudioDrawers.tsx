@@ -4,6 +4,8 @@ import type { EngineSnapshot } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
 import { MOUTHS, drawMouth } from '../../engine/templates';
 import { DrawerFrame } from './DrawerFrame';
+import { TouchSafeSlider } from './TouchSafeSlider';
+import { TouchSafeSlider } from './TouchSafeSlider';
 
 interface DrawerProps {
   engine: StudioEngine;
@@ -46,20 +48,19 @@ export const SoundDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) =>
         )}
       </div>
 
-      <label className="block space-y-1">
+      <div className="space-y-1">
         <div className="flex justify-between text-slate-600 dark:text-slate-300">
           <span>Volume</span>
           <span className="font-mono-num">{snap.audVolPct}%</span>
         </div>
-        <input
-          type="range"
+        <TouchSafeSlider
           min={0}
           max={100}
           value={snap.audVolPct}
-          onChange={(e) => engine.setAudioVol(Number(e.target.value))}
-          className="w-full"
+          ariaLabel="Soundtrack volume"
+          onChange={(v) => engine.setAudioVol(v)}
         />
-      </label>
+      </div>
 
       <div className="grid grid-cols-2 gap-2">
         <label className="block space-y-1">
@@ -141,18 +142,18 @@ export const MultiAudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose 
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </div>
-              <label className="flex items-center gap-2">
+              <div className="flex items-center gap-2">
                 <span className="w-14 text-slate-500">Volume</span>
-                <input
-                  type="range"
+                <TouchSafeSlider
                   min={0}
                   max={100}
                   value={Math.round(tr.vol * 100)}
-                  onChange={(e) => engine.updateExtraAudio(tr.id, { vol: Number(e.target.value) / 100 })}
+                  ariaLabel={`${tr.name} volume`}
+                  onChange={(v) => engine.updateExtraAudio(tr.id, { vol: v / 100 })}
                   className="flex-1"
                 />
                 <span className="font-mono-num w-8 text-right">{Math.round(tr.vol * 100)}%</span>
-              </label>
+              </div>
               <div className="grid grid-cols-3 gap-1.5">
                 <label className="block">
                   <span className="text-[10px] text-slate-500">Offset (s)</span>
@@ -247,21 +248,21 @@ export const LipSyncDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) 
         </button>
       </div>
 
-      <label className="block space-y-1">
+      <div className="space-y-1">
         <div className="flex justify-between">
           <span>Mouth Size</span>
           <span className="font-mono-num">{size}px</span>
         </div>
-        <input type="range" min={30} max={280} value={size} onChange={(e) => setSize(Number(e.target.value))} className="w-full" />
-      </label>
+        <TouchSafeSlider min={30} max={280} value={size} ariaLabel="Mouth size" onChange={setSize} />
+      </div>
 
-      <label className="block space-y-1">
+      <div className="space-y-1">
         <div className="flex justify-between">
           <span>Audio Sensitivity</span>
           <span className="font-mono-num">{sens.toFixed(1)}×</span>
         </div>
-        <input type="range" min={0.5} max={2.5} step={0.1} value={sens} onChange={(e) => setSens(Number(e.target.value))} className="w-full" />
-      </label>
+        <TouchSafeSlider min={0.5} max={2.5} step={0.1} value={sens} ariaLabel="Audio sensitivity" onChange={setSens} />
+      </div>
 
       <label className="flex items-center justify-between">
         <span>Mouth Line Color</span>

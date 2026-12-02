@@ -3396,6 +3396,66 @@ export class StudioEngine {
     this.toast(`Inserted "${t.title}"`);
   }
 
+  insertTemplateAsObject(t: AnimTemplate): void {
+    this.commitFloat();
+    const built = buildTemplate(Object.assign({}, t, { n: t.pv + 1 }), this.W, this.H);
+    const frame = built[built.length - 1];
+    if (!frame) return;
+    const layerIdx = Math.min(frame.layers.length - 1, Math.max(0, t.subjectLayer ?? 0));
+    const src = frame.layers[layerIdx];
+    const tr = trimBitmap(src);
+    if (!tr) {
+      this.toast('Nothing to drop from this template');
+      return;
+    }
+    if (this.objMode) {
+      this.makeFloat(tr.c, tr.x0 + tr.c.width / 2, tr.y0 + tr.c.height / 2, { objectName: t.title, _own: true });
+      this.tool = 'sel';
+      this.render();
+      this.dirty();
+      this.emit();
+    } else {
+      const L = this.curL();
+      this.pushUndo({ kind: 'layer', f: this.fi, l: this.li, d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H) });
+      L.getContext('2d')!.drawImage(tr.c, tr.x0, tr.y0);
+      L._d = 1;
+      this.render();
+      this.dirty();
+      this.emit();
+    }
+    this.toast(`Dropped "${t.title}" onto Frame ${this.fi + 1}`);
+  }
+
+  insertTemplateAsObject(t: AnimTemplate): void {
+    this.commitFloat();
+    const built = buildTemplate(Object.assign({}, t, { n: t.pv + 1 }), this.W, this.H);
+    const frame = built[built.length - 1];
+    if (!frame) return;
+    const layerIdx = Math.min(frame.layers.length - 1, Math.max(0, t.subjectLayer ?? 0));
+    const src = frame.layers[layerIdx];
+    const tr = trimBitmap(src);
+    if (!tr) {
+      this.toast('Nothing to drop from this template');
+      return;
+    }
+    if (this.objMode) {
+      this.makeFloat(tr.c, tr.x0 + tr.c.width / 2, tr.y0 + tr.c.height / 2, { objectName: t.title, _own: true });
+      this.tool = 'sel';
+      this.render();
+      this.dirty();
+      this.emit();
+    } else {
+      const L = this.curL();
+      this.pushUndo({ kind: 'layer', f: this.fi, l: this.li, d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H) });
+      L.getContext('2d')!.drawImage(tr.c, tr.x0, tr.y0);
+      L._d = 1;
+      this.render();
+      this.dirty();
+      this.emit();
+    }
+    this.toast(`Dropped "${t.title}" onto Frame ${this.fi + 1}`);
+  }
+
   private renderRigToBitmap(rig: RigState): { bmp: HTMLCanvasElement; x0: number; y0: number } | null {
     const c = makeCanvas(this.W, this.H);
     const g = c.getContext('2d')!;

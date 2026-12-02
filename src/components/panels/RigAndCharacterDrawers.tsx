@@ -3,6 +3,8 @@ import { Trash2 } from 'lucide-react';
 import type { CharacterLook, CharacterPose, EngineSnapshot, RigState, SavedPose } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
 import { DrawerFrame } from './DrawerFrame';
+import { TouchSafeSlider } from './TouchSafeSlider';
+import { TouchSafeSlider } from './TouchSafeSlider';
 import {
   CHAR_DEF,
   CHAR_EYES,
@@ -97,21 +99,61 @@ export const StickRigDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose })
   }, [rig]);
 
   const slider = (k: keyof RigState, label: string, min: number, max: number, step = 0.05) => (
-    <label key={k} className="block space-y-0.5">
+    <div key={k} className="space-y-0.5">
       <div className="flex justify-between text-[11px] text-slate-600 dark:text-slate-300">
         <span>{label}</span>
         <span className="font-mono-num">{Number(rig[k]).toFixed(step >= 1 ? 0 : 2)}</span>
       </div>
-      <input
-        type="range"
+      <TouchSafeSlider
         min={min}
         max={max}
         step={step}
         value={rig[k]}
-        onChange={(e) => setRig((prev) => ({ ...prev, [k]: Number(e.target.value) }))}
-        className="w-full"
+        ariaLabel={label}
+        onChange={(v) => setRig((prev) => ({ ...prev, [k]: v }))}
       />
-    </label>
+    </div>
+  );
+
+  const stickyPreview = (
+    <div className="flex gap-2.5 sm:gap-3 items-center">
+      <canvas
+        ref={prevRef}
+        width={170}
+        height={235}
+        className="w-24 h-32 sm:w-28 sm:h-36 rounded-xl border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+      />
+      <div className="flex-1 min-w-0 space-y-1.5">
+        <div className="flex flex-wrap gap-1">
+          {Object.keys(RIG_PRESETS).map((name) => (
+            <button
+              key={name}
+              type="button"
+              onClick={() => setRig((prev) => ({ ...prev, ...RIG_PRESETS[name] }))}
+              className="px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] hover:border-[#e8472f] text-[11px] font-medium cursor-pointer"
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setRig((p) => ({ ...p, f: p.f * -1 }))}
+            className="flex-1 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] font-medium cursor-pointer"
+          >
+            Facing: {rig.f > 0 ? 'Right' : 'Left'}
+          </button>
+          <button
+            type="button"
+            onClick={() => engine.rigPlace(rig)}
+            className="flex-1 h-7 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
+          >
+            Place Pose
+          </button>
+        </div>
+      </div>
+    </div>
   );
 
   return (
@@ -120,87 +162,50 @@ export const StickRigDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose })
       subtitle="Pose sliders, presets & A-to-B motion tween"
       onClose={onClose}
       widthClass="sm:w-[440px]"
+      stickyTop={stickyPreview}
     >
-      <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-start">
-        <canvas
-          ref={prevRef}
-          width={170}
-          height={235}
-          className="w-36 h-48 sm:w-40 sm:h-56 mx-auto sm:mx-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-white shrink-0"
-        />
-        <div className="flex-1 space-y-2">
-            <div className="flex flex-wrap gap-1">
-              {Object.keys(RIG_PRESETS).map((name) => (
-                <button
-                  key={name}
-                  type="button"
-                  onClick={() => setRig((prev) => ({ ...prev, ...RIG_PRESETS[name] }))}
-                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] hover:border-[#e8472f] text-[11px] font-medium cursor-pointer"
-                >
-                  {name}
-                </button>
-              ))}
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setRig((p) => ({ ...p, f: p.f * -1 }))}
-                className="flex-1 h-7 rounded-md border border-slate-200 dark:border-slate-700 font-medium cursor-pointer"
-              >
-                Facing: {rig.f > 0 ? 'Right' : 'Left'}
-              </button>
-              <button
-                type="button"
-                onClick={() => engine.rigPlace(rig)}
-                className="flex-1 h-7 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
-              >
-                Place Pose
-              </button>
-            </div>
-            <div className="p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-1.5">
-              <div className="flex gap-1">
-                <button
-                  type="button"
-                  onClick={() => setPoseA(Object.assign({}, rig))}
-                  className={`flex-1 h-7 rounded border text-[11px] font-semibold cursor-pointer ${
-                    poseA ? 'border-emerald-500 text-emerald-600' : 'border-slate-200 dark:border-slate-700'
-                  }`}
-                >
-                  Set Key A {poseA ? '✓' : ''}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPoseB(Object.assign({}, rig))}
-                  className={`flex-1 h-7 rounded border text-[11px] font-semibold cursor-pointer ${
-                    poseB ? 'border-emerald-500 text-emerald-600' : 'border-slate-200 dark:border-slate-700'
-                  }`}
-                >
-                  Set Key B {poseB ? '✓' : ''}
-                </button>
-              </div>
-              <div className="flex gap-1.5">
-                <input
-                  type="number"
-                  min={1}
-                  max={60}
-                  value={tweenN}
-                  onChange={(e) => setTweenN(Math.max(1, Number(e.target.value)))}
-                  className="w-14 h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num text-center"
-                />
-                <button
-                  type="button"
-                  disabled={!poseA || !poseB}
-                  onClick={() => poseA && poseB && engine.rigTween(poseA, poseB, tweenN)}
-                  className="flex-1 h-7 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-semibold cursor-pointer"
-                >
-                  Tween A → B
-                </button>
-              </div>
-            </div>
-          </div>
+      <div className="p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-1.5">
+        <div className="flex gap-1">
+          <button
+            type="button"
+            onClick={() => setPoseA(Object.assign({}, rig))}
+            className={`flex-1 h-7 rounded border text-[11px] font-semibold cursor-pointer ${
+              poseA ? 'border-emerald-500 text-emerald-600' : 'border-slate-200 dark:border-slate-700'
+            }`}
+          >
+            Set Key A {poseA ? '✓' : ''}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPoseB(Object.assign({}, rig))}
+            className={`flex-1 h-7 rounded border text-[11px] font-semibold cursor-pointer ${
+              poseB ? 'border-emerald-500 text-emerald-600' : 'border-slate-200 dark:border-slate-700'
+            }`}
+          >
+            Set Key B {poseB ? '✓' : ''}
+          </button>
         </div>
+        <div className="flex gap-1.5">
+          <input
+            type="number"
+            min={1}
+            max={60}
+            value={tweenN}
+            onChange={(e) => setTweenN(Math.max(1, Number(e.target.value)))}
+            className="w-14 h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num text-center"
+          />
+          <button
+            type="button"
+            disabled={!poseA || !poseB}
+            onClick={() => poseA && poseB && engine.rigTween(poseA, poseB, tweenN)}
+            className="flex-1 h-7 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-semibold cursor-pointer"
+          >
+            Tween A → B
+          </button>
+        </div>
+      </div>
 
-        <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+      <div className="grid grid-cols-2 gap-x-3 gap-y-2">
           {slider('x', 'Stage X', 40, snap.width - 40, 1)}
           {slider('gy', 'Ground Y', 100, snap.height - 20, 1)}
           {slider('lean', 'Torso Lean', -1.2, 1.2)}
@@ -296,55 +301,57 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
     if (def) setPose(Object.assign({}, POSE0, def));
   };
 
+  const stickyCharPreview = (
+    <div className="flex gap-2.5 sm:gap-3 items-center">
+      <canvas ref={prevRef} width={150} height={210} className="w-24 h-32 sm:w-28 sm:h-36 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 shrink-0" />
+      <div className="flex-1 min-w-0 space-y-2 text-xs">
+        <div className="flex gap-1 bg-slate-200/70 dark:bg-[#22252d] p-0.5 rounded-lg">
+          {(['pose', 'look', 'animate'] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => setTab(t)}
+              className={`flex-1 py-1 rounded-md text-[11px] font-semibold capitalize cursor-pointer ${
+                tab === t ? 'bg-white dark:bg-[#141519] text-slate-900 dark:text-white shadow-sm' : 'text-slate-500'
+              }`}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          <label className="block">
+            <span className="text-[10px] text-slate-500">X</span>
+            <input type="number" value={cx} onChange={(e) => setCx(Number(e.target.value))} className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num" />
+          </label>
+          <label className="block">
+            <span className="text-[10px] text-slate-500">Y</span>
+            <input type="number" value={cy} onChange={(e) => setCy(Number(e.target.value))} className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num" />
+          </label>
+          <label className="block">
+            <span className="text-[10px] text-slate-500">Scale</span>
+            <input type="number" step={0.05} min={0.2} max={2.5} value={sc} onChange={(e) => setSc(Number(e.target.value))} className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num" />
+          </label>
+        </div>
+        <button
+          type="button"
+          onClick={() => engine.charPlace(look, pose, cx, cy, sc, propKind ? { k: propKind, on: propKind === 'radioon', pg: propPg } : null)}
+          className="w-full h-8 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
+        >
+          Place Character on Frame {snap.frameIndex + 1}
+        </button>
+      </div>
+    </div>
+  );
+
   return (
     <DrawerFrame
       title="Character Studio"
       subtitle="Full 2D rig, expressions, props, walks & night-room scene"
       onClose={onClose}
       widthClass="sm:w-[480px]"
+      stickyTop={stickyCharPreview}
     >
-      {/* Preview + Tabs */}
-      <div className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 flex gap-2.5 sm:gap-3 items-center bg-slate-50/70 dark:bg-[#141519]/60">
-        <canvas ref={prevRef} width={150} height={210} className="w-24 h-34 sm:w-28 sm:h-40 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0" />
-        <div className="flex-1 min-w-0 space-y-2 text-xs">
-          <div className="flex gap-1 bg-slate-200/70 dark:bg-[#22252d] p-0.5 rounded-lg">
-            {(['pose', 'look', 'animate'] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setTab(t)}
-                className={`flex-1 py-1 rounded-md text-[11px] font-semibold capitalize cursor-pointer ${
-                  tab === t ? 'bg-white dark:bg-[#141519] text-slate-900 dark:text-white shadow-sm' : 'text-slate-500'
-                }`}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            <label className="block">
-              <span className="text-[10px] text-slate-500">X</span>
-              <input type="number" value={cx} onChange={(e) => setCx(Number(e.target.value))} className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num" />
-            </label>
-            <label className="block">
-              <span className="text-[10px] text-slate-500">Y</span>
-              <input type="number" value={cy} onChange={(e) => setCy(Number(e.target.value))} className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num" />
-            </label>
-            <label className="block">
-              <span className="text-[10px] text-slate-500">Scale</span>
-              <input type="number" step={0.05} min={0.2} max={2.5} value={sc} onChange={(e) => setSc(Number(e.target.value))} className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num" />
-            </label>
-          </div>
-          <button
-            type="button"
-            onClick={() => engine.charPlace(look, pose, cx, cy, sc, propKind ? { k: propKind, on: propKind === 'radioon', pg: propPg } : null)}
-            className="w-full h-8 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
-          >
-            Place Character on Frame {snap.frameIndex + 1}
-          </button>
-        </div>
-      </div>
-
       <div className="space-y-3 text-xs">
         {tab === 'pose' && (
           <>
@@ -446,7 +453,7 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
               </label>
             </div>
 
-            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-2">
               {[
                 { label: 'Torso Lean', val: pose.t, min: -25, max: 35, fn: (v: number) => setPose((p) => ({ ...p, t: v })) },
                 { label: 'Head Tilt', val: pose.hd, min: -30, max: 30, fn: (v: number) => setPose((p) => ({ ...p, hd: v })) },
@@ -457,13 +464,13 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
                 { label: 'Brow Angle', val: pose.brow, min: -1, max: 1, step: 0.1, fn: (v: number) => setPose((p) => ({ ...p, brow: v })) },
                 { label: 'Jump Height', val: pose.air, min: 0, max: 120, fn: (v: number) => setPose((p) => ({ ...p, air: v })) },
               ].map((s) => (
-                <label key={s.label} className="block">
+                <div key={s.label} className="space-y-0.5">
                   <div className="flex justify-between text-[11px] text-slate-500">
                     <span>{s.label}</span>
                     <span className="font-mono-num">{s.val}</span>
                   </div>
-                  <input type="range" min={s.min} max={s.max} step={s.step || 1} value={s.val} onChange={(e) => s.fn(Number(e.target.value))} className="w-full" />
-                </label>
+                  <TouchSafeSlider min={s.min} max={s.max} step={s.step || 1} value={s.val} ariaLabel={s.label} onChange={s.fn} />
+                </div>
               ))}
             </div>
 
@@ -553,7 +560,7 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
               </label>
             </div>
 
-            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-2">
               {(
                 [
                   ['h', 'Height', 0.7, 1.3],
@@ -566,21 +573,20 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
                   ['nose', 'Nose', 0.6, 1.6],
                 ] as [keyof CharacterLook, string, number, number][]
               ).map(([k, lbl, mn, mx]) => (
-                <label key={k} className="block">
+                <div key={k} className="space-y-0.5">
                   <div className="flex justify-between text-[11px] text-slate-500">
                     <span>{lbl}</span>
                     <span className="font-mono-num">{Number(look[k]).toFixed(2)}</span>
                   </div>
-                  <input
-                    type="range"
+                  <TouchSafeSlider
                     min={mn}
                     max={mx}
                     step={0.05}
                     value={Number(look[k])}
-                    onChange={(e) => setLook((p) => ({ ...p, [k]: Number(e.target.value) }))}
-                    className="w-full"
+                    ariaLabel={lbl}
+                    onChange={(v) => setLook((p) => ({ ...p, [k]: v }))}
                   />
-                </label>
+                </div>
               ))}
             </div>
             <button

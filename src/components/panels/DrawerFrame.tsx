@@ -7,6 +7,7 @@ interface DrawerFrameProps {
   onClose: () => void;
   widthClass?: string;
   ignoreOutside?: boolean;
+  stickyTop?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -16,6 +17,7 @@ export const DrawerFrame: React.FC<DrawerFrameProps> = ({
   onClose,
   widthClass = 'sm:w-[410px]',
   ignoreOutside = false,
+  stickyTop,
   children,
 }) => {
   const boxRef = useRef<HTMLDivElement>(null);
@@ -43,7 +45,7 @@ export const DrawerFrame: React.FC<DrawerFrameProps> = ({
   return (
     <div
       ref={boxRef}
-      className={`fixed inset-x-2 sm:inset-x-auto sm:right-4 bottom-[162px] sm:bottom-[178px] z-40 w-auto ${widthClass} max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-220px)] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden`}
+      className={`fixed inset-x-2 sm:inset-x-auto sm:right-4 bottom-[162px] sm:bottom-[178px] z-40 w-auto ${widthClass} max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-200px)] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden`}
     >
       <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0 gap-2">
         <div className="min-w-0">
@@ -59,6 +61,11 @@ export const DrawerFrame: React.FC<DrawerFrameProps> = ({
           <X className="w-4 h-4" />
         </button>
       </div>
+      {stickyTop && (
+        <div className="shrink-0 px-3.5 sm:px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#141519]/75 text-xs">
+          {stickyTop}
+        </div>
+      )}
       <div className="p-3.5 sm:p-4 overflow-y-auto studio-scroll space-y-3 text-xs">{children}</div>
     </div>
   );

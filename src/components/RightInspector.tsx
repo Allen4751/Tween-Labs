@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import type { EasingId, EngineSnapshot } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
+import { TouchSafeSlider } from './panels/TouchSafeSlider';
+import { TouchSafeSlider } from './panels/TouchSafeSlider';
 
 interface RightInspectorProps {
   engine: StudioEngine;
@@ -104,18 +106,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
 
           {sel.shapeEditable && (
             <div className="flex items-center gap-2 text-xs">
-              <label className="flex-1 flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+              <div className="flex-1 flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
                 <span>Stroke</span>
-                <input
-                  type="range"
+                <TouchSafeSlider
                   min={1}
                   max={60}
                   value={sel.shapeSize}
-                  onChange={(e) => engine.setSelectionShape({ size: Number(e.target.value) })}
-                  className="w-full"
+                  ariaLabel="Shape stroke width"
+                  onChange={(v) => engine.setSelectionShape({ size: v })}
+                  className="flex-1"
                 />
                 <span className="font-mono-num w-5 text-right">{sel.shapeSize}</span>
-              </label>
+              </div>
               <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer">
                 <input
                   type="checkbox"
@@ -257,33 +259,33 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
 
       {/* Layer Opacity, Depth & Group Actions */}
       <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 space-y-2 text-xs shrink-0">
-        <label className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+        <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
           <span className="w-12">Opacity</span>
-          <input
-            type="range"
+          <TouchSafeSlider
             min={0}
             max={100}
             value={snap.layerOpacityPct}
-            onChange={(e) => engine.setLayerOpacity(Number(e.target.value))}
+            ariaLabel="Layer opacity"
+            onChange={(v) => engine.setLayerOpacity(v)}
             className="flex-1"
           />
           <span className="font-mono-num w-8 text-right">{snap.layerOpacityPct}%</span>
-        </label>
-        <label
+        </div>
+        <div
           className="flex items-center gap-2 text-slate-600 dark:text-slate-300"
           title="Camera parallax depth (0% = static, 100% = normal, 150% = foreground)"
         >
           <span className="w-12">Depth</span>
-          <input
-            type="range"
+          <TouchSafeSlider
             min={0}
             max={200}
             value={snap.layerDepthPct}
-            onChange={(e) => engine.setLayerDepth(Number(e.target.value))}
+            ariaLabel="Layer camera parallax depth"
+            onChange={(v) => engine.setLayerDepth(v)}
             className="flex-1"
           />
           <span className="font-mono-num w-9 text-right">{snap.layerDepthPct}%</span>
-        </label>
+        </div>
 
         {hasAnyGroup && (
           <div className="flex items-center gap-1 pt-0.5">
