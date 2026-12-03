@@ -52,7 +52,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
   const uiRef = useRef<HTMLCanvasElement>(null);
 
   const [onionPopOpen, setOnionPopOpen] = useState(false);
+  const [onionPos, setOnionPos] = useState<{ top: number; left: number }>({ top: 88, left: 8 });
   const onionPopRef = useRef<HTMLDivElement>(null);
+  const onionMenuRef = useRef<HTMLDivElement>(null);
+  const contextBarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!viewRef.current || !stageRef.current || !paperRef.current || !compRef.current || !onionRef.current || !liveRef.current || !uiRef.current) {
@@ -117,16 +120,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
   useEffect(() => {
     if (!onionPopOpen) return;
     const onDoc = (e: PointerEvent) => {
-      if (onionPopRef.current && !onionPopRef.current.contains(e.target as Node)) setOnionPopOpen(false);
+      const target = e.target as Node;
+      if (onionPopRef.current?.contains(target) || onionMenuRef.current?.contains(target)) return;
+      setOnionPopOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOnionPopOpen(false);
     };
+    const onClose = () => setOnionPopOpen(false);
+    const barEl = contextBarRef.current;
     document.addEventListener('pointerdown', onDoc, true);
     document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onClose);
+    barEl?.addEventListener('scroll', onClose);
     return () => {
       document.removeEventListener('pointerdown', onDoc, true);
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onClose);
+      barEl?.removeEventListener('scroll', onClose);
     };
   }, [onionPopOpen]);
 
@@ -175,10 +186,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
 
   return (
     <div className="flex-1 min-w-0 flex flex-col bg-slate-100 dark:bg-[#141519] relative overflow-hidden">
-      {/* Docked Top Context & Tool Options Bar (glued above viewport) */}
-      <div className="min-h-10 px-2 sm:px-3 py-1 flex flex-wrap items-center gap-1.5 sm:gap-2 bg-white dark:bg-[#1c1e24] border-b border-slate-200 dark:border-slate-800 text-xs shrink-0 select-none z-10">
+      {/* Docked Top Context & Tool Options Bar (fixed single-row height so selecting objects never shifts stage) */}
+      <div
+        ref={contextBarRef}
+        className="h-10 px-2 sm:px-3 flex items-center gap-1.5 sm:gap-2 bg-white dark:bg-[#1c1e24] border-b border-slate-200 dark:border-slate-800 text-xs shrink-0 select-none z-10 overflow-x-auto overflow-y-hidden studio-scroll"
+      >
         {hasRigOverlay ? (
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <span className="inline-flex items-center px-1.5 h-6 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px] font-bold uppercase tracking-wider shrink-0">
               IK Rig · Drag Joint Pins
             </span>
@@ -222,7 +236,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
             </button>
           </div>
         ) : hasCurveDraft ? (
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <span className="inline-flex items-center px-1.5 h-6 rounded bg-blue-500/15 text-blue-600 dark:text-blue-300 text-[10px] font-bold uppercase tracking-wider whitespace-nowrap shrink-0">
               Curve Pen · <span className="font-mono-num ml-1">{snap.curveAnchorCount}</span> pts
             </span>
@@ -266,7 +280,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
             </button>
           </div>
         ) : hasDockedSelection && snap.selection ? (
-          <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <span className="hidden lg:inline-flex items-center px-1.5 h-6 rounded bg-[#e8472f]/12 text-[#e8472f] text-[10px] font-bold uppercase tracking-wider shrink-0">
               {snap.selection.isGroup
                 ? `${snap.selection.kidCount} items`
@@ -281,7 +295,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
               value={snap.selection.objectName}
               onChange={(e) => engine.setSelectionName(e.target.value)}
               aria-label="Object name"
-              className="w-24 sm:w-32 h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-[#e8472f]"
+              className="w-20 sm:w-28 h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-[#e8472f] shrink-0"
             />
             <button
               type="button"
@@ -375,8 +389,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
             </button>
           </div>
         ) : showBrushOpts ? (
-          <>
-            <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 shrink-0">
               <span>Size</span>
               <input
                 type="range"
@@ -391,7 +405,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
               </span>
             </label>
 
-            <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+            <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 shrink-0">
               <span>Opacity</span>
               <input
                 type="range"
@@ -410,7 +424,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
                   value={snap.brush}
                   onChange={(e) => engine.setToolProp({ brush: e.target.value as BrushId })}
                   aria-label="Brush preset"
-                  className="h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-800 dark:text-slate-100 text-xs"
+                  className="h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-800 dark:text-slate-100 text-xs shrink-0"
                 >
                   {BRUSHES.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -419,7 +433,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
                   ))}
                 </select>
 
-                <label className="hidden md:flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                <label className="hidden md:flex items-center gap-1.5 text-slate-600 dark:text-slate-300 shrink-0">
                   <span>Smooth</span>
                   <input
                     type="range"
@@ -431,7 +445,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
                   />
                 </label>
 
-                <label className="hidden md:flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
+                <label className="hidden md:flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap shrink-0">
                   <input
                     type="checkbox"
                     checked={snap.pressureOn}
@@ -444,7 +458,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
             )}
 
             {showShapeFill && (
-              <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
+              <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap shrink-0">
                 <input
                   type="checkbox"
                   checked={snap.fillShape}
@@ -456,20 +470,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
             )}
 
             {snap.tool === 'curve' && (
-              <span className="hidden lg:inline text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="hidden lg:inline text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
                 Click/drag points · Click start to close · Backspace undo · Enter finish
               </span>
             )}
-          </>
+          </div>
         ) : (
           toolHint && (
-            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate max-w-[14rem] sm:max-w-none">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
               {toolHint}
             </span>
           )
         )}
 
-        <div className="flex-1" />
+        <div className="flex-1 min-w-[4px]" />
 
         {/* Mode & View Toggles */}
         <button
@@ -560,14 +574,29 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
           </button>
           <button
             type="button"
-            onClick={() => setOnionPopOpen((v) => !v)}
+            onClick={() => {
+              if (!onionPopOpen && onionPopRef.current) {
+                const r = onionPopRef.current.getBoundingClientRect();
+                const menuW = Math.min(224, window.innerWidth - 16);
+                setOnionPos({
+                  top: Math.min(window.innerHeight - 190, Math.max(8, r.bottom + 6)),
+                  left: Math.min(window.innerWidth - menuW - 8, Math.max(8, r.right - menuW)),
+                });
+              }
+              setOnionPopOpen((v) => !v);
+            }}
             title="Onion skin frames & opacity"
+            aria-label="Onion skin settings"
             className="inline-flex items-center justify-center h-7 px-1.5 rounded-r-md border border-l-0 border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer"
           >
             <SlidersHorizontal className="w-3 h-3" />
           </button>
           {onionPopOpen && (
-            <div className="absolute right-0 top-9 z-40 w-56 p-3 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2.5">
+            <div
+              ref={onionMenuRef}
+              style={{ top: onionPos.top, left: onionPos.left }}
+              className="fixed z-50 w-56 max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto p-3 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2.5"
+            >
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-slate-900 dark:text-white">Onion Skin</span>
                 <button

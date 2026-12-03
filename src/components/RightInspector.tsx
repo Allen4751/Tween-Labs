@@ -405,13 +405,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
                 max={120}
                 value={tweenFrames}
                 onChange={(e) => setTweenFrames(Math.max(1, Number(e.target.value)))}
-                className="w-12 h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-xs font-mono-num text-center"
+                className="w-11 h-7 px-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-xs font-mono-num text-center shrink-0"
                 title="Number of frames"
               />
               <select
                 value={tweenEase}
                 onChange={(e) => setTweenEase(e.target.value as EasingId)}
-                className="flex-1 h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-xs"
+                className="flex-1 min-w-0 h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-xs"
               >
                 {EASINGS.map((e) => (
                   <option key={e.id} value={e.id}>
@@ -422,7 +422,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
               <button
                 type="button"
                 onClick={() => engine.applyObjTween(tweenFrames, tweenEase, customBezier)}
-                className="h-7 px-2.5 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                className="h-7 px-2.5 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
               >
                 Tween
               </button>
@@ -507,7 +507,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
             value={snap.layerBlendMode}
             onChange={(e) => engine.setLayerBlendMode(e.target.value as LayerBlendMode)}
             aria-label="Layer blend mode"
-            className="flex-1 h-6 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-[11px] font-medium text-slate-800 dark:text-slate-100"
+            className="flex-1 min-w-0 h-6 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-[11px] font-medium text-slate-800 dark:text-slate-100"
           >
             {BLEND_MODES.map((bm) => (
               <option key={bm.id} value={bm.id}>

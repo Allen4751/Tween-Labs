@@ -577,7 +577,7 @@ export const HelpModal: React.FC<{ onClose: () => void }> = ({ onClose }) => (
         <strong>My Assets, Speech Bubbles &amp; SFX:</strong> Save characters or custom drawings into <strong>My Assets</strong> to reuse across projects, place comic bubbles with <strong>Q</strong>, set layer blend modes, mark timeline loop ranges, and drop synthesized cartoon <strong>SFX</strong> tracks straight onto any frame.
       </p>
       <p>
-        <strong>Auto-Save:</strong> All projects, assets, and audio tracks save automatically to your browser&apos;s IndexedDB storage. Use <em>Projects → Back up all</em> to export a portable backup anytime.
+        <strong>Auto-Save &amp; Offline App:</strong> All projects, assets, and audio tracks save automatically to your browser&apos;s IndexedDB storage. Once hosted on HTTPS, install Tween Studio offline via <strong>Install App</strong> in the top bar (or your browser&apos;s <em>Add to Home Screen</em> / <em>Install</em> menu).
       </p>
     </div>
   </ModalShell>
