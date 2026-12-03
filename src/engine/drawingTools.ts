@@ -223,12 +223,31 @@ export function floodFillCanvas(
     }
   }
   for (let p = 0; p < W * H; p++) {
-    if (seen[p]) {
+    if (seen[p] === 1) {
       const i = p * 4;
       d[i] = r;
       d[i + 1] = gr;
       d[i + 2] = b;
       d[i + 3] = a;
+    } else if (seen[p] === 2) {
+      const i = p * 4;
+      const dstA = d[i + 3] / 255;
+      if (dstA <= 0.02) {
+        d[i] = r;
+        d[i + 1] = gr;
+        d[i + 2] = b;
+        d[i + 3] = a;
+      } else {
+        // Composite fill behind existing anti-aliased ink edges (destination-over)
+        const srcA = a / 255;
+        const outA = dstA + srcA * (1 - dstA);
+        if (outA > 0) {
+          d[i] = Math.round((d[i] * dstA + r * srcA * (1 - dstA)) / outA);
+          d[i + 1] = Math.round((d[i + 1] * dstA + gr * srcA * (1 - dstA)) / outA);
+          d[i + 2] = Math.round((d[i + 2] * dstA + b * srcA * (1 - dstA)) / outA);
+          d[i + 3] = Math.round(outA * 255);
+        }
+      }
     }
   }
   g.putImageData(img, 0, 0);

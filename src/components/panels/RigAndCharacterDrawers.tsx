@@ -97,6 +97,12 @@ export const StickRigDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose })
     });
   }, [rig]);
 
+  useEffect(() => {
+    if (snap.rigOverlayKind === 'stick') {
+      engine.syncCanvasRigStick(rig);
+    }
+  }, [engine, rig, snap.rigOverlayKind]);
+
   const slider = (k: keyof RigState, label: string, min: number, max: number, step = 0.05) => (
     <div key={k} className="space-y-0.5">
       <div className="flex justify-between text-[11px] text-slate-600 dark:text-slate-300">
@@ -280,8 +286,8 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
   const [keyB, setKeyB] = useState<{ po: CharacterPose; x: number; y: number; s: number } | null>(null);
   const [tweenN, setTweenN] = useState(10);
   const [ease, setEase] = useState('inout');
-  const [walkX1, setWalkX1] = useState(140);
-  const [walkX2, setWalkX2] = useState(820);
+  const [walkX1, setWalkX1] = useState(() => Math.round(snap.width * 0.15));
+  const [walkX2, setWalkX2] = useState(() => Math.round(snap.width * 0.85));
   const [walkN, setWalkN] = useState(18);
   const [walkRun, setWalkRun] = useState(false);
 
@@ -318,6 +324,12 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
       g.drawImage(pc, px - 26, py - 26, 52, 52);
     }
   }, [look, pose, propKind, propPg]);
+
+  useEffect(() => {
+    if (snap.rigOverlayKind === 'char') {
+      engine.syncCanvasRigChar(look, pose, cx, cy, sc);
+    }
+  }, [engine, look, pose, cx, cy, sc, snap.rigOverlayKind]);
 
   const applyNamedPose = (name: string) => {
     const def = CHAR_POSES[name];

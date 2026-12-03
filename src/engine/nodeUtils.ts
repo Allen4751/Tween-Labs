@@ -153,6 +153,17 @@ export function snapObjs(c: LayerCanvas): SceneNode[] {
   return (c._objs || []).map(cloneNode);
 }
 
+function cloneNodeDeep(n: SceneNode): SceneNode {
+  const c = cloneNode(n);
+  c.bmp = cloneCanvas(n.bmp);
+  if (n.kids) c.kids = n.kids.map(cloneNodeDeep);
+  return c;
+}
+
+export function snapObjsDeep(c: LayerCanvas): SceneNode[] {
+  return (c._objs || []).map(cloneNodeDeep);
+}
+
 export function cloneLayer(src: LayerCanvas, w: number, h: number): LayerCanvas {
   const c = makeCanvas(w, h);
   c.getContext('2d')!.drawImage(src, 0, 0);

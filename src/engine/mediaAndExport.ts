@@ -1,4 +1,4 @@
-import type { AudioTrackClip, FrameData } from '../types/studio';
+import type { AudioTrackClip, FrameData, PaperBgMode } from '../types/studio';
 import { buildGIF, buildZip, triggerDownload } from '../utils/encoders';
 
 export function isSmallScreen(): boolean {
@@ -180,15 +180,16 @@ export function computeVisemes(
   return out;
 }
 
-export function exportGifFromFrames(
+export async function exportGifFromFrames(
   frames: FrameData[],
   renderFn: (f: FrameData, i: number, cv: HTMLCanvasElement, edit: boolean) => void,
   w: number,
   h: number,
   fps: number,
   name: string,
-  onProgress?: (pct: number) => void,
-): void {
+  onProgress?: (cur: number, total: number) => void,
+  shouldCancel?: () => boolean,
+): Promise<boolean> {
   const s = Math.min(1, 560 / Math.max(w, h));
   const W2 = Math.max(2, (Math.round(w * s) + 1) & ~1);
   const H2 = Math.max(2, (Math.round(h * s) + 1) & ~1);
@@ -223,7 +224,9 @@ export function exportGifFromFrames(
 
   const imgs: Uint8Array[] = [];
   const del: number[] = [];
-  frames.forEach((f, i) => {
+  for (let i = 0; i < frames.length; i++) {
+    if (shouldCancel?.()) return false;
+    const f = frames[i];
     renderFn(f, i, tmp, false);
     g.fillStyle = '#fff';
     g.fillRect(0, 0, W2, H2);
@@ -235,10 +238,13 @@ export function exportGifFromFrames(
     }
     imgs.push(idx);
     del.push(Math.max(2, Math.round(((f.hold || 1) * 100) / fps)));
-    if (onProgress) onProgress(Math.round(((i + 1) / frames.length) * 100));
-  });
+    if (onProgress) onProgress(i + 1, frames.length);
+    if (i % 2 === 1) await new Promise((r) => setTimeout(r, 0));
+  }
+  if (shouldCancel?.()) return false;
   const gif = buildGIF(imgs, W2, H2, pal, del);
   triggerDownload(`${name || 'animation'}.gif`, new Blob([new Uint8Array(gif)], { type: 'image/gif' }));
+  return true;
 }
 
 export async function exportPngZipFromFrames(
@@ -247,12 +253,15 @@ export async function exportPngZipFromFrames(
   w: number,
   h: number,
   name: string,
-): Promise<void> {
+  onProgress?: (cur: number, total: number) => void,
+  shouldCancel?: () => boolean,
+): Promise<boolean> {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const files: { name: string; data: Uint8Array }[] = [];
   for (let i = 0; i < frames.length; i++) {
+    if (shouldCancel?.()) return false;
     renderFn(frames[i], i, c, false);
     const blob = await new Promise<Blob | null>((res) => c.toBlob(res, 'image/png'));
     if (blob) {
@@ -261,8 +270,53 @@ export async function exportPngZipFromFrames(
         data: new Uint8Array(await blob.arrayBuffer()),
       });
     }
+    if (onProgress) onProgress(i + 1, frames.length);
   }
+  if (shouldCancel?.()) return false;
   triggerDownload(`${name || 'animation'}_pngs.zip`, buildZip(files));
+  return true;
+}
+
+export async function exportSpriteSheetFromFrames(
+  frames: FrameData[],
+  renderFn: (f: FrameData, i: number, cv: HTMLCanvasElement, edit: boolean) => void,
+  w: number,
+  h: number,
+  name: string,
+  onProgress?: (cur: number, total: number) => void,
+  shouldCancel?: () => boolean,
+): Promise<{ cols: number; rows: number; tileW: number; tileH: number } | null> {
+  const n = Math.max(1, frames.length);
+  const cols = Math.min(8, Math.max(1, Math.ceil(Math.sqrt(n))));
+  const rows = Math.ceil(n / cols);
+  const maxDim = 8192;
+  const scale = Math.min(1, maxDim / Math.max(1, cols * w), maxDim / Math.max(1, rows * h));
+  const tileW = Math.max(16, Math.floor(w * scale));
+  const tileH = Math.max(16, Math.floor(h * scale));
+
+  const sheet = document.createElement('canvas');
+  sheet.width = tileW * cols;
+  sheet.height = tileH * rows;
+  const sg = sheet.getContext('2d')!;
+
+  const tmp = document.createElement('canvas');
+  tmp.width = w;
+  tmp.height = h;
+
+  for (let i = 0; i < frames.length; i++) {
+    if (shouldCancel?.()) return null;
+    renderFn(frames[i], i, tmp, false);
+    const cx = (i % cols) * tileW;
+    const cy = Math.floor(i / cols) * tileH;
+    sg.drawImage(tmp, cx, cy, tileW, tileH);
+    if (onProgress) onProgress(i + 1, frames.length);
+    if (i % 4 === 3) await new Promise((r) => setTimeout(r, 0));
+  }
+  if (shouldCancel?.()) return null;
+  const blob = await new Promise<Blob | null>((res) => sheet.toBlob(res, 'image/png'));
+  if (!blob) return null;
+  triggerDownload(`${name || 'animation'}_sheet_${cols}x${rows}_${tileW}x${tileH}.png`, blob);
+  return { cols, rows, tileW, tileH };
 }
 
 export async function exportVideoFromFrames(opts: {
@@ -278,8 +332,10 @@ export async function exportVideoFromFrames(opts: {
   audStartFrame: number;
   audTrim: number;
   extraTracks: AudioTrackClip[];
+  onProgress?: (cur: number, total: number) => void;
+  shouldCancel?: () => boolean;
 }): Promise<string | null> {
-  const { fmt, frames, renderFn, w, h, fps, name, audBlob, audVol, audStartFrame, audTrim, extraTracks } = opts;
+  const { fmt, frames, renderFn, w, h, fps, name, audBlob, audVol, audStartFrame, audTrim, extraTracks, onProgress, shouldCancel } = opts;
   const mp4 = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/mp4'];
   const webm = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
   const list = fmt === 'mp4' ? [...mp4, ...webm] : [...webm, ...mp4];
@@ -338,15 +394,23 @@ export async function exportVideoFromFrames(opts: {
     rec.onstop = () => res(new Blob(chunks, { type: mime.split(';')[0] }));
   });
   rec.start();
+  let cancelled = false;
   for (let i = 0; i < frames.length; i++) {
+    if (shouldCancel?.()) {
+      cancelled = true;
+      break;
+    }
     renderFn(frames[i], i, c, false);
     if (track.requestFrame) track.requestFrame();
+    if (onProgress) onProgress(i + 1, frames.length);
     await new Promise((r) => setTimeout(r, ((frames[i].hold || 1) * 1000) / fps));
   }
   rec.stop();
   cleanups.forEach((fn) => fn());
   if (ac) ac.close().catch(() => {});
-  const out = await done;
+  await done;
+  if (cancelled || shouldCancel?.()) return 'cancelled';
+  const out = new Blob(chunks, { type: mime.split(';')[0] });
   const ext = mime.includes('mp4') ? 'mp4' : 'webm';
   triggerDownload(`${name || 'animation'}.${ext}`, out);
   return ext;
@@ -357,12 +421,13 @@ export function makeFrameThumb(
   renderFn: (f: FrameData, i: number, cv: HTMLCanvasElement, edit: boolean) => void,
   w: number,
   h: number,
+  paperBg: PaperBgMode = 'white',
 ): string {
   const c = document.createElement('canvas');
   c.width = 160;
   c.height = 90;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#fff';
+  g.fillStyle = paperBg === 'slate' ? '#1e2430' : paperBg === 'cream' ? '#faf3e3' : '#fff';
   g.fillRect(0, 0, 160, 90);
   if (frame) {
     const t = document.createElement('canvas');

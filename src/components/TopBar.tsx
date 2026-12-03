@@ -100,16 +100,16 @@ export const TopBar: React.FC<TopBarProps> = ({
         : 'Unsaved changes';
 
   const btnCls =
-    'inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] active:scale-[0.98] transition cursor-pointer disabled:opacity-40 disabled:pointer-events-none shrink-0';
+    'inline-flex items-center gap-1.5 h-8 px-2 lg:px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] active:scale-[0.98] transition cursor-pointer disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap shrink-0';
 
   return (
-    <header className="h-11 sm:h-12 px-2 sm:px-2.5 flex items-center gap-1 sm:gap-1.5 bg-white dark:bg-[#1c1e24] border-b border-slate-200 dark:border-slate-800 shrink-0 select-none overflow-x-auto studio-scroll">
+    <header className="h-11 sm:h-12 px-2 sm:px-3 flex items-center gap-1 sm:gap-1.5 bg-white dark:bg-[#1c1e24] border-b border-slate-200 dark:border-slate-800 shrink-0 select-none overflow-x-auto studio-scroll">
       {/* Brand */}
       <div className="flex items-center gap-2 pr-1 shrink-0">
         <div className="w-7 h-7 rounded-lg bg-[#e8472f] flex items-center justify-center text-white font-extrabold text-sm shadow-sm">
           T
         </div>
-        <span className="font-bold text-sm tracking-tight text-slate-900 dark:text-white hidden sm:inline">
+        <span className="font-bold text-sm tracking-tight text-slate-900 dark:text-white hidden sm:inline whitespace-nowrap">
           Tween Studio
         </span>
       </div>
@@ -303,9 +303,9 @@ export const TopBar: React.FC<TopBarProps> = ({
               type="button"
               onClick={() => {
                 setExportOpen(false);
-                engine.exportGif();
+                void engine.exportGif();
               }}
-              className="text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
+              className="text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer whitespace-nowrap"
             >
               Animated GIF (.gif)
             </button>
@@ -315,7 +315,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 setExportOpen(false);
                 void engine.exportVideo('mp4');
               }}
-              className="text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
+              className="text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer whitespace-nowrap"
             >
               Video MP4 + Audio (.mp4)
             </button>
@@ -325,7 +325,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 setExportOpen(false);
                 void engine.exportVideo('webm');
               }}
-              className="text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
+              className="text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer whitespace-nowrap"
             >
               Video WebM + Audio (.webm)
             </button>
@@ -335,9 +335,19 @@ export const TopBar: React.FC<TopBarProps> = ({
                 setExportOpen(false);
                 void engine.exportPngZip();
               }}
-              className="text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
+              className="text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer whitespace-nowrap"
             >
               PNG Sequence (.zip)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setExportOpen(false);
+                void engine.exportSpriteSheet();
+              }}
+              className="text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer whitespace-nowrap"
+            >
+              Sprite Sheet Grid (.png)
             </button>
             <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
             <button

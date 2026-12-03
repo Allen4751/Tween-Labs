@@ -221,9 +221,41 @@ export default function App() {
         />
       )}
 
+      {/* Export Progress Banner */}
+      {snap.exportState && (
+        <div className="fixed bottom-44 left-1/2 -translate-x-1/2 z-50 w-[min(22rem,calc(100vw-1.5rem))] p-3 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="min-w-0">
+              <div className="font-bold text-slate-900 dark:text-white truncate">{snap.exportState.label}</div>
+              {snap.exportState.detail && (
+                <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
+                  {snap.exportState.detail}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="font-mono-num font-bold text-[#e8472f]">{snap.exportState.pct}%</span>
+              <button
+                type="button"
+                onClick={() => engine.cancelExport()}
+                className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-rose-500 hover:text-rose-500 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full bg-[#e8472f] transition-[width] duration-150"
+              style={{ width: `${snap.exportState.pct}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Toast Notification */}
-      {toastMsg && (
-        <div className="fixed bottom-44 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-900/95 dark:bg-white/95 text-white dark:text-slate-900 text-xs font-semibold shadow-xl pointer-events-none">
+      {toastMsg && !snap.exportState && (
+        <div className="fixed bottom-44 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-900/95 dark:bg-white/95 text-white dark:text-slate-900 text-xs font-semibold shadow-xl pointer-events-none max-w-[calc(100vw-2rem)] text-center">
           {toastMsg}
         </div>
       )}

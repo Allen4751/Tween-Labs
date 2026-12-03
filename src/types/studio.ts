@@ -30,7 +30,15 @@ export type LayerBlendMode = 'source-over' | 'multiply' | 'screen' | 'overlay' |
 
 export type PaperBgMode = 'white' | 'cream' | 'slate' | 'checker';
 
+export type GridMode = 'off' | 'grid' | 'thirds';
+
 export type ThemeMode = 'dark' | 'light';
+
+export interface ExportProgressState {
+  label: string;
+  pct: number;
+  detail?: string;
+}
 
 export interface Point {
   x: number;
@@ -192,6 +200,7 @@ export interface AudioTrackClip {
   trim: number;
   trimEnd: number;
   _delayTimer?: ReturnType<typeof setTimeout> | null;
+  _endTimer?: ReturnType<typeof setTimeout> | null;
 }
 
 export interface ProjectMeta {
@@ -301,6 +310,8 @@ export interface SelectionPropsSnapshot {
   hasText: boolean;
   textColor: string;
   hasPivot: boolean;
+  zIndex: number;
+  zCount: number;
 }
 
 export interface EngineSnapshot {
@@ -383,4 +394,7 @@ export interface EngineSnapshot {
   curveAnchorCount: number;
   rigOverlayKind: null | 'stick' | 'char';
   rigOverlayAutoStamp: boolean;
+  gridMode: GridMode;
+  soloLayerIndex: number | null;
+  exportState: ExportProgressState | null;
 }

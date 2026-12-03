@@ -68,7 +68,7 @@ const FrameThumb: React.FC<{
     if (!cv) return;
     const g = cv.getContext('2d');
     if (!g) return;
-    g.fillStyle = engine.paperBg === 'slate' ? '#1e2430' : '#ffffff';
+    g.fillStyle = engine.paperBg === 'slate' ? '#1e2430' : engine.paperBg === 'cream' ? '#faf3e3' : '#ffffff';
     g.fillRect(0, 0, cv.width, cv.height);
     const tmp = document.createElement('canvas');
     tmp.width = width;
@@ -87,6 +87,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   onToggleDrawer,
 }) => {
   const waveRef = useRef<HTMLCanvasElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
   const audInputRef = useRef<HTMLInputElement>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
   const [ctxMenu, setCtxMenu] = useState<{ index: number; x: number; y: number } | null>(null);
@@ -96,6 +97,19 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   useEffect(() => {
     engine.setWaveCanvas(waveRef.current);
   }, [engine, snap.hasAudio]);
+
+  useEffect(() => {
+    const strip = stripRef.current;
+    if (!strip) return;
+    const el = strip.querySelector<HTMLElement>(`[data-frame-idx="${snap.frameIndex}"]`);
+    if (el) {
+      el.scrollIntoView({
+        block: 'nearest',
+        inline: 'nearest',
+        behavior: snap.playing ? 'auto' : 'smooth',
+      });
+    }
+  }, [snap.frameIndex, snap.frameCount, snap.playing]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -287,11 +301,11 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
 
         {/* Bulk Bar */}
         {(snap.frameSelectMode || snap.selectedFramesCount > 0) && (
-          <div className="flex items-center gap-1 ml-1 px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/30">
-            <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+          <div className="flex flex-wrap items-center gap-1 ml-1 px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/30 max-w-full">
+            <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 whitespace-nowrap shrink-0">
               {snap.selectedFramesCount} selected
             </span>
-            <button type="button" onClick={() => engine.selectAllFrames()} className="text-[11px] underline px-1 cursor-pointer">
+            <button type="button" onClick={() => engine.selectAllFrames()} className="text-[11px] underline px-1 cursor-pointer whitespace-nowrap shrink-0">
               All
             </button>
             <input
@@ -300,19 +314,39 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
               max={24}
               value={bulkHold}
               onChange={(e) => setBulkHold(Math.max(1, Number(e.target.value)))}
+              aria-label="Bulk hold duration"
               className="w-10 h-5 px-1 rounded border border-amber-400/50 bg-white dark:bg-[#141519] text-[11px] font-mono-num text-center"
             />
             <button
               type="button"
               onClick={() => engine.setSelectedFramesHold(bulkHold)}
-              className="px-1.5 py-0.5 rounded bg-amber-600 text-white text-[11px] font-semibold cursor-pointer"
+              className="px-1.5 py-0.5 rounded bg-amber-600 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
             >
-              Set Hold
+              Hold
             </button>
             <button
               type="button"
+              disabled={snap.selectedFramesCount < 1}
+              onClick={() => engine.duplicateSelectedFrames()}
+              title="Duplicate selected frames in sequence"
+              className="px-1.5 py-0.5 rounded bg-blue-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Dup
+            </button>
+            <button
+              type="button"
+              disabled={snap.selectedFramesCount < 2}
+              onClick={() => engine.reverseSelectedFrames()}
+              title="Reverse order of selected frames (great after Dup for ping-pong loops)"
+              className="px-1.5 py-0.5 rounded bg-indigo-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Reverse
+            </button>
+            <button
+              type="button"
+              disabled={snap.selectedFramesCount < 1}
               onClick={() => engine.deleteSelectedFrames()}
-              className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[11px] font-semibold cursor-pointer"
+              className="px-1.5 py-0.5 rounded bg-rose-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
             >
               Delete
             </button>
@@ -378,18 +412,19 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
       )}
 
       {/* Row 2: Frame Strip */}
-      <div className="px-2 sm:px-2.5 py-1.5 sm:py-2 flex items-center gap-1.5 overflow-x-auto studio-scroll bg-slate-50/60 dark:bg-[#141519]/60 border-b border-slate-200 dark:border-slate-800 min-h-[64px] sm:min-h-[78px]">
+      <div ref={stripRef} className="px-2 sm:px-2.5 py-1.5 sm:py-2 flex items-center gap-1.5 overflow-x-auto studio-scroll bg-slate-50/60 dark:bg-[#141519]/60 border-b border-slate-200 dark:border-slate-800 min-h-[64px] sm:min-h-[78px]">
         {engine.frames.map((frame, i) => {
           const active = i === snap.frameIndex;
           const sel = snap.selectedFrameIndices.includes(i);
           const inLoop = hasLoopRange && i >= loopMin && i <= loopMax;
           const camKey = !!frame.cam;
           const hasFx = !!frame.fx;
-          const tickKey = `${snap.frameIndex === i ? snap.memMb.toFixed(2) : ''}_${frame.hold}_${hasFx}_${camKey}_${frame.layers.map((l) => l._d || 0).join(',')}`;
+          const tickKey = `${snap.paperBg}_${snap.frameIndex === i ? snap.memMb.toFixed(2) : ''}_${frame.hold}_${hasFx}_${camKey}_${frame.layers.map((l) => l._d || 0).join(',')}`;
 
           return (
             <div
               key={i}
+              data-frame-idx={i}
               onClick={(e) => {
                 if (snap.frameSelectMode || e.shiftKey) {
                   engine.toggleFrameSelected(i);
@@ -452,9 +487,9 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           ref={ctxMenuRef}
           style={{
             left: Math.min(window.innerWidth - 184, Math.max(8, ctxMenu.x)),
-            top: Math.min(window.innerHeight - 190, Math.max(8, ctxMenu.y - 170)),
+            top: Math.min(window.innerHeight - 260, Math.max(8, ctxMenu.y - 220)),
           }}
-          className="fixed z-50 w-44 p-1 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl flex flex-col gap-0.5 text-xs"
+          className="fixed z-50 w-44 max-h-[calc(100dvh-16px)] overflow-y-auto studio-scroll p-1 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl flex flex-col gap-0.5 text-xs"
         >
           <button
             type="button"
@@ -517,6 +552,16 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             className="text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
           >
             Set Loop Out (])
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              engine.clearFrameArt(ctxMenu.index);
+              setCtxMenu(null);
+            }}
+            className="text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
+          >
+            Clear frame art
           </button>
           <button
             type="button"

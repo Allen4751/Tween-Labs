@@ -225,7 +225,8 @@ export async function saveProjectToIDB(
   audName: string,
   extraTracks: AudioTrackClip[],
 ): Promise<boolean> {
-  const bytes = JSON.stringify(ser).length + (audBlob ? audBlob.size : 0);
+  const extraBytes = extraTracks.reduce((sum, t) => sum + (t.blob ? t.blob.size : 0), 0);
+  const bytes = JSON.stringify(ser).length + (audBlob ? audBlob.size : 0) + extraBytes;
   const meta: ProjectMeta = {
     id: ser.id,
     name: ser.name,
@@ -257,32 +258,67 @@ export async function saveProjectToIDB(
   return ok1 && ok2;
 }
 
+interface BackupExtraTrack {
+  name: string;
+  data: string;
+  vol: number;
+  offset: number;
+  trim: number;
+  trimEnd: number;
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise<string>((res) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result as string);
+    r.readAsDataURL(blob);
+  });
+}
+
 export async function exportFullBackupJson(): Promise<void> {
   const metas = await IDB.list<ProjectMeta>('meta:');
-  const items: { meta: ProjectMeta; proj: SerializedProject; aud: { name: string; data: string } | null }[] = [];
+  const items: {
+    meta: ProjectMeta;
+    proj: SerializedProject;
+    aud: { name: string; data: string } | null;
+    multiAud?: BackupExtraTrack[];
+  }[] = [];
   for (const m of metas) {
     const pr = await IDB.getK<SerializedProject>('proj:' + m.id);
     if (!pr) continue;
     const au = await IDB.getK<{ blob: Blob; name: string }>('aud:' + m.id);
-    let audData: { name: string; data: string } | null = null;
-    if (au && au.blob) {
-      audData = {
-        name: au.name,
-        data: await new Promise<string>((res) => {
-          const r = new FileReader();
-          r.onload = () => res(r.result as string);
-          r.readAsDataURL(au.blob);
-        }),
-      };
+    const audData = au && au.blob ? { name: au.name, data: await blobToDataUrl(au.blob) } : null;
+    const ma = await IDB.getK<{ name: string; blob: Blob; vol: number; offset: number; trim: number; trimEnd: number }[]>('multiAud:' + m.id);
+    const multiAud: BackupExtraTrack[] = [];
+    if (ma && ma.length) {
+      for (const tr of ma) {
+        if (!tr.blob) continue;
+        multiAud.push({
+          name: tr.name,
+          data: await blobToDataUrl(tr.blob),
+          vol: tr.vol,
+          offset: tr.offset,
+          trim: tr.trim,
+          trimEnd: tr.trimEnd,
+        });
+      }
     }
-    items.push({ meta: m, proj: pr, aud: audData });
+    items.push({ meta: m, proj: pr, aud: audData, multiAud });
   }
   triggerDownload('tween_studio_backup.json', JSON.stringify({ backup: 1, items }));
 }
 
 export async function importFullBackupJson(file: File): Promise<string | null> {
   const txt = await readText(file);
-  const d = JSON.parse(txt) as { backup?: number; items?: { meta: ProjectMeta; proj: SerializedProject; aud?: { name: string; data: string } | null }[] };
+  const d = JSON.parse(txt) as {
+    backup?: number;
+    items?: {
+      meta: ProjectMeta;
+      proj: SerializedProject;
+      aud?: { name: string; data: string } | null;
+      multiAud?: BackupExtraTrack[];
+    }[];
+  };
   if (!d.backup || !Array.isArray(d.items)) throw new Error('Invalid backup');
   for (const it of d.items) {
     await IDB.putK('proj:' + it.meta.id, it.proj);
@@ -290,6 +326,23 @@ export async function importFullBackupJson(file: File): Promise<string | null> {
     if (it.aud && it.aud.data) {
       const b = dataURLtoBlob(it.aud.data);
       if (b) await IDB.putK('aud:' + it.meta.id, { blob: b, name: it.aud.name });
+    }
+    if (it.multiAud && it.multiAud.length) {
+      const restored: { name: string; blob: Blob; vol: number; offset: number; trim: number; trimEnd: number }[] = [];
+      for (const tr of it.multiAud) {
+        const b = tr.data ? dataURLtoBlob(tr.data) : null;
+        if (b) {
+          restored.push({
+            name: tr.name,
+            blob: b,
+            vol: tr.vol ?? 1,
+            offset: tr.offset ?? 0,
+            trim: tr.trim ?? 0,
+            trimEnd: tr.trimEnd ?? 0,
+          });
+        }
+      }
+      if (restored.length) await IDB.putK('multiAud:' + it.meta.id, restored);
     }
   }
   return d.items.length ? d.items[0].meta.id : null;

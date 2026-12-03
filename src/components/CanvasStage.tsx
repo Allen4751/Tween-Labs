@@ -2,12 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Crosshair,
   FlipHorizontal,
   FlipHorizontal2,
   FlipVertical2,
   Frame,
+  Grid3x3,
   Group,
   Layers,
   Magnet,
@@ -16,6 +19,7 @@ import {
   Spline,
   StepForward,
   Trash2,
+  Undo2,
   Ungroup,
   X,
   ZoomIn,
@@ -84,9 +88,30 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
   }, [engine]);
 
   useEffect(() => {
+    const el = viewRef.current;
+    if (!el) return;
+    let prevW = el.clientWidth;
+    let prevH = el.clientHeight;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || !rect.width || !rect.height) return;
+      if (prevW > 0 && prevH > 0) {
+        engine.panX += Math.round((rect.width - prevW) / 2);
+        engine.panY += Math.round((rect.height - prevH) / 2);
+        engine.applyTx();
+      } else {
+        engine.fitZoom();
+      }
+      prevW = rect.width;
+      prevH = rect.height;
+    });
+    ro.observe(el);
     const onResize = () => engine.fitZoom();
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', onResize);
+    };
   }, [engine]);
 
   useEffect(() => {
@@ -146,7 +171,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
             : null;
 
   const dockedBtn =
-    'inline-flex items-center justify-center gap-1 h-7 px-2 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer transition shrink-0';
+    'inline-flex items-center justify-center gap-1 h-7 px-2 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer transition whitespace-nowrap shrink-0';
 
   return (
     <div className="flex-1 min-w-0 flex flex-col bg-slate-100 dark:bg-[#141519] relative overflow-hidden">
@@ -198,14 +223,23 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
           </div>
         ) : hasCurveDraft ? (
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            <span className="inline-flex items-center px-1.5 h-6 rounded bg-blue-500/15 text-blue-600 dark:text-blue-300 text-[10px] font-bold uppercase tracking-wider shrink-0">
-              Curve Pen · {snap.curveAnchorCount} pts
+            <span className="inline-flex items-center px-1.5 h-6 rounded bg-blue-500/15 text-blue-600 dark:text-blue-300 text-[10px] font-bold uppercase tracking-wider whitespace-nowrap shrink-0">
+              Curve Pen · <span className="font-mono-num ml-1">{snap.curveAnchorCount}</span> pts
             </span>
+            <button
+              type="button"
+              onClick={() => engine.undoLastCurveAnchor()}
+              className={dockedBtn}
+              title="Remove last anchor point (Backspace)"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>Undo Pt</span>
+            </button>
             <button
               type="button"
               disabled={snap.curveAnchorCount < 2}
               onClick={() => engine.finishCurveStroke(false)}
-              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] disabled:opacity-40 text-white cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] disabled:opacity-40 text-white cursor-pointer whitespace-nowrap shrink-0"
               title="Commit curve stroke (Enter or double-click)"
             >
               <Check className="w-3.5 h-3.5" />
@@ -216,7 +250,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
                 type="button"
                 onClick={() => engine.finishCurveStroke(true)}
                 className={dockedBtn}
-                title="Close path and fill (Shift+Enter)"
+                title="Close path & fill (or click first green point / Shift+Enter)"
               >
                 <span>Close Path</span>
               </button>
@@ -264,6 +298,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
               title="Flip vertical"
             >
               <FlipVertical2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={snap.selection.zCount <= 1 || snap.selection.zIndex <= 0}
+              onClick={() => engine.reorderSelection('backward')}
+              className={`hidden lg:inline-flex ${dockedBtn} disabled:opacity-35 disabled:pointer-events-none`}
+              title="Send Backward"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={snap.selection.zCount <= 1 || snap.selection.zIndex >= snap.selection.zCount - 1}
+              onClick={() => engine.reorderSelection('forward')}
+              className={`hidden lg:inline-flex ${dockedBtn} disabled:opacity-35 disabled:pointer-events-none`}
+              title="Bring Forward"
+            >
+              <ChevronUp className="w-3.5 h-3.5" />
             </button>
             {snap.selection.isGroup && snap.selection.isTempGroup && (
               <button type="button" onClick={() => engine.groupSelection()} className={dockedBtn} title="Group (Ctrl+G)">
@@ -379,7 +431,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
                   />
                 </label>
 
-                <label className="hidden lg:flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer">
+                <label className="hidden md:flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
                   <input
                     type="checkbox"
                     checked={snap.pressureOn}
@@ -392,7 +444,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
             )}
 
             {showShapeFill && (
-              <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer">
+              <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
                 <input
                   type="checkbox"
                   checked={snap.fillShape}
@@ -405,7 +457,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
 
             {snap.tool === 'curve' && (
               <span className="hidden lg:inline text-[11px] text-slate-500 dark:text-slate-400">
-                Click/drag points · Double-click or Enter to finish
+                Click/drag points · Click start to close · Backspace undo · Enter finish
               </span>
             )}
           </>
@@ -424,7 +476,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
           type="button"
           onClick={() => engine.setObjMode(!snap.objMode)}
           title="Objects mode keeps every stroke/shape individually movable & tweenable"
-          className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-semibold border transition cursor-pointer shrink-0 ${
+          className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 ${
             snap.objMode
               ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
               : 'bg-slate-100 dark:bg-[#22252d] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
@@ -460,6 +512,22 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
         >
           <Magnet className="w-3.5 h-3.5" />
           <span className="hidden xl:inline">Snap</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => engine.cycleGridMode()}
+          title="Cycle grid overlay: Off / Studio Grid / Rule of Thirds"
+          className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium border cursor-pointer shrink-0 ${
+            snap.gridMode !== 'off'
+              ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/40'
+              : 'bg-white dark:bg-[#22252d] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+          }`}
+        >
+          <Grid3x3 className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline whitespace-nowrap">
+            {snap.gridMode === 'thirds' ? '3rds' : 'Grid'}
+          </span>
         </button>
 
         <button
@@ -623,6 +691,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
             F {snap.frameIndex + 1}/{snap.frameCount}
             <span className="hidden sm:inline"> · {snap.memMb.toFixed(1)} MB</span>
           </span>
+          {snap.soloLayerIndex != null && (
+            <button
+              type="button"
+              onClick={() => engine.toggleLayerSolo(snap.soloLayerIndex!)}
+              title="Layer Solo active — click to exit"
+              className="ml-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+            >
+              Solo
+            </button>
+          )}
         </div>
       </div>
     </div>

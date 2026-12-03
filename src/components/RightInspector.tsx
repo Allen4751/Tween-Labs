@@ -1,8 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignLeft,
+  AlignRight,
+  AlignVerticalJustifyEnd,
+  AlignVerticalJustifyStart,
+  ArrowDownToLine,
+  ArrowUpToLine,
   ChevronDown,
   ChevronUp,
   Copy,
+  CopyPlus,
   Crosshair,
   Eye,
   EyeOff,
@@ -10,6 +19,7 @@ import {
   FlipVertical2,
   Group,
   Layers,
+  Layers2,
   Lock,
   Plus,
   RotateCcw,
@@ -56,6 +66,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
   const [customBezier, setCustomBezier] = useState<[number, number, number, number]>([0.25, 0.1, 0.25, 1]);
   const [editingLayer, setEditingLayer] = useState<number | null>(null);
   const [layerDraft, setLayerDraft] = useState('');
+  const [objPropsOpen, setObjPropsOpen] = useState(true);
 
   const curvePath = useMemo(() => {
     const pts: string[] = [];
@@ -81,7 +92,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
   const hasAnyGroup = !!curLayerMeta?.groupId || snap.multiLayerIndices.length >= 2;
 
   return (
-    <aside className="w-[min(86vw,18rem)] md:w-64 lg:w-72 h-full flex flex-col bg-white dark:bg-[#1c1e24] border-l border-slate-200 dark:border-slate-800 shrink-0 overflow-hidden select-none">
+    <aside className="w-[min(86vw,18rem)] md:w-64 lg:w-72 xl:w-80 h-full flex flex-col bg-white dark:bg-[#1c1e24] border-l border-slate-200 dark:border-slate-800 shrink-0 overflow-hidden select-none">
       {onClose && (
         <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0 md:hidden">
           <span className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-white">
@@ -99,15 +110,24 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
       )}
       {/* Selection Object Properties */}
       {snap.hasSelection && sel && (
-        <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5 overflow-y-auto max-h-[58%] studio-scroll">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-[#e8472f]">
-              Object Properties
+        <div className={`border-b border-slate-200 dark:border-slate-800 ${objPropsOpen ? 'p-3 space-y-2.5 overflow-y-auto max-h-[54%] studio-scroll' : 'px-3 py-2 shrink-0'}`}>
+          <button
+            type="button"
+            onClick={() => setObjPropsOpen((v) => !v)}
+            className="w-full flex items-center justify-between text-left cursor-pointer"
+            title={objPropsOpen ? 'Collapse Object Properties' : 'Expand Object Properties'}
+          >
+            <span className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-[#e8472f]">
+              {objPropsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+              <span>Object Properties</span>
             </span>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
               {sel.isGroup ? `${sel.kidCount} items` : sel.hasText ? 'Text' : sel.hasShape ? 'Shape' : 'Graphic'}
             </span>
-          </div>
+          </button>
+
+          {objPropsOpen && (
+            <>
 
           <div className="grid grid-cols-2 gap-1.5 text-xs">
             <label className="flex items-center justify-between gap-1 bg-slate-50 dark:bg-[#141519] px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800">
@@ -158,7 +178,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
             </div>
           )}
 
-          <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-1.5 text-[11px]">
             {[
               { label: 'X', val: sel.x, fn: (v: number) => engine.setSelectionBox({ x: v }) },
               { label: 'Y', val: sel.y, fn: (v: number) => engine.setSelectionBox({ y: v }) },
@@ -168,14 +188,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
             ].map((fld) => (
               <label
                 key={fld.label}
-                className="flex items-center justify-between bg-slate-50 dark:bg-[#141519] px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800"
+                className="flex items-center justify-between gap-1 bg-slate-50 dark:bg-[#141519] px-1.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 min-w-0"
               >
-                <span className="text-slate-400">{fld.label}</span>
+                <span className="text-slate-400 shrink-0">{fld.label}</span>
                 <input
                   type="number"
                   value={fld.val}
                   onChange={(e) => fld.fn(Number(e.target.value))}
-                  className="w-11 text-right font-mono-num bg-transparent text-slate-900 dark:text-white outline-none"
+                  className="flex-1 min-w-0 w-9 text-right font-mono-num bg-transparent text-slate-900 dark:text-white outline-none"
                 />
               </label>
             ))}
@@ -194,6 +214,68 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
             <button type="button" onClick={() => engine.thickenSelection(-1)} className={smBtn} title="Thin strokes">
               -Thin
             </button>
+          </div>
+
+          {/* Arrange Z-Order & Stage Alignment */}
+          <div className="space-y-1">
+            <div className="grid grid-cols-4 gap-1">
+              <button
+                type="button"
+                disabled={sel.zCount <= 1 || sel.zIndex <= 0}
+                onClick={() => engine.reorderSelection('back')}
+                className={`${smBtn} disabled:opacity-35 disabled:pointer-events-none`}
+                title="Send to Back"
+              >
+                <ArrowDownToLine className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={sel.zCount <= 1 || sel.zIndex <= 0}
+                onClick={() => engine.reorderSelection('backward')}
+                className={`${smBtn} disabled:opacity-35 disabled:pointer-events-none`}
+                title="Send Backward"
+              >
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={sel.zCount <= 1 || sel.zIndex >= sel.zCount - 1}
+                onClick={() => engine.reorderSelection('forward')}
+                className={`${smBtn} disabled:opacity-35 disabled:pointer-events-none`}
+                title="Bring Forward"
+              >
+                <ChevronUp className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={sel.zCount <= 1 || sel.zIndex >= sel.zCount - 1}
+                onClick={() => engine.reorderSelection('front')}
+                className={`${smBtn} disabled:opacity-35 disabled:pointer-events-none`}
+                title="Bring to Front"
+              >
+                <ArrowUpToLine className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-6 gap-1">
+              <button type="button" onClick={() => engine.alignSelection('left')} className={smBtn} title="Align Left edge to stage">
+                <AlignLeft className="w-3 h-3" />
+              </button>
+              <button type="button" onClick={() => engine.alignSelection('centerX')} className={smBtn} title="Center Horizontally on stage">
+                <AlignCenterHorizontal className="w-3 h-3" />
+              </button>
+              <button type="button" onClick={() => engine.alignSelection('right')} className={smBtn} title="Align Right edge to stage">
+                <AlignRight className="w-3 h-3" />
+              </button>
+              <button type="button" onClick={() => engine.alignSelection('top')} className={smBtn} title="Align Top edge to stage">
+                <AlignVerticalJustifyStart className="w-3 h-3" />
+              </button>
+              <button type="button" onClick={() => engine.alignSelection('centerY')} className={smBtn} title="Center Vertically on stage">
+                <AlignCenterVertical className="w-3 h-3" />
+              </button>
+              <button type="button" onClick={() => engine.alignSelection('bottom')} className={smBtn} title="Align Bottom edge to stage">
+                <AlignVerticalJustifyEnd className="w-3 h-3" />
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-1">
@@ -340,12 +422,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
               <button
                 type="button"
                 onClick={() => engine.applyObjTween(tweenFrames, tweenEase, customBezier)}
-                className="h-7 px-2.5 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white text-xs font-semibold cursor-pointer"
+                className="h-7 px-2.5 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
                 Tween
               </button>
             </div>
           </div>
+            </>
+          )}
         </div>
       )}
 
@@ -378,37 +462,47 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
         </div>
       </div>
 
-      {/* Layer Opacity, Depth, Blend Mode & Group Actions */}
+      {/* Layer Opacity, Depth, Blend Mode & Layer Actions */}
       <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 space-y-2 text-xs shrink-0">
-        <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
-          <span className="w-12">Opacity</span>
+        <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+          <span className="w-11 shrink-0">Opacity</span>
           <TouchSafeSlider
             min={0}
             max={100}
             value={snap.layerOpacityPct}
             ariaLabel="Layer opacity"
             onChange={(v) => engine.setLayerOpacity(v)}
-            className="flex-1"
+            className="flex-1 min-w-0"
           />
-          <span className="font-mono-num w-8 text-right">{snap.layerOpacityPct}%</span>
+          <span className="font-mono-num w-8 text-right shrink-0">{snap.layerOpacityPct}%</span>
+          {snap.frameCount > 1 && (
+            <button
+              type="button"
+              onClick={() => engine.applyLayerOpacityToAllFrames()}
+              title="Apply current layer opacity across all frames"
+              className="px-1.5 h-5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-[10px] font-medium hover:border-[#e8472f] hover:text-[#e8472f] cursor-pointer whitespace-nowrap shrink-0"
+            >
+              All
+            </button>
+          )}
         </div>
         <div
-          className="flex items-center gap-2 text-slate-600 dark:text-slate-300"
+          className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300"
           title="Camera parallax depth (0% = static, 100% = normal, 150% = foreground)"
         >
-          <span className="w-12">Depth</span>
+          <span className="w-11 shrink-0">Depth</span>
           <TouchSafeSlider
             min={0}
             max={200}
             value={snap.layerDepthPct}
             ariaLabel="Layer camera parallax depth"
             onChange={(v) => engine.setLayerDepth(v)}
-            className="flex-1"
+            className="flex-1 min-w-0"
           />
-          <span className="font-mono-num w-9 text-right">{snap.layerDepthPct}%</span>
+          <span className="font-mono-num w-9 text-right shrink-0">{snap.layerDepthPct}%</span>
         </div>
-        <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
-          <span className="w-12">Blend</span>
+        <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+          <span className="w-11 shrink-0">Blend</span>
           <select
             value={snap.layerBlendMode}
             onChange={(e) => engine.setLayerBlendMode(e.target.value as LayerBlendMode)}
@@ -421,6 +515,28 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
               </option>
             ))}
           </select>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => engine.duplicateLayer()}
+            className={`${smBtn} px-1.5 text-[11px] min-w-0`}
+            title="Duplicate active layer on current frame"
+          >
+            <CopyPlus className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Duplicate</span>
+          </button>
+          <button
+            type="button"
+            disabled={snap.layerIndex <= 0}
+            onClick={() => engine.mergeLayerDown()}
+            className={`${smBtn} px-1.5 text-[11px] min-w-0 disabled:opacity-40 disabled:pointer-events-none`}
+            title="Merge active layer into the layer below"
+          >
+            <Layers2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Merge Down</span>
+          </button>
         </div>
 
         {hasAnyGroup && (
@@ -442,7 +558,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
       </div>
 
       {/* Layer Stack (Top-most layer rendered first) */}
-      <div className="flex-1 overflow-y-auto p-2 space-y-1 studio-scroll">
+      <div className="flex-1 min-h-[120px] overflow-y-auto p-2 space-y-1 studio-scroll">
         {[...snap.layers]
           .map((m, i) => ({ m, i }))
           .reverse()
@@ -483,9 +599,25 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
                     engine.toggleLayerVisible(i);
                   }}
                   title={m.visible ? 'Hide layer' : 'Show layer'}
-                  className="p-0.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700/60 text-slate-500 cursor-pointer"
+                  className="p-0.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700/60 text-slate-500 cursor-pointer shrink-0"
                 >
                   {m.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 opacity-45" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    engine.toggleLayerSolo(i);
+                  }}
+                  title={snap.soloLayerIndex === i ? 'Exit solo view' : 'Solo this layer while editing'}
+                  className={`w-4 h-4 rounded text-[9px] font-bold flex items-center justify-center shrink-0 cursor-pointer transition ${
+                    snap.soloLayerIndex === i
+                      ? 'bg-amber-500 text-white'
+                      : 'text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-700/60 opacity-100 md:opacity-0 md:group-hover:opacity-100'
+                  }`}
+                >
+                  S
                 </button>
 
                 <div className="flex-1 min-w-0">
