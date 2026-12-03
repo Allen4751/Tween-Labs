@@ -9,6 +9,7 @@ import {
   CHAR_EYES,
   CHAR_MOUTHS,
   CHAR_POSES,
+  CHAR_PRESETS,
   CHAR_PROPS,
   POSE0,
   drawChar,
@@ -569,6 +570,25 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
 
         {tab === 'look' && (
           <div className="space-y-3">
+            <div className="space-y-1">
+              <span className="text-[11px] font-medium text-slate-500">Character Presets</span>
+              <div className="grid grid-cols-4 gap-1.5">
+                {CHAR_PRESETS.map((preset) => (
+                  <button
+                    key={preset.name}
+                    type="button"
+                    onClick={() => setLook(Object.assign({}, CHAR_DEF, preset.look))}
+                    className="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] hover:border-[#e8472f] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-full border border-black/20 shrink-0"
+                      style={{ backgroundColor: preset.look.shirt || CHAR_DEF.shirt }}
+                    />
+                    <span className="truncate">{preset.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {(
                 [

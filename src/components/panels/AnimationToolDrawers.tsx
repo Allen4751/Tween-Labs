@@ -362,6 +362,7 @@ const TEMPLATE_CATS: ('All' | TemplateCategory)[] = [
   'Characters',
   'Buildings & Scenes',
   'Vehicles',
+  'FX & Motion',
   'Stick & Faces',
 ];
 
@@ -373,7 +374,7 @@ export const TemplatesDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }
   return (
     <DrawerFrame
       title="Animation Templates"
-      subtitle={`${TEMPLATES.length} ready-made characters, scenes, vehicles, hands & faces`}
+      subtitle={`${TEMPLATES.length} ready-made characters, scenes, vehicles, FX & faces`}
       onClose={onClose}
       widthClass="sm:w-[440px]"
       stickyTop={
