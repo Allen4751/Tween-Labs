@@ -418,8 +418,8 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           const sel = snap.selectedFrameIndices.includes(i);
           const inLoop = hasLoopRange && i >= loopMin && i <= loopMax;
           const camKey = !!frame.cam;
-          const hasFx = !!frame.fx;
-          const tickKey = `${snap.paperBg}_${snap.resumeSeq}_${snap.frameIndex === i ? snap.memMb.toFixed(2) : ''}_${frame.hold}_${hasFx}_${camKey}_${frame.layers.map((l) => l._d || 0).join(',')}`;
+          const fxKey = frame.fx ? JSON.stringify(frame.fx) : '';
+          const tickKey = `${snap.paperBg}_${snap.resumeSeq}_${snap.frameIndex === i ? snap.memMb.toFixed(2) : ''}_${frame.hold}_${fxKey}_${camKey}_${frame.layers.map((l) => l._d || 0).join(',')}`;
 
           return (
             <div
@@ -471,7 +471,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                   CAM
                 </span>
               )}
-              {hasFx && (
+              {fxKey && (
                 <span className="absolute bottom-0.5 left-1 px-1 rounded bg-purple-600 text-white text-[9px] font-bold">
                   FX
                 </span>
@@ -650,7 +650,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0" />
 
         {studioBtn('assets', 'My Assets', <Bookmark className="w-3.5 h-3.5 text-blue-500" />)}
-        {studioBtn('fx', 'Effects', <Wand2 className="w-3.5 h-3.5" />)}
+        {studioBtn('fx', 'Effects', <Wand2 className={`w-3.5 h-3.5 ${activeDrawer === 'fx' ? 'text-white' : 'text-purple-500'}`} />)}
         {studioBtn('camera', 'Camera', <Camera className="w-3.5 h-3.5" />)}
         {studioBtn('loop', 'Loop Tween', <RefreshCw className="w-3.5 h-3.5" />)}
         {studioBtn('templates', 'Templates', <Film className="w-3.5 h-3.5" />)}

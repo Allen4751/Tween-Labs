@@ -1,12 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   Download,
   FilePlus2,
   FolderOpen,
   HelpCircle,
   ImagePlus,
   Keyboard,
+  Loader2,
   Maximize2,
+  Menu,
   Moon,
   Redo2,
   Sun,
@@ -43,12 +46,16 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const [nameDraft, setNameDraft] = useState(snap.projectName);
   const [exportOpen, setExportOpen] = useState(false);
-  const [exportPos, setExportPos] = useState<{ top: number; left: number }>({ top: 48, left: 8 });
+  const [exportPos, setExportPos] = useState<{ top: number; left: number }>({ top: 52, left: 8 });
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [morePos, setMorePos] = useState<{ top: number; left: number }>({ top: 52, left: 8 });
   const [newOpen, setNewOpen] = useState(false);
   const [newName, setNewName] = useState('Untitled');
 
   const exportRef = useRef<HTMLDivElement>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const vidInputRef = useRef<HTMLInputElement>(null);
   const jsonInputRef = useRef<HTMLInputElement>(null);
@@ -79,6 +86,27 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [exportOpen]);
 
   useEffect(() => {
+    if (!moreOpen) return;
+    const onDoc = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (moreRef.current?.contains(t) || moreMenuRef.current?.contains(t)) return;
+      setMoreOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreOpen(false);
+    };
+    const onResize = () => setMoreOpen(false);
+    document.addEventListener('pointerdown', onDoc, true);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('pointerdown', onDoc, true);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [moreOpen]);
+
+  useEffect(() => {
     if (!newOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setNewOpen(false);
@@ -87,39 +115,38 @@ export const TopBar: React.FC<TopBarProps> = ({
     return () => document.removeEventListener('keydown', onKey);
   }, [newOpen]);
 
-  const statusColor =
-    snap.saveStatus === 'saved'
-      ? 'bg-emerald-500'
-      : snap.saveStatus === 'saving'
-        ? 'bg-amber-400 animate-pulse'
-        : 'bg-rose-500';
   const statusTitle =
     snap.saveStatus === 'saved'
-      ? 'Saved to browser'
+      ? 'Saved offline in browser'
       : snap.saveStatus === 'saving'
-        ? 'Saving…'
+        ? 'Saving changes…'
         : 'Unsaved changes';
 
   const btnCls =
-    'inline-flex items-center gap-1.5 h-8 px-2 lg:px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] active:scale-[0.98] transition cursor-pointer disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap shrink-0';
+    'inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] active:scale-[0.98] transition cursor-pointer disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0';
+
+  const menuItemCls =
+    'w-full flex items-center gap-2.5 text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer transition';
 
   return (
-    <header className="h-11 sm:h-12 px-2 sm:px-3 flex items-center gap-1.5 bg-white dark:bg-[#1c1e24] border-b border-slate-200 dark:border-slate-800 shrink-0 select-none">
-      {/* Scrollable Workspace Controls */}
-      <div className="flex-1 min-w-0 flex items-center gap-1 sm:gap-1.5 overflow-x-auto overflow-y-hidden studio-scroll">
+    <header className="h-12 px-2 sm:px-3.5 flex items-center justify-between gap-1.5 sm:gap-2 bg-white/95 dark:bg-[#1a1c22]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shrink-0 select-none z-20">
+      {/* Left Zone: Brand, Project Title & Primary History (Always visible) */}
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
         {/* Brand */}
-        <div className="flex items-center gap-2 pr-0.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <div className="w-7 h-7 rounded-lg bg-[#e8472f] flex items-center justify-center text-white font-extrabold text-sm shadow-sm">
             T
           </div>
-          <span className="font-bold text-sm tracking-tight text-slate-900 dark:text-white hidden sm:inline whitespace-nowrap">
+          <span className="font-bold text-sm tracking-tight text-slate-900 dark:text-white hidden md:inline whitespace-nowrap">
             Tween Studio
           </span>
         </div>
 
-        {/* Project Name + Save Indicator */}
-        <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 rounded-lg px-2 h-8 shrink-0">
-          <span className={`w-2 h-2 rounded-full ${statusColor}`} title={statusTitle} />
+        {/* Project Name + Save State */}
+        <div
+          className="flex items-center gap-1.5 bg-slate-100/90 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 rounded-lg px-2 h-8 min-w-[52px] flex-1 max-w-[118px] sm:max-w-[160px] focus-within:border-[#e8472f]/70 transition-colors"
+          title={statusTitle}
+        >
           <input
             type="text"
             value={nameDraft}
@@ -132,174 +159,300 @@ export const TopBar: React.FC<TopBarProps> = ({
               }
             }}
             aria-label="Project name"
-            className="w-20 sm:w-36 bg-transparent text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none"
+            className="w-full min-w-0 bg-transparent text-xs font-semibold text-slate-800 dark:text-slate-100 outline-none truncate"
           />
+          <span className="shrink-0 flex items-center" aria-label={statusTitle}>
+            {snap.saveStatus === 'saving' ? (
+              <Loader2 className="w-3 h-3 text-amber-500 animate-spin" />
+            ) : snap.saveStatus === 'saved' ? (
+              <Check className="w-3 h-3 text-emerald-500" />
+            ) : (
+              <span className="text-[10px] font-bold text-rose-500">*</span>
+            )}
+          </span>
         </div>
 
-        <button type="button" onClick={onOpenProjects} className={btnCls} title="Project library">
-          <FolderOpen className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">Projects</span>
-        </button>
+        {/* Always-visible Undo / Redo Segmented Control */}
+        <div
+          className="inline-flex items-center h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] overflow-hidden shrink-0"
+          role="group"
+          aria-label="History controls"
+        >
+          <button
+            type="button"
+            disabled={!snap.canUndo}
+            onClick={() => engine.undo()}
+            className="inline-flex items-center justify-center w-7 sm:w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 shrink-0" />
+          <button
+            type="button"
+            disabled={!snap.canRedo}
+            onClick={() => engine.redo()}
+            className="inline-flex items-center justify-center w-7 sm:w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
+            title="Redo (Ctrl+Y)"
+            aria-label="Redo"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
 
-        {/* New Project popover */}
-        <div className="relative shrink-0">
+        {/* Desktop Secondary Workspace Actions */}
+        <div className="hidden lg:flex items-center gap-1.5 pl-1 border-l border-slate-200 dark:border-slate-800 shrink-0">
+          <button type="button" onClick={onOpenProjects} className={btnCls} title="Project library">
+            <FolderOpen className="w-3.5 h-3.5" />
+            <span>Projects</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
               setNewName('Untitled');
-              setNewOpen((v) => !v);
+              setNewOpen(true);
             }}
             className={btnCls}
             title="New project"
           >
             <FilePlus2 className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">New</span>
+            <span>New</span>
           </button>
-          {newOpen && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4" onClick={() => setNewOpen(false)}>
-              <div
-                className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl"
-                onClick={(e) => e.stopPropagation()}
+
+          <button type="button" onClick={() => imgInputRef.current?.click()} className={btnCls} title="Import image or sequence">
+            <ImagePlus className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">Image</span>
+          </button>
+
+          <button type="button" onClick={() => vidInputRef.current?.click()} className={btnCls} title="Import video frames">
+            <Video className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">Video</span>
+          </button>
+
+          <button type="button" onClick={onOpenCanvasSize} className={btnCls} title="Canvas size & paper background">
+            <Maximize2 className="w-3.5 h-3.5" />
+            <span className="font-mono-num text-[11px]">{snap.width}×{snap.height}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Hidden File Inputs */}
+      <input
+        ref={imgInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          if (files.length) void engine.importImages(files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={vidInputRef}
+        type="file"
+        accept="video/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void engine.importVideoFile(file);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={jsonInputRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            engine.importProjectJson(file).catch((err: Error) => engine.toast(err.message));
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {/* Right Zone: Always-visible Help, Utilities, Install & Export */}
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        {/* Desktop Utility Buttons */}
+        <div className="hidden lg:flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer transition"
+            title="Switch dark / light theme"
+            aria-label="Switch theme"
+          >
+            {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer transition"
+            title="Keyboard shortcuts (?)"
+            aria-label="Keyboard shortcuts"
+          >
+            <Keyboard className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onRequestClearAll}
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer transition"
+            title="Clear all saved projects in browser"
+            aria-label="Clear all saved projects"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Always-Visible Help & Documentation Button */}
+        <button
+          type="button"
+          onClick={onOpenHelp}
+          title="Documentation & Studio Guide"
+          aria-label="Help & Documentation"
+          className="inline-flex items-center justify-center gap-1 h-8 px-2 sm:px-2.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-800 dark:text-slate-100 hover:border-[#e8472f]/60 hover:text-[#e8472f] dark:hover:text-[#ff7a61] cursor-pointer transition whitespace-nowrap shrink-0"
+        >
+          <HelpCircle className="w-3.5 h-3.5 shrink-0 text-[#e8472f]" />
+          <span>Help</span>
+        </button>
+
+        {/* Compact/Mobile Workspace Overflow Menu */}
+        <div ref={moreRef} className="relative lg:hidden shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (!moreOpen && moreRef.current) {
+                const r = moreRef.current.getBoundingClientRect();
+                const menuW = 224;
+                setMorePos({
+                  top: r.bottom + 6,
+                  left: Math.min(window.innerWidth - menuW - 8, Math.max(8, r.right - menuW)),
+                });
+              }
+              setMoreOpen((v) => !v);
+            }}
+            aria-label="Workspace menu"
+            title="Projects, Import, Canvas Size & Settings"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer transition"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+
+          {moreOpen && (
+            <div
+              ref={moreMenuRef}
+              style={{ top: morePos.top, left: morePos.left }}
+              className="fixed z-50 w-56 max-h-[calc(100dvh-64px)] overflow-y-auto studio-scroll rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl p-1.5 flex flex-col gap-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onOpenProjects();
+                }}
+                className={menuItemCls}
               >
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-2">New Project</h3>
-                <input
-                  autoFocus
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      engine.newProject(newName.trim() || 'Untitled');
-                      setNewOpen(false);
-                    }
-                  }}
-                  placeholder="Project name"
-                  className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-sm text-slate-900 dark:text-white outline-none mb-3"
-                />
-                <div className="flex justify-end gap-2">
-                  <button type="button" onClick={() => setNewOpen(false)} className={btnCls}>
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      engine.newProject(newName.trim() || 'Untitled');
-                      setNewOpen(false);
-                    }}
-                    className="inline-flex items-center h-8 px-3 rounded-lg text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white cursor-pointer"
-                  >
-                    Create
-                  </button>
-                </div>
-              </div>
+                <FolderOpen className="w-3.5 h-3.5 text-slate-500" />
+                <span>Projects Library</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setNewName('Untitled');
+                  setNewOpen(true);
+                }}
+                className={menuItemCls}
+              >
+                <FilePlus2 className="w-3.5 h-3.5 text-slate-500" />
+                <span>New Project</span>
+              </button>
+              <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  imgInputRef.current?.click();
+                }}
+                className={menuItemCls}
+              >
+                <ImagePlus className="w-3.5 h-3.5 text-slate-500" />
+                <span>Import Image / Sequence</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  vidInputRef.current?.click();
+                }}
+                className={menuItemCls}
+              >
+                <Video className="w-3.5 h-3.5 text-slate-500" />
+                <span>Import Video Frames</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onOpenCanvasSize();
+                }}
+                className={menuItemCls}
+              >
+                <Maximize2 className="w-3.5 h-3.5 text-slate-500" />
+                <span className="flex-1">Canvas &amp; Paper</span>
+                <span className="font-mono-num text-[10px] text-slate-400">{snap.width}×{snap.height}</span>
+              </button>
+              <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onToggleTheme();
+                }}
+                className={menuItemCls}
+              >
+                {theme === 'dark' ? (
+                  <Sun className="w-3.5 h-3.5 text-amber-400" />
+                ) : (
+                  <Moon className="w-3.5 h-3.5 text-slate-500" />
+                )}
+                <span>{theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onOpenShortcuts();
+                }}
+                className={menuItemCls}
+              >
+                <Keyboard className="w-3.5 h-3.5 text-slate-500" />
+                <span>Keyboard Shortcuts</span>
+              </button>
+              <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onRequestClearAll();
+                }}
+                className="w-full flex items-center gap-2.5 text-left px-3 py-2 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear All Projects</span>
+              </button>
             </div>
           )}
         </div>
 
-        <div className="h-5 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0" />
+        <PWAInstallButton compactMobile />
 
-        {/* Undo / Redo */}
-        <button
-          type="button"
-          disabled={!snap.canUndo}
-          onClick={() => engine.undo()}
-          className={btnCls}
-          title="Undo (Ctrl+Z)"
-        >
-          <Undo2 className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={!snap.canRedo}
-          onClick={() => engine.redo()}
-          className={btnCls}
-          title="Redo (Ctrl+Y)"
-        >
-          <Redo2 className="w-3.5 h-3.5" />
-        </button>
-
-        <div className="h-5 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0" />
-
-        {/* Import Image / Sequence & Video */}
-        <button type="button" onClick={() => imgInputRef.current?.click()} className={btnCls} title="Import image or sequence">
-          <ImagePlus className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">Image</span>
-        </button>
-        <button type="button" onClick={() => vidInputRef.current?.click()} className={btnCls} title="Import video frames">
-          <Video className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">Video</span>
-        </button>
-
-        <input
-          ref={imgInputRef}
-          type="file"
-          accept="image/*"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            const files = e.target.files ? Array.from(e.target.files) : [];
-            if (files.length) void engine.importImages(files);
-            e.target.value = '';
-          }}
-        />
-        <input
-          ref={vidInputRef}
-          type="file"
-          accept="video/*"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) void engine.importVideoFile(file);
-            e.target.value = '';
-          }}
-        />
-        <input
-          ref={jsonInputRef}
-          type="file"
-          accept=".json,application/json"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) {
-              engine.importProjectJson(file).catch((err: Error) => engine.toast(err.message));
-            }
-            e.target.value = '';
-          }}
-        />
-
-        {/* Canvas Dimensions Button */}
-        <button type="button" onClick={onOpenCanvasSize} className={btnCls} title="Canvas size & paper background">
-          <Maximize2 className="w-3.5 h-3.5" />
-          <span className="font-mono-num text-[11px]">{snap.width}×{snap.height}</span>
-        </button>
-
-        <div className="flex-1 min-w-[4px]" />
-
-        <button type="button" onClick={onToggleTheme} className={btnCls} title="Switch dark / light theme">
-          {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
-        </button>
-        <button type="button" onClick={onOpenShortcuts} className={btnCls} title="Keyboard shortcuts (?)">
-          <Keyboard className="w-3.5 h-3.5" />
-        </button>
-        <button type="button" onClick={onOpenHelp} className={btnCls} title="Studio guide">
-          <HelpCircle className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={onRequestClearAll}
-          className={`${btnCls} text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30`}
-          title="Clear all saved projects in browser"
-          aria-label="Clear all saved projects"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">Clear</span>
-        </button>
-      </div>
-
-      {/* Pinned Primary Actions (Always visible on mobile & desktop without scrolling) */}
-      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 pl-1.5 border-l border-slate-200 dark:border-slate-800">
-        <PWAInstallButton />
-
-        {/* Export dropdown */}
+        {/* Export Dropdown */}
         <div ref={exportRef} className="relative shrink-0">
           <button
             type="button"
@@ -323,7 +476,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div
               ref={exportMenuRef}
               style={{ top: exportPos.top, left: exportPos.left }}
-              className="fixed z-50 w-56 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl p-1.5 flex flex-col gap-0.5"
+              className="fixed z-50 w-56 max-h-[calc(100dvh-64px)] overflow-y-auto studio-scroll rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl p-1.5 flex flex-col gap-0.5"
             >
               <button
                 type="button"
@@ -410,6 +563,46 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
       </div>
+
+      {/* New Project Modal */}
+      {newOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]" onClick={() => setNewOpen(false)}>
+          <div
+            className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-2">New Project</h3>
+            <input
+              autoFocus
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  engine.newProject(newName.trim() || 'Untitled');
+                  setNewOpen(false);
+                }
+              }}
+              placeholder="Project name"
+              className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-sm text-slate-900 dark:text-white outline-none focus:border-[#e8472f] mb-3"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setNewOpen(false)} className={btnCls}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  engine.newProject(newName.trim() || 'Untitled');
+                  setNewOpen(false);
+                }}
+                className="inline-flex items-center h-8 px-3.5 rounded-lg text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white cursor-pointer"
+              >
+                Create
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 };

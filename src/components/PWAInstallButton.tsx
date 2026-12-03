@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, Copy, Download, MoreVertical, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
-export const PWAInstallButton: React.FC = () => {
+export const PWAInstallButton: React.FC<{ compactMobile?: boolean }> = ({ compactMobile = false }) => {
   const { isInstallable, isInstalled, isIOS, isAndroid, isInIframe, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -34,10 +34,11 @@ export const PWAInstallButton: React.FC = () => {
         type="button"
         onClick={() => void install()}
         title="Install Tween Studio as an offline app"
-        className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm cursor-pointer transition whitespace-nowrap shrink-0"
+        aria-label="Install App"
+        className={`inline-flex items-center justify-center gap-1.5 h-8 ${compactMobile ? 'w-8 sm:w-auto sm:px-2.5' : 'px-2.5'} rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm cursor-pointer transition whitespace-nowrap shrink-0`}
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
-        <span className="sm:hidden">Install</span>
+        <span className={compactMobile ? 'hidden sm:inline' : 'sm:hidden'}>Install</span>
         <span className="hidden sm:inline">Install App</span>
       </button>
     );
@@ -49,10 +50,11 @@ export const PWAInstallButton: React.FC = () => {
         type="button"
         onClick={() => setShowGuide(true)}
         title="Install Tween Studio for offline use"
-        className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-semibold border border-blue-500/45 bg-blue-500/12 text-blue-600 dark:text-blue-300 hover:bg-blue-500/20 cursor-pointer transition whitespace-nowrap shrink-0"
+        aria-label="Install App"
+        className={`inline-flex items-center justify-center gap-1.5 h-8 ${compactMobile ? 'w-8 sm:w-auto sm:px-2.5' : 'px-2.5'} rounded-lg text-xs font-semibold border border-blue-500/45 bg-blue-500/12 text-blue-600 dark:text-blue-300 hover:bg-blue-500/20 cursor-pointer transition whitespace-nowrap shrink-0`}
       >
         <Smartphone className="w-3.5 h-3.5 shrink-0" />
-        <span className="sm:hidden">Install</span>
+        <span className={compactMobile ? 'hidden sm:inline' : 'sm:hidden'}>Install</span>
         <span className="hidden sm:inline">Install App</span>
       </button>
 

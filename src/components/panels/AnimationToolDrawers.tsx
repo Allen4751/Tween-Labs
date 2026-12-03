@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Crosshair, RotateCcw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Crosshair, Eye, RotateCcw } from 'lucide-react';
 import type { EasingId, EngineSnapshot, FrameFx } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
 import { TEMPLATES, renderTemplatePreview, type AnimTemplate, type TemplateCategory } from '../../engine/templates';
@@ -12,13 +12,39 @@ interface DrawerProps {
   onClose: () => void;
 }
 
+const FX_PRESETS: { label: string; patch: FrameFx }[] = [
+  { label: 'Normal', patch: { op: 100, bri: 100, con: 100, sat: 100, hue: 0, blur: 0, rot: 0, zoom: 100, fh: 0, fv: 0, inv: 0 } },
+  { label: 'Noir B&W', patch: { op: 100, bri: 105, con: 135, sat: 0, hue: 0, blur: 0, rot: 0, zoom: 100, fh: 0, fv: 0, inv: 0 } },
+  { label: 'Warm', patch: { op: 100, bri: 108, con: 108, sat: 135, hue: -14, blur: 0, rot: 0, zoom: 100, fh: 0, fv: 0, inv: 0 } },
+  { label: 'Cool', patch: { op: 100, bri: 100, con: 110, sat: 120, hue: 18, blur: 0, rot: 0, zoom: 100, fh: 0, fv: 0, inv: 0 } },
+  { label: 'Dreamy', patch: { op: 95, bri: 112, con: 94, sat: 118, hue: 0, blur: 3, rot: 0, zoom: 100, fh: 0, fv: 0, inv: 0 } },
+  { label: 'Punch', patch: { op: 100, bri: 104, con: 130, sat: 155, hue: 0, blur: 0, rot: 0, zoom: 100, fh: 0, fv: 0, inv: 0 } },
+  { label: 'Invert', patch: { op: 100, bri: 100, con: 100, sat: 100, hue: 0, blur: 0, rot: 0, zoom: 100, fh: 0, fv: 0, inv: 1 } },
+];
+
 export const FxDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
   const fx = snap.currentFrameFx;
+  const previewRef = useRef<HTMLCanvasElement>(null);
+  const [showOriginal, setShowOriginal] = useState(false);
+
+  useEffect(() => {
+    engine.setFxPreviewActive(!showOriginal);
+    return () => {
+      engine.setFxPreviewActive(false);
+    };
+  }, [engine, showOriginal]);
+
+  useEffect(() => {
+    const cv = previewRef.current;
+    if (!cv) return;
+    engine.renderFxPreview(cv, snap.frameIndex, !showOriginal);
+  }, [engine, snap.frameIndex, snap.frameCount, snap.width, snap.height, snap.paperBg, snap.memMb, snap.resumeSeq, fx, showOriginal]);
+
   const slider = (key: keyof FrameFx, label: string, min: number, max: number, unit: string) => (
     <div key={key} className="space-y-0.5">
-      <div className="flex justify-between text-slate-600 dark:text-slate-300">
-        <span>{label}</span>
-        <span className="font-mono-num">
+      <div className="flex justify-between text-[11px] text-slate-600 dark:text-slate-300">
+        <span className="font-medium">{label}</span>
+        <span className="font-mono-num text-slate-900 dark:text-slate-100">
           {fx[key]}
           {unit}
         </span>
@@ -33,9 +59,106 @@ export const FxDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
     </div>
   );
 
+  const previewSticky = (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={snap.frameIndex <= 0}
+            onClick={() => engine.selectFrame(snap.frameIndex - 1)}
+            aria-label="Previous frame"
+            className="w-7 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#2a2e38] disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
+          <span className="px-2 font-mono-num text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+            Frame {snap.frameIndex + 1} / {snap.frameCount}
+          </span>
+          <button
+            type="button"
+            disabled={snap.frameIndex >= snap.frameCount - 1}
+            onClick={() => engine.selectFrame(snap.frameIndex + 1)}
+            aria-label="Next frame"
+            className="w-7 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#2a2e38] disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowOriginal((v) => !v)}
+          className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md border text-[11px] font-semibold cursor-pointer transition ${
+            showOriginal
+              ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
+              : 'bg-white dark:bg-[#22252d] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#2a2e38]'
+          }`}
+          title="Compare frame before and after effects"
+        >
+          <Eye className="w-3.5 h-3.5" />
+          <span>{showOriginal ? 'Original' : 'Live FX'}</span>
+        </button>
+      </div>
+
+      <div
+        className={`relative w-full aspect-video max-h-36 sm:max-h-44 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 flex items-center justify-center ${
+          snap.paperBg === 'checker'
+            ? 'canvas-checker'
+            : snap.paperBg === 'slate'
+              ? 'bg-[#1e2430]'
+              : snap.paperBg === 'cream'
+                ? 'bg-[#faf3e3]'
+                : 'bg-white'
+        }`}
+      >
+        <canvas ref={previewRef} width={480} height={270} className="w-full h-full object-contain block" />
+        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/65 text-white text-[10px] font-semibold pointer-events-none">
+          {showOriginal ? 'Before (Original)' : 'After (Preview)'}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-1 overflow-x-auto pb-0.5 studio-scroll">
+        {FX_PRESETS.map((p) => {
+          const isMatch =
+            fx.op === p.patch.op &&
+            fx.bri === p.patch.bri &&
+            fx.con === p.patch.con &&
+            fx.sat === p.patch.sat &&
+            fx.hue === p.patch.hue &&
+            fx.blur === p.patch.blur &&
+            fx.inv === p.patch.inv;
+          return (
+            <button
+              key={p.label}
+              type="button"
+              onClick={() => {
+                setShowOriginal(false);
+                engine.setFrameFx(p.patch);
+              }}
+              className={`px-2 py-1 rounded-md text-[11px] font-semibold border whitespace-nowrap shrink-0 cursor-pointer transition ${
+                isMatch
+                  ? 'bg-[#e8472f] border-[#e8472f] text-white'
+                  : 'bg-white dark:bg-[#22252d] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-[#e8472f]'
+              }`}
+            >
+              {p.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
   return (
-    <DrawerFrame title="Frame Effects" subtitle={`Frame ${snap.frameIndex + 1} · Non-destructive filters & transform`} onClose={onClose} widthClass="sm:w-[410px]">
-      <div className="space-y-2">
+    <DrawerFrame
+      title="Frame Effects"
+      subtitle={`Frame ${snap.frameIndex + 1} · Real-time filter & transform preview`}
+      onClose={onClose}
+      widthClass="sm:w-[430px]"
+      stickyTop={previewSticky}
+    >
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5">
         {slider('op', 'Opacity', 5, 100, '%')}
         {slider('bri', 'Brightness', 0, 250, '%')}
         {slider('con', 'Contrast', 0, 250, '%')}
@@ -46,8 +169,8 @@ export const FxDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
         {slider('zoom', 'Zoom Frame', 25, 250, '%')}
       </div>
 
-      <div className="flex items-center gap-3 pt-1">
-        <label className="flex items-center gap-1.5 cursor-pointer">
+      <div className="flex flex-wrap items-center gap-3 pt-1">
+        <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200">
           <input
             type="checkbox"
             checked={!!fx.fh}
@@ -56,7 +179,7 @@ export const FxDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
           />
           <span>Flip H</span>
         </label>
-        <label className="flex items-center gap-1.5 cursor-pointer">
+        <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200">
           <input
             type="checkbox"
             checked={!!fx.fv}
@@ -65,7 +188,7 @@ export const FxDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
           />
           <span>Flip V</span>
         </label>
-        <label className="flex items-center gap-1.5 cursor-pointer">
+        <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200">
           <input
             type="checkbox"
             checked={!!fx.inv}
@@ -79,8 +202,11 @@ export const FxDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
       <div className="flex items-center gap-2 pt-2">
         <button
           type="button"
-          onClick={() => engine.resetFrameFx()}
-          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer"
+          onClick={() => {
+            setShowOriginal(false);
+            engine.resetFrameFx();
+          }}
+          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] hover:bg-slate-50 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
         >
           <RotateCcw className="w-3.5 h-3.5" />
           <span>Reset</span>

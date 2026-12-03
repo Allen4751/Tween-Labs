@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Layers } from 'lucide-react';
+import { Layers, WifiOff } from 'lucide-react';
 import { StudioEngine } from './engine/studioEngine';
 import type { Point, ThemeMode, VideoImportInfo } from './types/studio';
 import { useOnlineStatus } from './hooks/usePWAInstall';
@@ -207,7 +207,7 @@ export default function App() {
           type="button"
           onClick={() => setMobileInspector((v) => !v)}
           title="Layers & Properties"
-          className="md:hidden absolute right-2.5 bottom-2.5 z-20 inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-slate-700 shadow-lg text-xs font-semibold cursor-pointer"
+          className="md:hidden absolute right-2.5 bottom-2.5 z-20 inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-slate-700/80 shadow-md backdrop-blur-md text-xs font-semibold cursor-pointer"
         >
           <Layers className="w-3.5 h-3.5 text-[#e8472f]" />
           <span>Layers</span>
@@ -317,11 +317,11 @@ export default function App() {
         </div>
       )}
 
-      {/* Offline Mode Pill (shown only when disconnected) */}
+      {/* Offline Mode Banner (shown only when disconnected) */}
       {!isOnline && !offlineDismissed && (
-        <div className="fixed top-13 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500 text-white text-[11px] font-semibold shadow-lg">
-          <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
-          <span>Offline Mode — Local saves active</span>
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-semibold shadow-lg">
+          <WifiOff className="w-3.5 h-3.5 shrink-0" />
+          <span className="whitespace-nowrap">Offline Mode · Local saves active</span>
           <button
             type="button"
             onClick={() => setOfflineDismissed(true)}

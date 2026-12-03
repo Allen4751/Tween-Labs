@@ -734,7 +734,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
         </div>
 
         {/* Bottom-left Stage Status & Zoom HUD */}
-        <div className="absolute bottom-2.5 left-2.5 z-10 flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg bg-white/90 dark:bg-[#1c1e24]/90 border border-slate-200 dark:border-slate-700/80 shadow-md backdrop-blur-sm text-xs select-none max-w-[calc(100%-6.5rem)] sm:max-w-none">
+        <div className="absolute bottom-2.5 left-2.5 z-10 h-8 flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2.5 rounded-lg bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-slate-700/80 shadow-md backdrop-blur-md text-xs select-none max-w-[calc(100%-6.75rem)] sm:max-w-none">
           <button
             type="button"
             onClick={() => engine.zoomStep(0.8)}

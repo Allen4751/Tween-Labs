@@ -11,6 +11,7 @@ import type {
 } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
 import { renderSpeechBubbleToCanvas } from '../../engine/bubbleAndAssets';
+import { DocumentationModal } from './DocumentationModal';
 
 const ModalShell: React.FC<{ title: string; onClose: () => void; widthClass?: string; children: React.ReactNode }> = ({
   title,
@@ -565,22 +566,7 @@ export const ShortcutsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =
 };
 
 export const HelpModal: React.FC<{ onClose: () => void }> = ({ onClose }) => (
-  <ModalShell title="Tween Studio Guide" onClose={onClose} widthClass="max-w-lg">
-    <div className="space-y-2.5 text-slate-700 dark:text-slate-200 leading-relaxed">
-      <p>
-        <strong>Objects, Motion Paths &amp; Curves:</strong> Draw with the Pen (<strong>B</strong>) or Bezier Curve Pen (<strong>C</strong>), toggle Mirror Symmetry (<strong>Y</strong>), align cleanly using magenta Snap Guides, enable <strong>Arc</strong> for curved Bezier tweens, or dial custom easing curves in the inspector.
-      </p>
-      <p>
-        <strong>Direct On-Canvas IK Rigging:</strong> In <em>Stick Rig</em> or <em>Character Studio</em>, click <strong>IK Pose</strong> to drag colored hand, foot, hip, and head pins directly on stage and stamp poses across frames.
-      </p>
-      <p>
-        <strong>My Assets, Speech Bubbles &amp; SFX:</strong> Save characters or custom drawings into <strong>My Assets</strong> to reuse across projects, place comic bubbles with <strong>Q</strong>, set layer blend modes, mark timeline loop ranges, and drop synthesized cartoon <strong>SFX</strong> tracks straight onto any frame.
-      </p>
-      <p>
-        <strong>Auto-Save &amp; Offline App:</strong> All projects, assets, and audio tracks save automatically to your browser&apos;s IndexedDB storage. Once hosted on HTTPS, install Tween Studio offline via <strong>Install App</strong> in the top bar (or your browser&apos;s <em>Add to Home Screen</em> / <em>Install</em> menu).
-      </p>
-    </div>
-  </ModalShell>
+  <DocumentationModal onClose={onClose} />
 );
 
 export const ClearAllProjectsModal: React.FC<{ engine: StudioEngine; onClose: () => void }> = ({ engine, onClose }) => (

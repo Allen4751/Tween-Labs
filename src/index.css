@@ -30,7 +30,6 @@ body,
 /* Custom thin scrollbars for timeline & inspector panels */
 .studio-scroll {
   scrollbar-width: thin;
-  overscroll-behavior: contain;
 }
 .studio-scroll::-webkit-scrollbar {
   width: 6px;

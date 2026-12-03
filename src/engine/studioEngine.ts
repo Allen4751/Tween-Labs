@@ -188,6 +188,7 @@ export class StudioEngine {
   safeGuides = false;
   gridMode: GridMode = 'off';
   soloLi: number | null = null;
+  fxPreviewActive = false;
   exportState: ExportProgressState | null = null;
   private exportCancelled = false;
   symmetryOn = false;
@@ -767,15 +768,17 @@ export class StudioEngine {
       g.fillRect(0, 0, this.W, this.H);
     }
     const fx = f.fx;
+    const applyFx = !edit || this.fxPreviewActive;
     const camNow =
       !edit && frameIdx != null && this.frames.some((fr) => fr.cam) ? this.camFor(frameIdx) : null;
     const useSolo = edit && this.soloLi != null && this.soloLi >= 0 && this.soloLi < f.layers.length;
 
-    if (!edit && fx && (fx.op !== 100 || colorFxActive(fx))) {
+    if (applyFx && fx && (fx.op !== 100 || colorFxActive(fx))) {
       const buf = makeCanvas(this.W, this.H);
       const bg = buf.getContext('2d')!;
       f.layers.forEach((_l, i) => {
-        if (!f.meta[i].visible) return;
+        const isVis = useSolo ? i === this.soloLi : !!f.meta[i]?.visible;
+        if (!isVis) return;
         bg.save();
         if (camNow) this.camApply(bg, camNow, f.meta[i].depth);
         this.drawLayerOn(bg, f, i);
@@ -796,7 +799,7 @@ export class StudioEngine {
     }
 
     g.save();
-    if (!edit && fx && (fx.rot || fx.zoom !== 100 || fx.fh || fx.fv)) {
+    if (applyFx && fx && (fx.rot || fx.zoom !== 100 || fx.fh || fx.fv)) {
       g.translate(this.W / 2, this.H / 2);
       if (fx.rot) g.rotate((fx.rot * Math.PI) / 180);
       const z = fx.zoom / 100;
@@ -804,7 +807,7 @@ export class StudioEngine {
       g.translate(-this.W / 2, -this.H / 2);
     }
     f.layers.forEach((_l, i) => {
-      const isVis = useSolo ? i === this.soloLi : !!f.meta[i].visible;
+      const isVis = useSolo ? i === this.soloLi : !!f.meta[i]?.visible;
       if (!isVis) return;
       g.save();
       if (camNow) this.camApply(g, camNow, f.meta[i].depth);
@@ -4238,6 +4241,36 @@ export class StudioEngine {
   }
 
   // ---------- Frame FX, Camera & Loop Tween ----------
+  setFxPreviewActive(on: boolean): void {
+    if (this.fxPreviewActive === on) return;
+    this.fxPreviewActive = on;
+    this.render();
+  }
+
+  renderFxPreview(cv: HTMLCanvasElement, frameIdx: number, applyFx: boolean): void {
+    const fr = this.frames[frameIdx];
+    const g = cv.getContext('2d');
+    if (!fr || !g) return;
+    g.clearRect(0, 0, cv.width, cv.height);
+    const paperHex = this.paperExportHex(false);
+    if (paperHex) {
+      g.fillStyle = paperHex;
+      g.fillRect(0, 0, cv.width, cv.height);
+    }
+    const tmp = makeCanvas(this.W, this.H);
+    const prevFlag = this.fxPreviewActive;
+    this.fxPreviewActive = applyFx;
+    try {
+      this.drawFrame(fr, frameIdx, tmp, !applyFx, null);
+    } finally {
+      this.fxPreviewActive = prevFlag;
+    }
+    const sc = Math.min(cv.width / this.W, cv.height / this.H);
+    const dw = this.W * sc;
+    const dh = this.H * sc;
+    g.drawImage(tmp, (cv.width - dw) / 2, (cv.height - dh) / 2, dw, dh);
+  }
+
   setFrameFx(patch: Partial<FrameFx>): void {
     const f = this.curF();
     if (!f) return;
