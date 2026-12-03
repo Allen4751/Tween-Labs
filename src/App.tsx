@@ -77,6 +77,61 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    const syncThemeFromStorage = () => {
+      try {
+        const stored = localStorage.getItem('tw-theme') === 'light' ? 'light' : 'dark';
+        setTheme((prev) => (prev === stored ? prev : stored));
+        const root = document.documentElement;
+        if (stored === 'dark') root.classList.add('dark');
+        else root.classList.remove('dark');
+        const metaTheme = document.querySelector('meta[name="theme-color"]');
+        if (metaTheme) metaTheme.setAttribute('content', stored === 'dark' ? '#141519' : '#ffffff');
+      } catch {
+        // ignore
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        engine.pauseForBackground();
+      } else {
+        syncThemeFromStorage();
+        engine.resumeFromBackground();
+      }
+    };
+
+    const onPageHide = () => {
+      engine.pauseForBackground();
+    };
+
+    const onPageShow = () => {
+      syncThemeFromStorage();
+      engine.resumeFromBackground();
+    };
+
+    const onBlur = () => {
+      engine.resetTransientInputs();
+    };
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'tw-theme') syncThemeFromStorage();
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [engine]);
+
+  useEffect(() => {
     engine.onToast = (msg) => {
       setToastMsg(msg);
       if (toastTimer.current) clearTimeout(toastTimer.current);

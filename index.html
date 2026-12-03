@@ -19,6 +19,20 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      try {
+        var t = localStorage.getItem('tw-theme');
+        var root = document.documentElement;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (t === 'light') {
+          root.classList.remove('dark');
+          if (meta) meta.setAttribute('content', '#ffffff');
+        } else {
+          root.classList.add('dark');
+          if (meta) meta.setAttribute('content', '#141519');
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body class="bg-slate-100 dark:bg-[#111318] text-slate-900 dark:text-slate-100 antialiased overflow-hidden select-none">
     <div id="root"></div>

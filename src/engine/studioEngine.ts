@@ -294,6 +294,7 @@ export class StudioEngine {
   private tickIndex = 0;
   private pointers = new Map<number, Point>();
   private pinchStart: { d: number; z: number; cx: number; cy: number; px: number; py: number } | null = null;
+  private resumeSeq = 0;
 
   // Subscribers & Callbacks
   private listeners = new Set<() => void>();
@@ -452,6 +453,7 @@ export class StudioEngine {
       gridMode: this.gridMode,
       soloLayerIndex: this.soloLi,
       exportState: this.exportState ? Object.assign({}, this.exportState) : null,
+      resumeSeq: this.resumeSeq,
     };
     return this.cachedSnap;
   };
@@ -558,14 +560,108 @@ export class StudioEngine {
 
   fitZoom(): void {
     if (!this.viewEl) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     const r = this.viewEl.getBoundingClientRect();
-    if (!r.width || !r.height) return;
+    if (r.width < 40 || r.height < 40) return;
     const pad = window.innerWidth <= 900 ? 16 : 48;
     const s = Math.min((r.width - pad) / this.W, (r.height - pad) / this.H, 1.5);
     this.zoom = clamp(s, 0.12, 4);
     this.panX = Math.round((r.width - this.W * this.zoom) / 2);
     this.panY = Math.round((r.height - this.H * this.zoom) / 2);
     this.applyTx();
+    this.emit();
+  }
+
+  resetTransientInputs(): void {
+    this.pointers.clear();
+    this.pinchStart = null;
+    this.panStart = null;
+    this.drag = null;
+    this.rigDragJoint = null;
+    this.rulerDrag = null;
+    this.camDrag = false;
+    this.camS0 = null;
+    this.camK0 = null;
+    this.curveDraggingHandle = false;
+    this.rulerAnchor = null;
+    this.activeSnapLines = {};
+    this.hoverPt = null;
+    this.spaceDown = false;
+    this.shiftDown = false;
+    this.ctrlDown = false;
+    if (this.liveC) {
+      this.liveC.style.opacity = '1';
+      this.liveC.getContext('2d')?.clearRect(0, 0, this.W, this.H);
+    }
+    this.drawUI();
+  }
+
+  pauseForBackground(): void {
+    if (this.playing) this.stop();
+    if (this.recording) this.stopRecording();
+    this.resetTransientInputs();
+    if (this.saveTimer || this.saveStatus === 'unsaved') {
+      void this.saveNow();
+    }
+  }
+
+  handleCanvasContextRestored(): void {
+    this.resizeCanvasStack();
+    this.applyTx();
+    this.render();
+    this.drawWave();
+    this.resumeSeq++;
+    this.emit();
+  }
+
+  resumeFromBackground(): void {
+    this.resetTransientInputs();
+    if (this.scrubAudioCtx) {
+      if (this.scrubAudioCtx.state === 'closed') {
+        this.scrubAudioCtx = null;
+      } else if (
+        this.scrubAudioCtx.state === 'suspended' ||
+        (this.scrubAudioCtx.state as string) === 'interrupted'
+      ) {
+        void this.scrubAudioCtx.resume().catch(() => {});
+      }
+    }
+
+    const stackDrifted = [this.paperC, this.compC, this.onionC, this.liveC, this.uiC].some(
+      (c) => c && (c.width !== this.W || c.height !== this.H),
+    );
+    if (stackDrifted) {
+      this.resizeCanvasStack();
+    } else {
+      this.drawPaper();
+    }
+
+    if (this.viewEl) {
+      const r = this.viewEl.getBoundingClientRect();
+      if (r.width >= 40 && r.height >= 40) {
+        const sw = this.W * this.zoom;
+        const sh = this.H * this.zoom;
+        const invalidTx =
+          !Number.isFinite(this.zoom) ||
+          !Number.isFinite(this.panX) ||
+          !Number.isFinite(this.panY) ||
+          this.zoom < 0.08 ||
+          this.zoom > 8 ||
+          this.panX + sw < 24 ||
+          this.panX > r.width - 24 ||
+          this.panY + sh < 24 ||
+          this.panY > r.height - 24;
+        if (invalidTx) {
+          this.fitZoom();
+        } else {
+          this.applyTx();
+        }
+      }
+    }
+
+    this.render();
+    this.drawWave();
+    this.resumeSeq++;
     this.emit();
   }
 
@@ -1519,7 +1615,20 @@ export class StudioEngine {
   // ---------- Pointer / Drawing Handlers ----------
   onStagePointerDown(e: PointerEvent): void {
     if (!this.viewEl) return;
-    this.viewEl.setPointerCapture(e.pointerId);
+    if (e.pointerType === 'mouse') {
+      for (const id of Array.from(this.pointers.keys())) {
+        if (id !== e.pointerId) this.pointers.delete(id);
+      }
+      this.pinchStart = null;
+    } else if (e.isPrimary && this.pointers.size >= 2) {
+      this.pointers.clear();
+      this.pinchStart = null;
+    }
+    try {
+      this.viewEl.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore pointer capture failures on synthetic/resumed pointers
+    }
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.pointers.size === 2) {
       const pts = [...this.pointers.values()];
@@ -2155,6 +2264,13 @@ export class StudioEngine {
   }
 
   onStagePointerUp(e: PointerEvent): void {
+    try {
+      if (this.viewEl?.hasPointerCapture?.(e.pointerId)) {
+        this.viewEl.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
     this.pointers.delete(e.pointerId);
     if (this.pointers.size < 2) this.pinchStart = null;
     if (this.rigDragJoint) {
@@ -4325,9 +4441,14 @@ export class StudioEngine {
     try {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AC) return;
+      if (this.scrubAudioCtx && this.scrubAudioCtx.state === 'closed') {
+        this.scrubAudioCtx = null;
+      }
       if (!this.scrubAudioCtx) this.scrubAudioCtx = new AC();
       const ctx = this.scrubAudioCtx;
-      if (ctx.state === 'suspended') void ctx.resume();
+      if (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') {
+        void ctx.resume();
+      }
       const src = ctx.createBufferSource();
       src.buffer = this.audBuf;
       const gain = ctx.createGain();

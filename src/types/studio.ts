@@ -397,4 +397,5 @@ export interface EngineSnapshot {
   gridMode: GridMode;
   soloLayerIndex: number | null;
   exportState: ExportProgressState | null;
+  resumeSeq: number;
 }

@@ -1,16 +1,63 @@
 class TweenIDB {
   private db: IDBDatabase | null = null;
+  private openPromise: Promise<IDBDatabase> | null = null;
 
   private open(): Promise<IDBDatabase> {
-    return new Promise((res, rej) => {
+    if (this.openPromise) return this.openPromise;
+    this.openPromise = new Promise<IDBDatabase>((res, rej) => {
       const r = indexedDB.open('tween-studio', 1);
       r.onupgradeneeded = () => {
         if (!r.result.objectStoreNames.contains('p')) {
           r.result.createObjectStore('p');
         }
       };
-      r.onsuccess = () => res(r.result);
-      r.onerror = () => rej(r.error);
+      r.onsuccess = () => {
+        const db = r.result;
+        db.onclose = () => {
+          if (this.db === db) this.db = null;
+        };
+        db.onversionchange = () => {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+          if (this.db === db) this.db = null;
+        };
+        db.onabort = () => {
+          if (this.db === db) this.db = null;
+        };
+        this.db = db;
+        this.openPromise = null;
+        res(db);
+      };
+      r.onerror = () => {
+        this.openPromise = null;
+        rej(r.error);
+      };
+      r.onblocked = () => {
+        this.openPromise = null;
+      };
+    });
+    return this.openPromise;
+  }
+
+  private async getDB(): Promise<IDBDatabase> {
+    if (this.db) return this.db;
+    return this.open();
+  }
+
+  private runTx<T>(
+    db: IDBDatabase,
+    mode: IDBTransactionMode,
+    fn: (store: IDBObjectStore) => IDBRequest<T>,
+  ): Promise<T> {
+    return new Promise((res, rej) => {
+      const t = db.transaction('p', mode);
+      const rq = fn(t.objectStore('p'));
+      t.oncomplete = () => res(rq.result);
+      t.onerror = () => rej(t.error);
+      t.onabort = () => rej(t.error || new Error('IndexedDB transaction aborted'));
     });
   }
 
@@ -18,13 +65,21 @@ class TweenIDB {
     mode: IDBTransactionMode,
     fn: (store: IDBObjectStore) => IDBRequest<T>,
   ): Promise<T> {
-    const db = this.db || (this.db = await this.open());
-    return new Promise((res, rej) => {
-      const t = db.transaction('p', mode);
-      const rq = fn(t.objectStore('p'));
-      t.oncomplete = () => res(rq.result);
-      t.onerror = () => rej(t.error);
-    });
+    const db = await this.getDB();
+    try {
+      return await this.runTx(db, mode, fn);
+    } catch {
+      // Mobile browsers often close idle IDBDatabase connections while backgrounded;
+      // clear the stale handle and retry once on a fresh connection.
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+      if (this.db === db) this.db = null;
+      const freshDb = await this.open();
+      return this.runTx(freshDb, mode, fn);
+    }
   }
 
   async getK<T = unknown>(k: string): Promise<T | null> {

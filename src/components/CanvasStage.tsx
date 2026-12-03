@@ -58,19 +58,44 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
   const contextBarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!viewRef.current || !stageRef.current || !paperRef.current || !compRef.current || !onionRef.current || !liveRef.current || !uiRef.current) {
+    const view = viewRef.current;
+    const stage = stageRef.current;
+    const paper = paperRef.current;
+    const comp = compRef.current;
+    const onionC = onionRef.current;
+    const live = liveRef.current;
+    const uiC = uiRef.current;
+    if (!view || !stage || !paper || !comp || !onionC || !live || !uiC) {
       return;
     }
     engine.attachCanvases({
-      view: viewRef.current,
-      stage: stageRef.current,
-      paper: paperRef.current,
-      comp: compRef.current,
-      onionC: onionRef.current,
-      live: liveRef.current,
-      uiC: uiRef.current,
+      view,
+      stage,
+      paper,
+      comp,
+      onionC,
+      live,
+      uiC,
       wave: null,
     });
+
+    const canvases = [paper, comp, onionC, live, uiC];
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+    const onContextRestored = () => {
+      engine.handleCanvasContextRestored();
+    };
+    canvases.forEach((c) => {
+      c.addEventListener('contextlost', onContextLost);
+      c.addEventListener('contextrestored', onContextRestored);
+    });
+    return () => {
+      canvases.forEach((c) => {
+        c.removeEventListener('contextlost', onContextLost);
+        c.removeEventListener('contextrestored', onContextRestored);
+      });
+    };
   }, [engine]);
 
   useEffect(() => {
@@ -95,10 +120,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
     if (!el) return;
     let prevW = el.clientWidth;
     let prevH = el.clientHeight;
+    let prevWinW = window.innerWidth;
     const ro = new ResizeObserver((entries) => {
+      if (document.hidden) return;
       const rect = entries[0]?.contentRect;
-      if (!rect || !rect.width || !rect.height) return;
-      if (prevW > 0 && prevH > 0) {
+      if (!rect || rect.width < 40 || rect.height < 40) return;
+      if (prevW >= 40 && prevH >= 40) {
         engine.panX += Math.round((rect.width - prevW) / 2);
         engine.panY += Math.round((rect.height - prevH) / 2);
         engine.applyTx();
@@ -109,11 +136,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
       prevH = rect.height;
     });
     ro.observe(el);
-    const onResize = () => engine.fitZoom();
+    const onResize = () => {
+      if (document.hidden || el.clientWidth < 40 || el.clientHeight < 40) return;
+      const wChanged = Math.abs(window.innerWidth - prevWinW) > 40;
+      prevWinW = window.innerWidth;
+      if (wChanged) {
+        engine.fitZoom();
+      }
+    };
+    const onOrientation = () => {
+      if (document.hidden) return;
+      requestAnimationFrame(() => engine.fitZoom());
+    };
     window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onOrientation);
     return () => {
       ro.disconnect();
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onOrientation);
     };
   }, [engine]);
 
@@ -675,7 +715,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
         >
           <div
             ref={stageRef}
-            className="absolute top-0 left-0 origin-top-left rounded-[2px] shadow-[0_14px_45px_rgba(0,0,0,0.28)] dark:shadow-[0_18px_60px_rgba(0,0,0,0.65)] ring-1 ring-black/10 dark:ring-white/10"
+            className={`absolute top-0 left-0 origin-top-left rounded-[2px] shadow-[0_14px_45px_rgba(0,0,0,0.28)] dark:shadow-[0_18px_60px_rgba(0,0,0,0.65)] ring-1 ring-black/10 dark:ring-white/10 ${
+              snap.paperBg === 'cream'
+                ? 'bg-[#faf3e3]'
+                : snap.paperBg === 'slate'
+                  ? 'bg-[#1e2430]'
+                  : snap.paperBg === 'checker'
+                    ? 'canvas-checker'
+                    : 'bg-white'
+            }`}
           >
             <canvas ref={paperRef} className="absolute inset-0 pointer-events-none block" />
             <canvas ref={compRef} className="absolute inset-0 pointer-events-none block" />

@@ -419,7 +419,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           const inLoop = hasLoopRange && i >= loopMin && i <= loopMax;
           const camKey = !!frame.cam;
           const hasFx = !!frame.fx;
-          const tickKey = `${snap.paperBg}_${snap.frameIndex === i ? snap.memMb.toFixed(2) : ''}_${frame.hold}_${hasFx}_${camKey}_${frame.layers.map((l) => l._d || 0).join(',')}`;
+          const tickKey = `${snap.paperBg}_${snap.resumeSeq}_${snap.frameIndex === i ? snap.memMb.toFixed(2) : ''}_${frame.hold}_${hasFx}_${camKey}_${frame.layers.map((l) => l._d || 0).join(',')}`;
 
           return (
             <div
