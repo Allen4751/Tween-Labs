@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Layers } from 'lucide-react';
 import { StudioEngine } from './engine/studioEngine';
 import type { Point, ThemeMode, VideoImportInfo } from './types/studio';
+import { useOnlineStatus } from './hooks/usePWAInstall';
 import { TopBar } from './components/TopBar';
 import { ToolRail } from './components/ToolRail';
 import { CanvasStage } from './components/CanvasStage';
@@ -55,11 +56,19 @@ export default function App() {
   } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isOnline = useOnlineStatus();
+  const [offlineDismissed, setOfflineDismissed] = useState(false);
+
+  useEffect(() => {
+    if (isOnline) setOfflineDismissed(false);
+  }, [isOnline]);
 
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') root.classList.add('dark');
     else root.classList.remove('dark');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', theme === 'dark' ? '#141519' : '#ffffff');
     try {
       localStorage.setItem('tw-theme', theme);
     } catch {
@@ -250,6 +259,22 @@ export default function App() {
               style={{ width: `${snap.exportState.pct}%` }}
             />
           </div>
+        </div>
+      )}
+
+      {/* Offline Mode Pill (shown only when disconnected) */}
+      {!isOnline && !offlineDismissed && (
+        <div className="fixed top-13 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500 text-white text-[11px] font-semibold shadow-lg">
+          <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
+          <span>Offline Mode — Local saves active</span>
+          <button
+            type="button"
+            onClick={() => setOfflineDismissed(true)}
+            aria-label="Dismiss offline notice"
+            className="ml-0.5 hover:opacity-80 cursor-pointer font-bold"
+          >
+            ×
+          </button>
         </div>
       )}
 

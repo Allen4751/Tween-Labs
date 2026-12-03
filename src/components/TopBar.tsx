@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { EngineSnapshot, ThemeMode } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   engine: StudioEngine;
@@ -382,7 +383,8 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       <div className="flex-1 min-w-[8px]" />
 
-      {/* Right utility buttons */}
+      {/* Install PWA + Right utility buttons */}
+      <PWAInstallButton />
       <button type="button" onClick={onToggleTheme} className={btnCls} title="Switch dark / light theme">
         {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
       </button>
