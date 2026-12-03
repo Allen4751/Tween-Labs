@@ -4,20 +4,24 @@ import type {
   CameraKey,
   CharacterLook,
   CharacterPose,
+  CurveAnchor,
   EasingId,
   EngineSnapshot,
   FloatingSelection,
   FrameData,
   FrameFx,
+  LayerBlendMode,
   LayerCanvas,
   LayerMeta,
   PaperBgMode,
   Point,
   ProjectMeta,
   RigState,
+  SavedAsset,
   SceneNode,
   SelectionPropsSnapshot,
   ShapeSpec,
+  SpeechBubbleSpec,
   TextSpec,
   ToolId,
   VideoImportInfo,
@@ -32,11 +36,22 @@ import {
   charInfo,
   charWalkPose,
   compileScript,
+  drawChar,
   lerp,
   lerpPose,
   propCanvas,
   renderChar,
 } from './character';
+import { renderSpeechBubbleToCanvas, saveCharacterAssetToIDB, saveObjectAssetToIDB } from './bubbleAndAssets';
+import {
+  type JointId,
+  type RigJointPin,
+  applyCharJointDrag,
+  applyStickJointDrag,
+  computeCharJoints,
+  computeStickJoints,
+} from './ikSolver';
+import { synthesizeSfxBlob } from './sfxLibrary';
 import {
   type RulerState,
   brushSeg,
@@ -78,6 +93,7 @@ import {
   cloneNode,
   colorFxActive,
   composeChild,
+  evalCubicBezier,
   fxActive,
   hitNode,
   makeCanvas,
@@ -111,10 +127,12 @@ const PT_MAP: Record<ToolId, string> = {
   sel: 'v',
   pen: 'b',
   eraser: 'e',
+  curve: 'c',
   line: 'l',
   rect: 'r',
   ellipse: 'o',
   text: 't',
+  bubble: 'q',
   fill: 'g',
   pick: 'i',
   lasso: 's',
@@ -163,6 +181,31 @@ export class StudioEngine {
   fillShape = false;
   objMode = true;
   safeGuides = false;
+  symmetryOn = false;
+  snapGuidesOn = true;
+  private activeSnapLines: { x?: number; y?: number } = {};
+  loopIn: number | null = null;
+  loopOut: number | null = null;
+  audioScrubOn = true;
+  private scrubAudioCtx: AudioContext | null = null;
+  motionArcOn = false;
+  tweenCurveCtrl: Point | null = null;
+  curveAnchors: CurveAnchor[] = [];
+  private curveDraggingHandle = false;
+  rigOverlay:
+    | null
+    | { kind: 'stick'; rig: RigState; autoStamp: boolean; onSync?: (rig: RigState) => void }
+    | {
+        kind: 'char';
+        look: CharacterLook;
+        pose: CharacterPose;
+        x: number;
+        y: number;
+        sc: number;
+        autoStamp: boolean;
+        onSync?: (pose: CharacterPose, x: number, y: number) => void;
+      } = null;
+  private rigDragJoint: JointId | null = null;
 
   onion = false;
   onionN = 2;
@@ -184,7 +227,7 @@ export class StudioEngine {
   hoverPt: Point | null = null;
   floatSel: FloatingSelection | null = null;
   selClip: FloatingSelection | null = null;
-  pickingMode: null | 'pivot' | 'cam' | 'loop' | 'lip' | 'text' = null;
+  pickingMode: null | 'pivot' | 'cam' | 'loop' | 'lip' | 'text' | 'bubble' = null;
   camDrag = false;
   camS0: Point | null = null;
   camK0: { x: number; y: number } | null = null;
@@ -247,6 +290,7 @@ export class StudioEngine {
   private cachedSnap: EngineSnapshot | null = null;
   onToast: (msg: string) => void = () => {};
   onTextRequest: (pos: Point) => void = () => {};
+  onBubbleRequest: (pos: Point) => void = () => {};
   onVideoDialog: (info: VideoImportInfo, file: File) => Promise<{ fps: number; audio: boolean; start: number; dur: number } | null> = async () => null;
   onCamPickSample?: (cam: CameraKey) => void;
   onLoopPickResult?: (x: number, y: number, w: number, h: number) => void;
@@ -381,6 +425,16 @@ export class StudioEngine {
       lipPos: Object.assign({}, this.lipPos),
       estimatedTotalTimeSec: totalTicks / Math.max(1, this.fps),
       pickingMode: this.pickingMode,
+      symmetryOn: this.symmetryOn,
+      snapGuidesOn: this.snapGuidesOn,
+      layerBlendMode: curMeta.blendMode || 'source-over',
+      loopIn: this.loopIn,
+      loopOut: this.loopOut,
+      audioScrubOn: this.audioScrubOn,
+      motionArcOn: this.motionArcOn,
+      curveAnchorCount: this.curveAnchors.length,
+      rigOverlayKind: this.rigOverlay ? this.rigOverlay.kind : null,
+      rigOverlayAutoStamp: this.rigOverlay ? this.rigOverlay.autoStamp : false,
     };
     return this.cachedSnap;
   };
@@ -571,6 +625,8 @@ export class StudioEngine {
     const m = f.meta[i];
     const a = m.opacity == null ? 1 : m.opacity;
     g.save();
+    g.globalCompositeOperation = m.blendMode || 'source-over';
+    g.save();
     g.globalAlpha = a;
     g.drawImage(L, 0, 0);
     g.restore();
@@ -581,6 +637,7 @@ export class StudioEngine {
       });
     }
     if (this.floatSel && this.floatSel.frame === f && this.floatSel.li === i) this.drawFloat(g);
+    g.restore();
   }
 
   drawFrame = (f: FrameData, frameIdx: number | null, cv: HTMLCanvasElement, edit: boolean): void => {
@@ -691,6 +748,40 @@ export class StudioEngine {
       g.restore();
     }
 
+    if (this.symmetryOn) {
+      g.save();
+      g.strokeStyle = 'rgba(139, 92, 246, 0.72)';
+      g.lineWidth = 1.5 * u;
+      g.setLineDash([7 * u, 5 * u]);
+      g.beginPath();
+      g.moveTo(this.W / 2, 0);
+      g.lineTo(this.W / 2, this.H);
+      g.stroke();
+      g.fillStyle = 'rgba(139, 92, 246, 0.85)';
+      g.fillRect(this.W / 2 - 4 * u, 0, 8 * u, 10 * u);
+      g.restore();
+    }
+
+    if (this.activeSnapLines.x != null || this.activeSnapLines.y != null) {
+      g.save();
+      g.strokeStyle = '#ec4899';
+      g.lineWidth = 1.2 * u;
+      g.setLineDash([4 * u, 4 * u]);
+      if (this.activeSnapLines.x != null) {
+        g.beginPath();
+        g.moveTo(this.activeSnapLines.x, 0);
+        g.lineTo(this.activeSnapLines.x, this.H);
+        g.stroke();
+      }
+      if (this.activeSnapLines.y != null) {
+        g.beginPath();
+        g.moveTo(0, this.activeSnapLines.y);
+        g.lineTo(this.W, this.activeSnapLines.y);
+        g.stroke();
+      }
+      g.restore();
+    }
+
     if (this.drag && (this.drag.mode === 'lasso' || this.drag.mode === 'marq')) {
       g.save();
       g.strokeStyle = '#e8472f';
@@ -708,7 +799,86 @@ export class StudioEngine {
       g.restore();
     }
 
-    if (this.floatSel) this.drawHandles(g, this.floatSel);
+    if (this.floatSel) {
+      if (this.motionArcOn) {
+        const s = this.floatSel;
+        const ctrl = this.getTweenCurveCtrl();
+        g.save();
+        g.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+        g.lineWidth = 2 * u;
+        g.setLineDash([6 * u, 4 * u]);
+        g.beginPath();
+        g.moveTo(s.start.cx, s.start.cy);
+        g.quadraticCurveTo(ctrl.x, ctrl.y, s.cx, s.cy);
+        g.stroke();
+        g.setLineDash([]);
+        for (let t = 0; t <= 1.001; t += 0.125) {
+          const inv = 1 - t;
+          const px = inv * inv * s.start.cx + 2 * inv * t * ctrl.x + t * t * s.cx;
+          const py = inv * inv * s.start.cy + 2 * inv * t * ctrl.y + t * t * s.cy;
+          g.fillStyle = t === 0 ? '#10b981' : t > 0.99 ? '#e8472f' : '#f59e0b';
+          g.beginPath();
+          g.arc(px, py, (t === 0 || t > 0.99 ? 4.5 : 2.8) * u, 0, Math.PI * 2);
+          g.fill();
+        }
+        g.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+        g.lineWidth = u;
+        g.beginPath();
+        g.moveTo(s.start.cx, s.start.cy);
+        g.lineTo(ctrl.x, ctrl.y);
+        g.lineTo(s.cx, s.cy);
+        g.stroke();
+        g.fillStyle = '#ffffff';
+        g.strokeStyle = '#f59e0b';
+        g.lineWidth = 2.2 * u;
+        g.beginPath();
+        g.arc(ctrl.x, ctrl.y, 7 * u, 0, Math.PI * 2);
+        g.fill();
+        g.stroke();
+        g.restore();
+      }
+      this.drawHandles(g, this.floatSel);
+    }
+
+    if (this.curveAnchors.length > 0) {
+      g.save();
+      this.paintCurveAnchors(g, this.curveAnchors, this.color, this.penState.size, true);
+      if (this.symmetryOn) {
+        const mir = this.curveAnchors.map((a) => ({
+          x: this.W - a.x,
+          y: a.y,
+          hx: a.hx != null ? this.W - a.hx : undefined,
+          hy: a.hy,
+        }));
+        this.paintCurveAnchors(g, mir, this.color, this.penState.size, false);
+      }
+      g.strokeStyle = '#2d6cdf';
+      g.lineWidth = 1.3 * u;
+      this.curveAnchors.forEach((a, idx) => {
+        if (a.hx != null && a.hy != null && (a.hx !== a.x || a.hy !== a.y)) {
+          const oppX = a.x * 2 - a.hx;
+          const oppY = a.y * 2 - a.hy;
+          g.beginPath();
+          g.moveTo(oppX, oppY);
+          g.lineTo(a.hx, a.hy);
+          g.stroke();
+          g.fillStyle = '#fff';
+          g.beginPath();
+          g.arc(a.hx, a.hy, 4 * u, 0, Math.PI * 2);
+          g.fill();
+          g.stroke();
+        }
+        g.fillStyle = idx === 0 ? '#10b981' : '#2d6cdf';
+        g.strokeStyle = '#fff';
+        g.fillRect(a.x - 4 * u, a.y - 4 * u, 8 * u, 8 * u);
+        g.strokeRect(a.x - 4 * u, a.y - 4 * u, 8 * u, 8 * u);
+      });
+      g.restore();
+    }
+
+    if (this.rigOverlay) {
+      this.drawRigOverlay(g, u);
+    }
 
     // Camera viewfinder overlay when camera picking is active or cur frame has cam
     const f = this.curF();
@@ -1006,6 +1176,7 @@ export class StudioEngine {
     extra: Partial<FloatingSelection> = {},
   ): void {
     const f = this.curF();
+    this.tweenCurveCtrl = null;
     this.floatSel = Object.assign(
       {
         bmp,
@@ -1291,6 +1462,17 @@ export class StudioEngine {
       return;
     }
 
+    // Direct On-Canvas IK Rig Joint Pin Hit-Testing
+    if (this.rigOverlay) {
+      const pins = this.getRigOverlayPins();
+      const tol = (e.pointerType === 'touch' ? 24 : 16) / this.zoom;
+      const hitPin = [...pins].reverse().find((pin) => Math.hypot(p.x - pin.x, p.y - pin.y) <= tol);
+      if (hitPin) {
+        this.rigDragJoint = hitPin.id;
+        return;
+      }
+    }
+
     // Ruler handle drag (endpoints or center move handle)
     const rh = this.hitRulerHandle(p, e.pointerType);
     if (rh != null) {
@@ -1298,8 +1480,16 @@ export class StudioEngine {
       return;
     }
 
-    // Floating transform interaction
+    // Floating transform + motion arc control point interaction
     if (this.floatSel) {
+      if (this.motionArcOn) {
+        const ctrl = this.getTweenCurveCtrl();
+        const tol = (e.pointerType === 'touch' ? 22 : 14) / this.zoom;
+        if (Math.hypot(p.x - ctrl.x, p.y - ctrl.y) <= tol) {
+          this.drag = { mode: 'arcCtrl', p0: p, last: p, pts: [], a0: 0 };
+          return;
+        }
+      }
       const h = this.hitHandle(p, this.floatSel);
       if (h) {
         const s = this.floatSel;
@@ -1334,6 +1524,21 @@ export class StudioEngine {
     }
     if (this.tool === 'text') {
       this.onTextRequest({ x: Math.round(p.x), y: Math.round(p.y) });
+      return;
+    }
+    if (this.tool === 'bubble') {
+      this.onBubbleRequest({ x: Math.round(p.x), y: Math.round(p.y) });
+      return;
+    }
+    if (this.tool === 'curve') {
+      if (e.detail >= 2 && this.curveAnchors.length >= 2) {
+        this.finishCurveStroke();
+        return;
+      }
+      this.curveAnchors.push({ x: p.x, y: p.y, hx: p.x, hy: p.y });
+      this.curveDraggingHandle = true;
+      this.drawUI();
+      this.emit();
       return;
     }
 
@@ -1465,17 +1670,21 @@ export class StudioEngine {
       const st = this.curToolState();
       const target = this.tool === 'pen' && this.objMode ? this.liveC! : L;
       const g = target.getContext('2d')!;
-      g.save();
-      g.globalAlpha = st.alpha;
-      if (this.tool === 'eraser') g.globalCompositeOperation = 'destination-out';
-      const w = st.size * this.pressScale(e.pressure);
-      if (this.tool === 'eraser' || st.brush === 'round') {
-        g.fillStyle = this.color;
-        paintDot(g, sp, w);
-      } else {
-        brushSeg(g, sp, sp, w, this.color, st.brush);
-      }
-      g.restore();
+      const drawAt = (pt: Point) => {
+        g.save();
+        g.globalAlpha = st.alpha;
+        if (this.tool === 'eraser') g.globalCompositeOperation = 'destination-out';
+        const w = st.size * this.pressScale(e.pressure);
+        if (this.tool === 'eraser' || st.brush === 'round') {
+          g.fillStyle = this.color;
+          paintDot(g, pt, w);
+        } else {
+          brushSeg(g, pt, pt, w, this.color, st.brush);
+        }
+        g.restore();
+      };
+      drawAt(sp);
+      if (this.symmetryOn) drawAt({ x: this.W - sp.x, y: sp.y });
       if (this.tool === 'eraser' && target === L) {
         L._d = 1;
       }
@@ -1511,6 +1720,38 @@ export class StudioEngine {
 
     const rawP = this.toStage(e.clientX, e.clientY);
     this.hoverPt = rawP;
+
+    if (this.rigDragJoint && this.rigOverlay) {
+      if (this.rigOverlay.kind === 'stick') {
+        this.rigOverlay.rig = applyStickJointDrag(this.rigOverlay.rig, this.rigDragJoint, rawP);
+        this.rigOverlay.onSync?.(this.rigOverlay.rig);
+      } else {
+        const res = applyCharJointDrag(
+          this.rigOverlay.look,
+          this.rigOverlay.pose,
+          this.rigOverlay.x,
+          this.rigOverlay.y,
+          this.rigOverlay.sc,
+          this.rigDragJoint,
+          rawP,
+        );
+        this.rigOverlay.pose = res.pose;
+        this.rigOverlay.x = res.x;
+        this.rigOverlay.y = res.y;
+        this.rigOverlay.onSync?.(res.pose, res.x, res.y);
+      }
+      this.drawUI();
+      this.emit();
+      return;
+    }
+
+    if (this.curveDraggingHandle && this.curveAnchors.length > 0) {
+      const last = this.curveAnchors[this.curveAnchors.length - 1];
+      last.hx = rawP.x;
+      last.hy = rawP.y;
+      this.drawUI();
+      return;
+    }
 
     if (this.camDrag && this.camS0 && this.camK0) {
       const f = this.curF();
@@ -1551,6 +1792,11 @@ export class StudioEngine {
     }
 
     let p = rawP;
+    if (this.drag.mode === 'arcCtrl' && this.floatSel) {
+      this.tweenCurveCtrl = { x: p.x, y: p.y };
+      this.drawUI();
+      return;
+    }
     if (this.drag.mode === 'lasso' || this.drag.mode === 'marq') {
       this.drag.last = p;
       if (this.drag.mode === 'lasso') {
@@ -1583,8 +1829,17 @@ export class StudioEngine {
       const s = this.floatSel;
       const st = this.drag.start;
       if (this.drag.h === 'move') {
-        s.cx = st.cx + p.x - this.drag.p0.x;
-        s.cy = st.cy + p.y - this.drag.p0.y;
+        let nx = st.cx + p.x - this.drag.p0.x;
+        let ny = st.cy + p.y - this.drag.p0.y;
+        this.activeSnapLines = {};
+        if (this.snapGuidesOn && !e.altKey) {
+          const snapped = this.computeSnapPosition(s, nx, ny);
+          nx = snapped.cx;
+          ny = snapped.cy;
+          this.activeSnapLines = snapped.lines;
+        }
+        s.cx = nx;
+        s.cy = ny;
       } else if (this.drag.h === 'rot') {
         let ang = st.rot + Math.atan2(p.y - s.cy, p.x - s.cx) - this.drag.a0;
         if (e.shiftKey) ang = (Math.round((ang * 12) / Math.PI) * Math.PI) / 12;
@@ -1629,16 +1884,22 @@ export class StudioEngine {
         const g = this.liveC!.getContext('2d')!;
         g.clearRect(0, 0, this.W, this.H);
         const st = this.curToolState();
-        g.save();
-        g.globalAlpha = st.alpha;
-        if (this.drag.mode === 'eraser' || st.brush === 'round') {
-          g.strokeStyle = this.drag.mode === 'eraser' ? '#e8472f' : this.color;
-          g.fillStyle = this.color;
-          paintSeg(g, this.rulerAnchor, q, st.size);
-        } else {
-          brushSeg(g, this.rulerAnchor, q, st.size, this.color, st.brush);
+        const drawSeg = (aPt: Point, bPt: Point) => {
+          g.save();
+          g.globalAlpha = st.alpha;
+          if (this.drag!.mode === 'eraser' || st.brush === 'round') {
+            g.strokeStyle = this.drag!.mode === 'eraser' ? '#e8472f' : this.color;
+            g.fillStyle = this.color;
+            paintSeg(g, aPt, bPt, st.size);
+          } else {
+            brushSeg(g, aPt, bPt, st.size, this.color, st.brush);
+          }
+          g.restore();
+        };
+        drawSeg(this.rulerAnchor, q);
+        if (this.symmetryOn) {
+          drawSeg({ x: this.W - this.rulerAnchor.x, y: this.rulerAnchor.y }, { x: this.W - q.x, y: q.y });
         }
-        g.restore();
         return;
       }
 
@@ -1651,18 +1912,24 @@ export class StudioEngine {
         y: this.drag.last.y + (dstPt.y - this.drag.last.y) * k,
       };
       const g = target.getContext('2d')!;
-      g.save();
-      g.globalAlpha = st.alpha;
-      if (this.drag.mode === 'eraser') g.globalCompositeOperation = 'destination-out';
       const w = st.size * this.pressScale(e.pressure);
-      if (this.drag.mode === 'eraser' || st.brush === 'round') {
-        g.strokeStyle = this.color;
-        g.fillStyle = this.color;
-        paintSeg(g, this.drag.last, n, w);
-      } else {
-        brushSeg(g, this.drag.last, n, w, this.color, st.brush);
+      const paintBoth = (pA: Point, pB: Point) => {
+        g.save();
+        g.globalAlpha = st.alpha;
+        if (this.drag!.mode === 'eraser') g.globalCompositeOperation = 'destination-out';
+        if (this.drag!.mode === 'eraser' || st.brush === 'round') {
+          g.strokeStyle = this.color;
+          g.fillStyle = this.color;
+          paintSeg(g, pA, pB, w);
+        } else {
+          brushSeg(g, pA, pB, w, this.color, st.brush);
+        }
+        g.restore();
+      };
+      paintBoth(this.drag.last, n);
+      if (this.symmetryOn) {
+        paintBoth({ x: this.W - this.drag.last.x, y: this.drag.last.y }, { x: this.W - n.x, y: n.y });
       }
-      g.restore();
       this.drag.last = n;
       if (target !== this.liveC) {
         (target as LayerCanvas)._d = 1;
@@ -1696,6 +1963,20 @@ export class StudioEngine {
   onStagePointerUp(e: PointerEvent): void {
     this.pointers.delete(e.pointerId);
     if (this.pointers.size < 2) this.pinchStart = null;
+    if (this.rigDragJoint) {
+      this.rigDragJoint = null;
+      if (this.rigOverlay?.autoStamp) {
+        this.stampCanvasRig(false);
+      }
+      this.drawUI();
+      return;
+    }
+    if (this.curveDraggingHandle) {
+      this.curveDraggingHandle = false;
+      this.drawUI();
+      this.emit();
+      return;
+    }
     if (this.camDrag) {
       this.camDrag = false;
       this.camS0 = null;
@@ -1717,6 +1998,12 @@ export class StudioEngine {
 
     const d = this.drag;
     this.drag = null;
+
+    if (d.mode === 'arcCtrl') {
+      this.drawUI();
+      this.emit();
+      return;
+    }
 
     if (d.mode === 'loopPick') {
       this.liveC!.getContext('2d')!.clearRect(0, 0, this.W, this.H);
@@ -1752,6 +2039,7 @@ export class StudioEngine {
     }
 
     if (d.mode === 'tr') {
+      this.activeSnapLines = {};
       this.commitObjUndo();
       this.render();
       this.dirty();
@@ -1767,12 +2055,13 @@ export class StudioEngine {
         this.liveC!.getContext('2d')!.clearRect(0, 0, this.W, this.H);
         const L = this.curL();
         const st = this.curToolState();
-        if (d.mode === 'pen' && this.objMode && st.brush === 'round') {
+        if (d.mode === 'pen' && this.objMode && st.brush === 'round' && !this.symmetryOn) {
           this.makeShapeObject('line', a, b, st.size, this.color, false);
         } else if (d.mode === 'pen' && this.objMode) {
           const g = this.liveC!.getContext('2d')!;
           g.save();
           brushSeg(g, a, b, st.size, this.color, st.brush);
+          if (this.symmetryOn) brushSeg(g, { x: this.W - a.x, y: a.y }, { x: this.W - b.x, y: b.y }, st.size, this.color, st.brush);
           g.restore();
           this.liveToObject('Stroke');
         } else {
@@ -1785,17 +2074,21 @@ export class StudioEngine {
           });
           if (d.mode === 'eraser' && L._objs && L._objs.length) this.flattenObjs(L);
           const g = L.getContext('2d')!;
-          g.save();
-          g.globalAlpha = st.alpha;
-          if (d.mode === 'eraser') g.globalCompositeOperation = 'destination-out';
-          if (d.mode === 'eraser' || st.brush === 'round') {
-            g.strokeStyle = this.color;
-            g.fillStyle = this.color;
-            paintSeg(g, a, b, st.size);
-          } else {
-            brushSeg(g, a, b, st.size, this.color, st.brush);
-          }
-          g.restore();
+          const paintOne = (p1: Point, p2: Point) => {
+            g.save();
+            g.globalAlpha = st.alpha;
+            if (d.mode === 'eraser') g.globalCompositeOperation = 'destination-out';
+            if (d.mode === 'eraser' || st.brush === 'round') {
+              g.strokeStyle = this.color;
+              g.fillStyle = this.color;
+              paintSeg(g, p1, p2, st.size);
+            } else {
+              brushSeg(g, p1, p2, st.size, this.color, st.brush);
+            }
+            g.restore();
+          };
+          paintOne(a, b);
+          if (this.symmetryOn) paintOne({ x: this.W - a.x, y: a.y }, { x: this.W - b.x, y: b.y });
           L._d = 1;
         }
         this.dirty();
@@ -2251,6 +2544,13 @@ export class StudioEngine {
 
   // ---------- Tool & Selection Property Actions ----------
   setTool(t: ToolId): void {
+    if (this.tool === 'curve' && t !== 'curve' && this.curveAnchors.length > 0) {
+      if (this.curveAnchors.length >= 2) this.finishCurveStroke();
+      else {
+        this.curveAnchors = [];
+        this.curveDraggingHandle = false;
+      }
+    }
     if (this.floatSel && t !== 'sel') this.commitFloat();
     if (t !== 'pick') this.prevTool = this.tool === 'pick' ? this.prevTool : this.tool;
     this.tool = t;
@@ -2546,18 +2846,254 @@ export class StudioEngine {
     this.emit();
   }
 
-  applyObjTween(n: number, easeId: EasingId): void {
+  getTweenCurveCtrl(): Point {
+    const s = this.floatSel;
+    if (!s) return { x: this.W / 2, y: this.H / 2 };
+    if (this.tweenCurveCtrl) return this.tweenCurveCtrl;
+    const mx = (s.start.cx + s.cx) / 2;
+    const my = (s.start.cy + s.cy) / 2;
+    const dx = s.cx - s.start.cx;
+    const dy = s.cy - s.start.cy;
+    const len = Math.hypot(dx, dy);
+    if (len > 4) {
+      const lift = Math.min(140, Math.max(40, len * 0.28));
+      return { x: mx + (dy / len) * lift, y: my - (dx / len) * lift };
+    }
+    return { x: mx, y: my - 60 };
+  }
+
+  toggleMotionArc(): void {
+    this.motionArcOn = !this.motionArcOn;
+    if (!this.motionArcOn) this.tweenCurveCtrl = null;
+    this.drawUI();
+    this.emit();
+  }
+
+  resetMotionArc(): void {
+    this.tweenCurveCtrl = null;
+    this.drawUI();
+    this.emit();
+  }
+
+  toggleSymmetry(): void {
+    this.symmetryOn = !this.symmetryOn;
+    this.drawUI();
+    this.emit();
+    this.toast(this.symmetryOn ? 'Vertical symmetry ON' : 'Symmetry OFF');
+  }
+
+  toggleSnapGuides(): void {
+    this.snapGuidesOn = !this.snapGuidesOn;
+    this.activeSnapLines = {};
+    this.drawUI();
+    this.emit();
+    this.toast(this.snapGuidesOn ? 'Smart snap guides ON' : 'Smart snap guides OFF');
+  }
+
+  private computeSnapPosition(s: FloatingSelection, nx: number, ny: number): { cx: number; cy: number; lines: { x?: number; y?: number } } {
+    const thresh = 9 / Math.max(0.25, this.zoom);
+    const hw = (s.w * Math.abs(s.sx)) / 2;
+    const hh = (s.h * Math.abs(s.sy)) / 2;
+    const xTargets: number[] = [this.W / 2];
+    const yTargets: number[] = [this.H / 2];
+
+    const L = s.frame?.layers[s.li];
+    if (L && L._objs) {
+      L._objs.forEach((o) => {
+        if (o.id === s.objectId) return;
+        const b = nodeBounds(o);
+        xTargets.push(o.cx, b.x0, b.x1);
+        yTargets.push(o.cy, b.y0, b.y1);
+      });
+    }
+
+    let bestX = nx;
+    let bestDx = thresh;
+    let lineX: number | undefined;
+    for (const tx of xTargets) {
+      const candidates: [number, number][] = [
+        [nx, tx],
+        [nx - hw, tx],
+        [nx + hw, tx],
+      ];
+      for (const [edge, target] of candidates) {
+        const diff = target - edge;
+        if (Math.abs(diff) < bestDx) {
+          bestDx = Math.abs(diff);
+          bestX = nx + diff;
+          lineX = target;
+        }
+      }
+    }
+
+    let bestY = ny;
+    let bestDy = thresh;
+    let lineY: number | undefined;
+    for (const ty of yTargets) {
+      const candidates: [number, number][] = [
+        [ny, ty],
+        [ny - hh, ty],
+        [ny + hh, ty],
+      ];
+      for (const [edge, target] of candidates) {
+        const diff = target - edge;
+        if (Math.abs(diff) < bestDy) {
+          bestDy = Math.abs(diff);
+          bestY = ny + diff;
+          lineY = target;
+        }
+      }
+    }
+
+    return { cx: bestX, cy: bestY, lines: { x: lineX, y: lineY } };
+  }
+
+  private paintCurveAnchors(
+    g: CanvasRenderingContext2D,
+    anchors: CurveAnchor[],
+    color: string,
+    size: number,
+    closePreview: boolean,
+  ): void {
+    if (anchors.length === 0) return;
+    g.save();
+    g.strokeStyle = color;
+    g.lineWidth = Math.max(1, size);
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(anchors[0].x, anchors[0].y);
+    for (let i = 1; i < anchors.length; i++) {
+      const prev = anchors[i - 1];
+      const curr = anchors[i];
+      const cp1x = prev.hx ?? prev.x;
+      const cp1y = prev.hy ?? prev.y;
+      const cp2x = curr.hx != null ? curr.x * 2 - curr.hx : curr.x;
+      const cp2y = curr.hy != null ? curr.y * 2 - curr.hy : curr.y;
+      g.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, curr.x, curr.y);
+    }
+    if (closePreview && anchors.length > 2 && this.hoverPt && this.tool === 'curve' && !this.curveDraggingHandle) {
+      const last = anchors[anchors.length - 1];
+      const cp1x = last.hx ?? last.x;
+      const cp1y = last.hy ?? last.y;
+      g.save();
+      g.stroke();
+      g.setLineDash([5, 4]);
+      g.globalAlpha = 0.55;
+      g.beginPath();
+      g.moveTo(last.x, last.y);
+      g.quadraticCurveTo(cp1x, cp1y, this.hoverPt.x, this.hoverPt.y);
+      g.stroke();
+      g.restore();
+    } else {
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  finishCurveStroke(closePath = false): void {
+    const pts = [...this.curveAnchors];
+    this.curveAnchors = [];
+    this.curveDraggingHandle = false;
+    if (pts.length < 2) {
+      this.drawUI();
+      this.emit();
+      return;
+    }
+    const drawBezier = (g: CanvasRenderingContext2D, list: CurveAnchor[]) => {
+      g.save();
+      g.globalAlpha = this.penState.alpha;
+      g.strokeStyle = this.color;
+      g.lineWidth = Math.max(1, this.penState.size);
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      g.beginPath();
+      g.moveTo(list[0].x, list[0].y);
+      for (let i = 1; i < list.length; i++) {
+        const prev = list[i - 1];
+        const curr = list[i];
+        const cp1x = prev.hx ?? prev.x;
+        const cp1y = prev.hy ?? prev.y;
+        const cp2x = curr.hx != null ? curr.x * 2 - curr.hx : curr.x;
+        const cp2y = curr.hy != null ? curr.y * 2 - curr.hy : curr.y;
+        g.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, curr.x, curr.y);
+      }
+      if (closePath && list.length >= 3) {
+        const prev = list[list.length - 1];
+        const curr = list[0];
+        const cp1x = prev.hx ?? prev.x;
+        const cp1y = prev.hy ?? prev.y;
+        const cp2x = curr.hx != null ? curr.x * 2 - curr.hx : curr.x;
+        const cp2y = curr.hy != null ? curr.y * 2 - curr.hy : curr.y;
+        g.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, curr.x, curr.y);
+        g.closePath();
+        if (this.fillShape) {
+          g.fillStyle = this.color;
+          g.fill();
+        }
+      }
+      g.stroke();
+      g.restore();
+    };
+
+    const g = this.liveC!.getContext('2d')!;
+    g.clearRect(0, 0, this.W, this.H);
+    drawBezier(g, pts);
+    if (this.symmetryOn) {
+      const mir = pts.map((a) => ({
+        x: this.W - a.x,
+        y: a.y,
+        hx: a.hx != null ? this.W - a.hx : undefined,
+        hy: a.hy,
+      }));
+      drawBezier(g, mir);
+    }
+
+    if (this.objMode) {
+      this.liveToObject('Curve');
+    } else {
+      const L = this.curL();
+      this.pushUndo({
+        kind: 'layer',
+        f: this.fi,
+        l: this.li,
+        d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
+      });
+      L.getContext('2d')!.drawImage(this.liveC!, 0, 0);
+      L._d = 1;
+      g.clearRect(0, 0, this.W, this.H);
+      this.render();
+      this.dirty();
+      this.emit();
+    }
+    this.drawUI();
+  }
+
+  cancelCurveStroke(): void {
+    this.curveAnchors = [];
+    this.curveDraggingHandle = false;
+    this.drawUI();
+    this.emit();
+  }
+
+  applyObjTween(n: number, easeId: EasingId, customBezier: [number, number, number, number] = [0.25, 0.1, 0.25, 1]): void {
     const s = this.floatSel;
     if (!s || n < 1) return;
     const a = Object.assign({}, s.start);
     const b = { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot };
-    const ez = EASE_MAP[easeId] || EASE_MAP.inout;
+    const useArc = this.motionArcOn;
+    const ctrl = useArc ? Object.assign({}, this.getTweenCurveCtrl()) : null;
+    const ez =
+      easeId === 'custom'
+        ? (t: number) => evalCubicBezier(t, customBezier[0], customBezier[1], customBezier[2], customBezier[3])
+        : EASE_MAP[easeId] || EASE_MAP.inout;
     const fromFi = this.fi;
     const li = s.li;
     const L = s.frame.layers[li];
     const objId = s.objectId;
     const node = this.floatToNode(s);
     this.floatSel = null;
+    this.tweenCurveCtrl = null;
     this.dropFloat(s, L);
     this.saveStructUndo();
     while (this.frames.length <= fromFi + n) {
@@ -2572,9 +3108,16 @@ export class StudioEngine {
     const baseNode = (L._objs || []).find((o) => o.id === objId) || node;
     for (let k = 0; k <= n; k++) {
       const u = ez(k / n);
+      let cx = a.cx + (b.cx - a.cx) * u;
+      let cy = a.cy + (b.cy - a.cy) * u;
+      if (ctrl) {
+        const inv = 1 - u;
+        cx = inv * inv * a.cx + 2 * inv * u * ctrl.x + u * u * b.cx;
+        cy = inv * inv * a.cy + 2 * inv * u * ctrl.y + u * u * b.cy;
+      }
       const tr = {
-        cx: a.cx + (b.cx - a.cx) * u,
-        cy: a.cy + (b.cy - a.cy) * u,
+        cx,
+        cy,
         sx: a.sx + (b.sx - a.sx) * u,
         sy: a.sy + (b.sy - a.sy) * u,
         rot: a.rot + (b.rot - a.rot) * u,
@@ -2592,7 +3135,7 @@ export class StudioEngine {
     this.render();
     this.dirty();
     this.emit();
-    this.toast(`Tweened across ${n + 1} frames`);
+    this.toast(`Tweened across ${n + 1} frames${ctrl ? ' along arc' : ''}`);
   }
 
   // ---------- Layers ----------
@@ -2741,6 +3284,15 @@ export class StudioEngine {
     this.emit();
   }
 
+  setLayerBlendMode(mode: LayerBlendMode): void {
+    this.frames.forEach((f) => {
+      if (f.meta[this.li]) f.meta[this.li].blendMode = mode;
+    });
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
   moveLayer(i: number, dir: -1 | 1): void {
     const f = this.curF();
     const j = i + dir;
@@ -2761,6 +3313,7 @@ export class StudioEngine {
     this.fi = clamp(i, 0, this.frames.length - 1);
     if (this.li >= this.curF().layers.length) this.li = this.curF().layers.length - 1;
     this.render();
+    if (!this.playing) this.scrubAudioAtFrame(this.fi);
     this.emit();
   }
 
@@ -2896,6 +3449,16 @@ export class StudioEngine {
     this.emit();
   }
 
+  setLoopRange(inIdx: number | null, outIdx: number | null): void {
+    const maxI = Math.max(0, this.frames.length - 1);
+    this.loopIn = inIdx == null ? null : clamp(inIdx, 0, maxI);
+    this.loopOut = outIdx == null ? null : clamp(outIdx, 0, maxI);
+    if (this.loopIn != null && this.loopOut != null && this.loopOut < this.loopIn) {
+      [this.loopIn, this.loopOut] = [this.loopOut, this.loopIn];
+    }
+    this.emit();
+  }
+
   // ---------- Playback ----------
   togglePlay(): void {
     if (this.playing) this.stop();
@@ -2905,6 +3468,9 @@ export class StudioEngine {
   play(): void {
     this.commitFloat();
     if (this.playing) return;
+    const minF = this.loopIn != null ? clamp(this.loopIn, 0, this.frames.length - 1) : 0;
+    const maxF = this.loopOut != null ? clamp(this.loopOut, minF, this.frames.length - 1) : this.frames.length - 1;
+    if (this.fi < minF || this.fi > maxF) this.fi = minF;
     this.playing = true;
     this.pausedSession = false;
     this.tickHold = 0;
@@ -2923,11 +3489,12 @@ export class StudioEngine {
         this.tickIndex++;
         if (this.tickIndex >= hold) {
           this.tickIndex = 0;
-          if (this.fi + 1 < this.frames.length) {
+          const endBound = this.loopOut != null ? clamp(this.loopOut, minF, this.frames.length - 1) : this.frames.length - 1;
+          if (this.fi + 1 <= endBound) {
             this.fi++;
           } else if (this.loop) {
-            this.fi = 0;
-            this.startAllAudioAt(0);
+            this.fi = minF;
+            this.startAllAudioAt(minF);
           } else {
             this.stop();
             return;
@@ -3010,7 +3577,7 @@ export class StudioEngine {
     this.emit();
   }
 
-  setPickingMode(mode: null | 'pivot' | 'cam' | 'loop' | 'lip' | 'text'): void {
+  setPickingMode(mode: null | 'pivot' | 'cam' | 'loop' | 'lip' | 'text' | 'bubble'): void {
     this.pickingMode = this.pickingMode === mode ? null : mode;
     this.drawUI();
     this.emit();
@@ -3154,9 +3721,48 @@ export class StudioEngine {
     this.emit();
   }
 
+  toggleAudioScrub(): void {
+    this.audioScrubOn = !this.audioScrubOn;
+    this.emit();
+  }
+
+  scrubAudioAtSec(sec: number): void {
+    if (!this.audioScrubOn || !this.audBuf || this.audVol <= 0.01) return;
+    if (sec < 0 || sec >= this.audBuf.duration) return;
+    try {
+      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return;
+      if (!this.scrubAudioCtx) this.scrubAudioCtx = new AC();
+      const ctx = this.scrubAudioCtx;
+      if (ctx.state === 'suspended') void ctx.resume();
+      const src = ctx.createBufferSource();
+      src.buffer = this.audBuf;
+      const gain = ctx.createGain();
+      const now = ctx.currentTime;
+      const grain = 0.075;
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(clamp(this.audVol * 0.85, 0.05, 1), now + 0.012);
+      gain.gain.linearRampToValueAtTime(0.001, now + grain);
+      src.connect(gain).connect(ctx.destination);
+      src.start(now, sec, grain);
+    } catch {
+      // ignore audio scrub failures on locked contexts
+    }
+  }
+
+  scrubAudioAtFrame(fi: number): void {
+    if (!this.audioScrubOn || !this.audBuf) return;
+    const playT = this.ticksAt(fi) / Math.max(1, this.fps);
+    const startSec = (this.audStartFrame - 1) / Math.max(1, this.fps);
+    const t = playT - startSec + this.audTrim;
+    if (t >= 0 && t < this.audBuf.duration) this.scrubAudioAtSec(t);
+  }
+
   seekAudio(frac: number): void {
     if (!this.audEl || !this.audDuration) return;
-    this.audEl.currentTime = clamp(frac, 0, 1) * this.audDuration;
+    const sec = clamp(frac, 0, 1) * this.audDuration;
+    this.audEl.currentTime = sec;
+    this.scrubAudioAtSec(sec);
   }
 
   async addExtraAudio(file: File): Promise<void> {
@@ -3394,36 +4000,6 @@ export class StudioEngine {
     this.dirty();
     this.emit();
     this.toast(`Inserted "${t.title}"`);
-  }
-
-  insertTemplateAsObject(t: AnimTemplate): void {
-    this.commitFloat();
-    const built = buildTemplate(Object.assign({}, t, { n: t.pv + 1 }), this.W, this.H);
-    const frame = built[built.length - 1];
-    if (!frame) return;
-    const layerIdx = Math.min(frame.layers.length - 1, Math.max(0, t.subjectLayer ?? 0));
-    const src = frame.layers[layerIdx];
-    const tr = trimBitmap(src);
-    if (!tr) {
-      this.toast('Nothing to drop from this template');
-      return;
-    }
-    if (this.objMode) {
-      this.makeFloat(tr.c, tr.x0 + tr.c.width / 2, tr.y0 + tr.c.height / 2, { objectName: t.title, _own: true });
-      this.tool = 'sel';
-      this.render();
-      this.dirty();
-      this.emit();
-    } else {
-      const L = this.curL();
-      this.pushUndo({ kind: 'layer', f: this.fi, l: this.li, d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H) });
-      L.getContext('2d')!.drawImage(tr.c, tr.x0, tr.y0);
-      L._d = 1;
-      this.render();
-      this.dirty();
-      this.emit();
-    }
-    this.toast(`Dropped "${t.title}" onto Frame ${this.fi + 1}`);
   }
 
   insertTemplateAsObject(t: AnimTemplate): void {
@@ -4179,6 +4755,11 @@ export class StudioEngine {
     ];
     this.fi = 0;
     this.li = 1;
+    this.loopIn = null;
+    this.loopOut = null;
+    this.rigOverlay = null;
+    this.curveAnchors = [];
+    this.tweenCurveCtrl = null;
     this.undoStack.length = 0;
     this.redoStack.length = 0;
     this.floatSel = null;
@@ -4305,6 +4886,14 @@ export class StudioEngine {
       return;
     }
     if (e.key === 'Escape') {
+      if (this.curveAnchors.length > 0) {
+        this.cancelCurveStroke();
+        return;
+      }
+      if (this.rigOverlay) {
+        this.closeCanvasRig();
+        return;
+      }
       if (this.pickingMode) {
         this.pickingMode = null;
         this.drawUI();
@@ -4316,10 +4905,17 @@ export class StudioEngine {
         return;
       }
     }
-    if (e.key === 'Enter' && this.floatSel) {
-      e.preventDefault();
-      this.commitFloat();
-      return;
+    if (e.key === 'Enter') {
+      if (this.curveAnchors.length >= 2) {
+        e.preventDefault();
+        this.finishCurveStroke(e.shiftKey);
+        return;
+      }
+      if (this.floatSel) {
+        e.preventDefault();
+        this.commitFloat();
+        return;
+      }
     }
     const k = e.key.toLowerCase();
     for (const [tid, keyChar] of Object.entries(PT_MAP) as [ToolId, string][]) {
@@ -4330,6 +4926,10 @@ export class StudioEngine {
     }
     if (k === 'u' && !mod) {
       this.toggleRuler();
+      return;
+    }
+    if (k === 'y' && !mod) {
+      this.toggleSymmetry();
       return;
     }
     if (k === 'k' && !mod) {
@@ -4434,6 +5034,265 @@ export class StudioEngine {
     this.li = 1;
     this.undoStack.length = 0;
     this.redoStack.length = 0;
+  }
+
+  // ---------- On-Canvas IK Rig Overlay ----------
+  startCanvasRigStick(rig: RigState, onSync?: (rig: RigState) => void): void {
+    this.commitFloat();
+    this.rigOverlay = {
+      kind: 'stick',
+      rig: Object.assign({}, rig),
+      autoStamp: false,
+      onSync,
+    };
+    this.tool = 'sel';
+    this.drawUI();
+    this.emit();
+    this.toast('Drag colored joint pins directly on canvas!');
+  }
+
+  startCanvasRigChar(
+    look: CharacterLook,
+    pose: CharacterPose,
+    x: number,
+    y: number,
+    sc: number,
+    onSync?: (pose: CharacterPose, x: number, y: number) => void,
+  ): void {
+    this.commitFloat();
+    this.rigOverlay = {
+      kind: 'char',
+      look: Object.assign({}, look),
+      pose: Object.assign({}, POSE0, pose),
+      x,
+      y,
+      sc,
+      autoStamp: false,
+      onSync,
+    };
+    this.tool = 'sel';
+    this.drawUI();
+    this.emit();
+    this.toast('Drag joint pins on canvas to pose character!');
+  }
+
+  toggleRigAutoStamp(): void {
+    if (!this.rigOverlay) return;
+    this.rigOverlay.autoStamp = !this.rigOverlay.autoStamp;
+    this.emit();
+  }
+
+  stampCanvasRig(advanceFrame = false): void {
+    if (!this.rigOverlay) return;
+    const ov = this.rigOverlay;
+    if (ov.kind === 'stick') {
+      this.rigPlace(ov.rig);
+    } else {
+      this.charPlace(ov.look, ov.pose, ov.x, ov.y, ov.sc, null);
+    }
+    if (advanceFrame) {
+      if (this.fi + 1 < this.frames.length) {
+        this.selectFrame(this.fi + 1);
+      } else {
+        this.addBlankFrame();
+      }
+    }
+    this.drawUI();
+    this.emit();
+  }
+
+  closeCanvasRig(): void {
+    this.rigOverlay = null;
+    this.rigDragJoint = null;
+    this.drawUI();
+    this.emit();
+  }
+
+  private getRigOverlayPins(): RigJointPin[] {
+    if (!this.rigOverlay) return [];
+    if (this.rigOverlay.kind === 'stick') {
+      return computeStickJoints(this.rigOverlay.rig);
+    }
+    return computeCharJoints(
+      this.rigOverlay.look,
+      this.rigOverlay.pose,
+      this.rigOverlay.x,
+      this.rigOverlay.y,
+      this.rigOverlay.sc,
+    );
+  }
+
+  private drawRigOverlay(g: CanvasRenderingContext2D, u: number): void {
+    const ov = this.rigOverlay;
+    if (!ov) return;
+    g.save();
+    g.globalAlpha = 0.88;
+    if (ov.kind === 'stick') {
+      const rig = ov.rig;
+      const T = rig.legLen;
+      const th: [number, number] = [rig.thN, rig.thF];
+      const sh: [number, number] = [rig.thN + rig.knN, rig.thF + rig.knF];
+      const d = Math.max(Math.cos(th[0]) * T + Math.cos(sh[0]) * T, Math.cos(th[1]) * T + Math.cos(sh[1]) * T);
+      stick(g, {
+        x: rig.x,
+        gy: rig.gy,
+        f: rig.f,
+        lean: rig.lean,
+        hd: rig.hd,
+        th,
+        sh,
+        ua: [rig.uaN, rig.uaF],
+        fa: [rig.uaN + rig.elN, rig.uaF + rig.elF],
+        hy: rig.gy - d - rig.lift,
+        legLen: rig.legLen,
+        armLen: rig.armLen,
+        torsoLen: rig.torsoLen,
+        headSize: rig.headSize,
+      });
+    } else {
+      drawChar(g, ov.look, ov.pose, ov.x, ov.y, ov.sc);
+    }
+    g.globalAlpha = 1;
+    const pins = this.getRigOverlayPins();
+    const hip = pins.find((p) => p.id === 'hip');
+    if (hip) {
+      g.strokeStyle = 'rgba(245, 158, 11, 0.4)';
+      g.lineWidth = 1.4 * u;
+      g.setLineDash([4 * u, 3 * u]);
+      pins.forEach((pin) => {
+        if (pin.id === 'hip') return;
+        g.beginPath();
+        g.moveTo(hip.x, hip.y);
+        g.lineTo(pin.x, pin.y);
+        g.stroke();
+      });
+      g.setLineDash([]);
+    }
+    pins.forEach((pin) => {
+      const active = this.rigDragJoint === pin.id;
+      const rad = (active ? 8.5 : 6.5) * u;
+      g.fillStyle = pin.color;
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 2.2 * u;
+      g.beginPath();
+      g.arc(pin.x, pin.y, rad, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+      g.font = `600 ${Math.round(10 * u)}px sans-serif`;
+      g.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      g.fillText(pin.label, pin.x + 9 * u, pin.y + 3 * u);
+    });
+    g.restore();
+  }
+
+  // ---------- Saved Assets, Speech Bubbles & Built-In SFX ----------
+  async saveSelectionAsAsset(customName?: string): Promise<SavedAsset | null> {
+    if (!this.floatSel) {
+      this.toast('Select an object or drawing first');
+      return null;
+    }
+    const s = this.floatSel;
+    const asset = await saveObjectAssetToIDB(customName || s.objectName || 'Object', s.bmp);
+    this.toast(`Saved "${asset.name}" to My Assets`);
+    return asset;
+  }
+
+  async saveCharacterAsAsset(name: string, look: CharacterLook, pose: CharacterPose, thumbUrl: string): Promise<SavedAsset> {
+    const asset = await saveCharacterAssetToIDB(name, look, pose, thumbUrl);
+    this.toast(`Saved "${asset.name}" to My Assets`);
+    return asset;
+  }
+
+  async insertSavedAsset(asset: SavedAsset): Promise<void> {
+    this.commitFloat();
+    const img = await loadImg(asset.thumbUrl);
+    const c = makeCanvas(Math.max(1, img.naturalWidth || asset.w), Math.max(1, img.naturalHeight || asset.h));
+    c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height);
+    const tr = trimBitmap(c);
+    if (!tr) return;
+    const scale = Math.min(1, (this.W * 0.55) / tr.c.width, (this.H * 0.65) / tr.c.height);
+    if (this.objMode) {
+      this.makeFloat(tr.c, this.W / 2, this.H / 2, {
+        sx: scale,
+        sy: scale,
+        objectName: asset.name,
+        _own: true,
+      });
+      this.tool = 'sel';
+      this.render();
+      this.dirty();
+      this.emit();
+    } else {
+      const L = this.curL();
+      this.pushUndo({
+        kind: 'layer',
+        f: this.fi,
+        l: this.li,
+        d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
+      });
+      const dw = tr.c.width * scale;
+      const dh = tr.c.height * scale;
+      L.getContext('2d')!.drawImage(tr.c, this.W / 2 - dw / 2, this.H / 2 - dh / 2, dw, dh);
+      L._d = 1;
+      this.render();
+      this.dirty();
+      this.emit();
+    }
+    this.toast(`Inserted "${asset.name}"`);
+  }
+
+  placeSpeechBubble(spec: SpeechBubbleSpec, pos: Point): void {
+    this.commitFloat();
+    const bmp = renderSpeechBubbleToCanvas(spec);
+    const cx = clamp(pos.x, bmp.width / 2 + 8, this.W - bmp.width / 2 - 8);
+    const cy = clamp(pos.y, bmp.height / 2 + 8, this.H - bmp.height / 2 - 8);
+    const label = `Bubble: ${(spec.text || 'Text').trim().slice(0, 18)}`;
+    if (this.objMode) {
+      this.makeFloat(bmp, cx, cy, { objectName: label, _own: true });
+      this.tool = 'sel';
+      this.render();
+      this.dirty();
+      this.emit();
+    } else {
+      const L = this.curL();
+      this.pushUndo({
+        kind: 'layer',
+        f: this.fi,
+        l: this.li,
+        d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
+      });
+      L.getContext('2d')!.drawImage(bmp, cx - bmp.width / 2, cy - bmp.height / 2);
+      L._d = 1;
+      this.render();
+      this.dirty();
+      this.emit();
+    }
+    this.toast('Speech bubble placed');
+  }
+
+  async addSfxAtCurrentFrame(sfxId: string): Promise<void> {
+    const { blob, label } = await synthesizeSfxBlob(sfxId);
+    const url = URL.createObjectURL(blob);
+    const el = new Audio(url);
+    el.preload = 'auto';
+    el.volume = 1;
+    const offset = Math.round((this.ticksAt(this.fi) / Math.max(1, this.fps)) * 100) / 100;
+    const clip: AudioTrackClip = {
+      id: 'sfx' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+      name: `${label} @F${this.fi + 1}`,
+      blob,
+      url,
+      el,
+      vol: 1,
+      offset,
+      trim: 0,
+      trimEnd: 0,
+    };
+    el.onloadedmetadata = () => this.emit();
+    this.extraTracks.push(clip);
+    this.dirty();
+    this.emit();
+    this.toast(`Added ${label} at Frame ${this.fi + 1}`);
   }
 
   // Utilities exposed for React UI

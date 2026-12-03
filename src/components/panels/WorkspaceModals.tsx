@@ -1,7 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Copy, Download, FolderOpen, Trash2, Upload, X } from 'lucide-react';
-import type { EngineSnapshot, PaperBgMode, Point, ProjectMeta, TextSpec, VideoImportInfo } from '../../types/studio';
+import type {
+  EngineSnapshot,
+  PaperBgMode,
+  Point,
+  ProjectMeta,
+  SpeechBubbleSpec,
+  TextSpec,
+  VideoImportInfo,
+} from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
+import { renderSpeechBubbleToCanvas } from '../../engine/bubbleAndAssets';
 
 const ModalShell: React.FC<{ title: string; onClose: () => void; widthClass?: string; children: React.ReactNode }> = ({
   title,
@@ -424,19 +433,114 @@ export const VideoImportModal: React.FC<{
   );
 };
 
+export const SpeechBubbleModal: React.FC<{
+  engine: StudioEngine;
+  pos: Point;
+  onClose: () => void;
+}> = ({ engine, pos, onClose }) => {
+  const [text, setText] = useState('Hey there!');
+  const [style, setStyle] = useState<SpeechBubbleSpec['style']>('speech');
+  const [tail, setTail] = useState<SpeechBubbleSpec['tail']>('bottom-left');
+  const [fontSize, setFontSize] = useState(24);
+  const [fillColor, setFillColor] = useState('#ffffff');
+  const [strokeColor, setStrokeColor] = useState('#1b1f2a');
+  const [textColor, setTextColor] = useState('#1b1f2a');
+  const prevRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const cv = prevRef.current;
+    if (!cv) return;
+    const spec: SpeechBubbleSpec = { text, style, tail, fontSize, fillColor, strokeColor, textColor };
+    const bmp = renderSpeechBubbleToCanvas(spec);
+    const g = cv.getContext('2d')!;
+    g.clearRect(0, 0, cv.width, cv.height);
+    const sc = Math.min(1, (cv.width - 12) / bmp.width, (cv.height - 12) / bmp.height);
+    const dw = bmp.width * sc;
+    const dh = bmp.height * sc;
+    g.drawImage(bmp, (cv.width - dw) / 2, (cv.height - dh) / 2, dw, dh);
+  }, [text, style, tail, fontSize, fillColor, strokeColor, textColor]);
+
+  const submit = () => {
+    engine.placeSpeechBubble({ text, style, tail, fontSize, fillColor, strokeColor, textColor }, pos);
+    onClose();
+  };
+
+  return (
+    <ModalShell title="Insert Speech / Thought Bubble" onClose={onClose} widthClass="max-w-md">
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#141519] p-2 flex items-center justify-center">
+        <canvas ref={prevRef} width={360} height={130} className="max-w-full h-28 object-contain" />
+      </div>
+      <textarea
+        autoFocus
+        rows={2}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder="Enter dialogue, thought, or shout…"
+        className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-sm outline-none focus:border-[#e8472f]"
+      />
+      <div className="grid grid-cols-3 gap-2">
+        <label className="block">
+          <span className="text-slate-500">Bubble Style</span>
+          <select value={style} onChange={(e) => setStyle(e.target.value as SpeechBubbleSpec['style'])} className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519]">
+            <option value="speech">Speech</option>
+            <option value="thought">Thought</option>
+            <option value="shout">Shout Burst</option>
+            <option value="caption">Caption Box</option>
+          </select>
+        </label>
+        <label className="block">
+          <span className="text-slate-500">Tail Side</span>
+          <select value={tail} onChange={(e) => setTail(e.target.value as SpeechBubbleSpec['tail'])} className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519]">
+            <option value="bottom-left">Bottom Left</option>
+            <option value="bottom-right">Bottom Right</option>
+            <option value="top-left">Top Left</option>
+            <option value="top-right">Top Right</option>
+          </select>
+        </label>
+        <label className="block">
+          <span className="text-slate-500">Text Size</span>
+          <input type="number" min={14} max={56} value={fontSize} onChange={(e) => setFontSize(Number(e.target.value))} className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] font-mono-num" />
+        </label>
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        <label className="flex items-center justify-between px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519]">
+          <span className="text-slate-500">Fill</span>
+          <input type="color" value={fillColor} onChange={(e) => setFillColor(e.target.value)} className="w-6 h-5 cursor-pointer bg-transparent" />
+        </label>
+        <label className="flex items-center justify-between px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519]">
+          <span className="text-slate-500">Outline</span>
+          <input type="color" value={strokeColor} onChange={(e) => setStrokeColor(e.target.value)} className="w-6 h-5 cursor-pointer bg-transparent" />
+        </label>
+        <label className="flex items-center justify-between px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519]">
+          <span className="text-slate-500">Text</span>
+          <input type="color" value={textColor} onChange={(e) => setTextColor(e.target.value)} className="w-6 h-5 cursor-pointer bg-transparent" />
+        </label>
+      </div>
+      <div className="flex justify-end gap-2 pt-1">
+        <button type="button" onClick={onClose} className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer">
+          Cancel
+        </button>
+        <button type="button" onClick={submit} className="h-8 px-4 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer">
+          Place Bubble
+        </button>
+      </div>
+    </ModalShell>
+  );
+};
+
 export const ShortcutsModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const rows: [string, string][] = [
     ['V / S / M', 'Select, Lasso, Marquee'],
-    ['B / E', 'Pen Brush, Eraser'],
-    ['L / R / O / T', 'Line, Rectangle, Ellipse, Text'],
+    ['B / C / E', 'Pen Brush, Bezier Curve Pen, Eraser'],
+    ['L / R / O / T / Q', 'Line, Rectangle, Ellipse, Text, Speech Bubble'],
     ['G / I / H', 'Paint Bucket, Eyedropper, Pan Hand'],
-    ['U / K', 'Toggle Ruler Guide / Onion Skin'],
+    ['U / Y / K', 'Ruler Guide / Mirror Symmetry / Onion Skin'],
     ['[ / ]', 'Decrease / Increase Brush Size'],
     ['Shift + Drag', 'Straight line (Pen/Eraser) or Constrain proportions'],
     ['Ctrl/Cmd + G / Shift+G', 'Group / Ungroup selected objects'],
     ['Ctrl/Cmd + Z / Y', 'Undo / Redo'],
     ['Ctrl/Cmd + Space', 'Play / Stop Animation'],
-    ['← / → or , / .', 'Previous / Next Frame'],
+    ['← / → or , / .', 'Previous / Next Frame (with Audio Scrub)'],
     ['N', 'Insert New Blank Frame'],
     ['Space + Drag', 'Pan Canvas'],
     ['Ctrl/Cmd + Wheel / 0', 'Zoom / Fit Canvas to Screen'],
@@ -461,62 +565,17 @@ export const HelpModal: React.FC<{ onClose: () => void }> = ({ onClose }) => (
   <ModalShell title="Tween Studio Guide" onClose={onClose} widthClass="max-w-lg">
     <div className="space-y-2.5 text-slate-700 dark:text-slate-200 leading-relaxed">
       <p>
-        <strong>Objects Mode (default):</strong> Every stroke, shape, text caption, rig, or character becomes a selectable object. Use <strong>V</strong> (Select), <strong>S</strong> (Lasso), or <strong>M</strong> (Marquee) to move, rotate, scale, group, set custom pivot points, or click <strong>Tween</strong> in the right inspector to animate smoothly across frames.
+        <strong>Objects, Motion Paths &amp; Curves:</strong> Draw with the Pen (<strong>B</strong>) or Bezier Curve Pen (<strong>C</strong>), toggle Mirror Symmetry (<strong>Y</strong>), align cleanly using magenta Snap Guides, enable <strong>Arc</strong> for curved Bezier tweens, or dial custom easing curves in the inspector.
       </p>
       <p>
-        <strong>Raster Mode &amp; Coloring:</strong> Toggle <em>Objects</em> off to paint directly onto frame bitmap layers, or use the Paint Bucket (<strong>G</strong>) in either mode to fill closed regions cleanly. Activate the Ruler (<strong>U</strong>) to snap strokes near the guide while keeping freehand drawing anywhere outside it.
+        <strong>Direct On-Canvas IK Rigging:</strong> In <em>Stick Rig</em> or <em>Character Studio</em>, click <strong>IK Pose</strong> to drag colored hand, foot, hip, and head pins directly on stage and stamp poses across frames.
       </p>
       <p>
-        <strong>Audio, Lip Sync & Video:</strong> Load audio on the bottom dock, record voiceover live with <strong>Mic Rec</strong>, auto-generate 7-shape mouth visemes with <strong>Lip Sync</strong>, and export crisp animated GIFs, PNG sequences, or MP4/WebM videos with mixed multi-track sound.
+        <strong>My Assets, Speech Bubbles &amp; SFX:</strong> Save characters or custom drawings into <strong>My Assets</strong> to reuse across projects, place comic bubbles with <strong>Q</strong>, set layer blend modes, mark timeline loop ranges, and drop synthesized cartoon <strong>SFX</strong> tracks straight onto any frame.
       </p>
       <p>
-        <strong>Auto-Save:</strong> All projects and audio tracks save automatically to your browser&apos;s IndexedDB storage. Use <em>Projects → Back up all</em> to download a complete portable backup archive anytime.
+        <strong>Auto-Save:</strong> All projects, assets, and audio tracks save automatically to your browser&apos;s IndexedDB storage. Use <em>Projects → Back up all</em> to export a portable backup anytime.
       </p>
-    </div>
-  </ModalShell>
-);
-
-export const ClearAllProjectsModal: React.FC<{ engine: StudioEngine; onClose: () => void }> = ({ engine, onClose }) => (
-  <ModalShell title="Delete All Saved Projects?" onClose={onClose} widthClass="max-w-md">
-    <div className="flex items-start gap-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-900/70 text-rose-900 dark:text-rose-200">
-      <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-      <div className="space-y-1 leading-relaxed">
-        <div className="font-bold">This action cannot be undone.</div>
-        <p className="text-[11px] opacity-90">
-          Every saved animation project, frame, drawing, and audio track stored in this browser will be permanently erased, and your workspace will reset to a fresh blank canvas.
-        </p>
-      </div>
-    </div>
-
-    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-      <button
-        type="button"
-        onClick={() => void engine.exportBackup()}
-        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
-      >
-        <Download className="w-3.5 h-3.5" />
-        <span>Download Backup First</span>
-      </button>
-      <div className="flex items-center gap-2 ml-auto">
-        <button
-          type="button"
-          onClick={onClose}
-          className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            void engine.clearAllSaved();
-            onClose();
-          }}
-          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-          <span>Delete All Projects</span>
-        </button>
-      </div>
     </div>
   </ModalShell>
 );

@@ -30,7 +30,26 @@ export const EASE_MAP: Record<EasingId, (t: number) => number> = {
   inout: (t) => (t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t)),
   in: (t) => t * t,
   out: (t) => 1 - (1 - t) * (1 - t),
+  custom: (t) => t * t * (3 - 2 * t),
 };
+
+export function evalCubicBezier(t: number, x1: number, y1: number, x2: number, y2: number): number {
+  const u = clamp(t, 0, 1);
+  if (u === 0 || u === 1) return u;
+  let lo = 0;
+  let hi = 1;
+  let mid = u;
+  for (let i = 0; i < 16; i++) {
+    mid = (lo + hi) * 0.5;
+    const inv = 1 - mid;
+    const x = 3 * inv * inv * mid * x1 + 3 * inv * mid * mid * x2 + mid * mid * mid;
+    if (Math.abs(x - u) < 1e-4) break;
+    if (x < u) lo = mid;
+    else hi = mid;
+  }
+  const inv = 1 - mid;
+  return 3 * inv * inv * mid * y1 + 3 * inv * mid * mid * y2 + mid * mid * mid;
+}
 
 export const FX_DEF: FrameFx = {
   bri: 100,

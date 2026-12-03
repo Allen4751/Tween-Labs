@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -13,14 +13,15 @@ import {
   Lock,
   Plus,
   RotateCcw,
+  Spline,
   Trash2,
   Ungroup,
   Unlock,
   X,
 } from 'lucide-react';
-import type { EasingId, EngineSnapshot } from '../types/studio';
+import type { EasingId, EngineSnapshot, LayerBlendMode } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
-import { TouchSafeSlider } from './panels/TouchSafeSlider';
+import { EASE_MAP, evalCubicBezier } from '../engine/nodeUtils';
 import { TouchSafeSlider } from './panels/TouchSafeSlider';
 
 interface RightInspectorProps {
@@ -37,13 +38,40 @@ const EASINGS: { id: EasingId; label: string }[] = [
   { id: 'back', label: 'Overshoot' },
   { id: 'bounce', label: 'Bounce' },
   { id: 'elastic', label: 'Elastic' },
+  { id: 'custom', label: 'Custom Curve' },
+];
+
+const BLEND_MODES: { id: LayerBlendMode; label: string }[] = [
+  { id: 'source-over', label: 'Normal' },
+  { id: 'multiply', label: 'Multiply' },
+  { id: 'screen', label: 'Screen' },
+  { id: 'overlay', label: 'Overlay' },
+  { id: 'darken', label: 'Darken' },
+  { id: 'lighten', label: 'Lighten' },
 ];
 
 export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, onClose }) => {
   const [tweenFrames, setTweenFrames] = useState(8);
   const [tweenEase, setTweenEase] = useState<EasingId>('inout');
+  const [customBezier, setCustomBezier] = useState<[number, number, number, number]>([0.25, 0.1, 0.25, 1]);
   const [editingLayer, setEditingLayer] = useState<number | null>(null);
   const [layerDraft, setLayerDraft] = useState('');
+
+  const curvePath = useMemo(() => {
+    const pts: string[] = [];
+    const fn =
+      tweenEase === 'custom'
+        ? (t: number) => evalCubicBezier(t, customBezier[0], customBezier[1], customBezier[2], customBezier[3])
+        : EASE_MAP[tweenEase] || EASE_MAP.inout;
+    for (let i = 0; i <= 24; i++) {
+      const t = i / 24;
+      const yVal = fn(t);
+      const sx = 6 + t * 88;
+      const sy = 50 - Math.max(-0.2, Math.min(1.2, yVal)) * 40;
+      pts.push(`${i === 0 ? 'M' : 'L'}${sx.toFixed(1)},${sy.toFixed(1)}`);
+    }
+    return pts.join(' ');
+  }, [tweenEase, customBezier]);
 
   const sel = snap.selection;
   const smBtn =
@@ -71,7 +99,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
       )}
       {/* Selection Object Properties */}
       {snap.hasSelection && sel && (
-        <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5 overflow-y-auto max-h-[55%] studio-scroll">
+        <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5 overflow-y-auto max-h-[58%] studio-scroll">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#e8472f]">
               Object Properties
@@ -190,11 +218,104 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
             </button>
           </div>
 
-          {/* Object Tween Box */}
-          <div className="p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-1.5">
-            <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-              Tween Motion Across Frames
+          {/* Object Tween Box + Visual Easing Curve & Arc Motion Path */}
+          <div className="p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-2">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                Tween Motion
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => engine.toggleMotionArc()}
+                  className={`inline-flex items-center gap-1 h-5 px-1.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                    snap.motionArcOn
+                      ? 'bg-amber-500/15 border-amber-500/50 text-amber-600 dark:text-amber-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-500'
+                  }`}
+                  title="Enable curved Bezier arc handle on canvas"
+                >
+                  <Spline className="w-3 h-3" />
+                  <span>Arc</span>
+                </button>
+                {snap.motionArcOn && (
+                  <button
+                    type="button"
+                    onClick={() => engine.resetMotionArc()}
+                    className="h-5 px-1 rounded border border-slate-200 dark:border-slate-700 text-[10px] text-slate-500 hover:text-slate-800 cursor-pointer"
+                    title="Reset motion arc midpoint"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
             </div>
+
+            <svg
+              viewBox="0 0 100 58"
+              className="w-full h-14 rounded-md bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-800"
+            >
+              <line x1="6" y1="50" x2="94" y2="50" stroke="currentColor" className="text-slate-200 dark:text-slate-700" strokeWidth="1" />
+              <line x1="6" y1="10" x2="94" y2="10" stroke="currentColor" className="text-slate-200 dark:text-slate-700" strokeWidth="1" strokeDasharray="3 3" />
+              {tweenEase === 'custom' && (
+                <>
+                  <line
+                    x1="6"
+                    y1="50"
+                    x2={6 + customBezier[0] * 88}
+                    y2={50 - customBezier[1] * 40}
+                    stroke="#3b82f6"
+                    strokeWidth="1"
+                    strokeDasharray="2 2"
+                  />
+                  <line
+                    x1="94"
+                    y1="10"
+                    x2={6 + customBezier[2] * 88}
+                    y2={50 - customBezier[3] * 40}
+                    stroke="#3b82f6"
+                    strokeWidth="1"
+                    strokeDasharray="2 2"
+                  />
+                  <circle cx={6 + customBezier[0] * 88} cy={50 - customBezier[1] * 40} r="2.6" fill="#3b82f6" />
+                  <circle cx={6 + customBezier[2] * 88} cy={50 - customBezier[3] * 40} r="2.6" fill="#3b82f6" />
+                </>
+              )}
+              <path d={curvePath} fill="none" stroke="#e8472f" strokeWidth="2.2" strokeLinecap="round" />
+            </svg>
+
+            {tweenEase === 'custom' && (
+              <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10px] text-slate-500">
+                {[
+                  { idx: 0 as const, label: 'P1 X', min: 0.05, max: 0.95 },
+                  { idx: 1 as const, label: 'P1 Y', min: -0.35, max: 1.35 },
+                  { idx: 2 as const, label: 'P2 X', min: 0.05, max: 0.95 },
+                  { idx: 3 as const, label: 'P2 Y', min: -0.35, max: 1.35 },
+                ].map((ctrl) => (
+                  <div key={ctrl.label} className="space-y-0.5">
+                    <div className="flex justify-between">
+                      <span>{ctrl.label}</span>
+                      <span className="font-mono-num">{customBezier[ctrl.idx].toFixed(2)}</span>
+                    </div>
+                    <TouchSafeSlider
+                      min={ctrl.min}
+                      max={ctrl.max}
+                      step={0.05}
+                      value={customBezier[ctrl.idx]}
+                      ariaLabel={`Custom ease ${ctrl.label}`}
+                      onChange={(v) =>
+                        setCustomBezier((prev) => {
+                          const next: [number, number, number, number] = [prev[0], prev[1], prev[2], prev[3]];
+                          next[ctrl.idx] = v;
+                          return next;
+                        })
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
             <div className="flex items-center gap-1.5">
               <input
                 type="number"
@@ -218,7 +339,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
               </select>
               <button
                 type="button"
-                onClick={() => engine.applyObjTween(tweenFrames, tweenEase)}
+                onClick={() => engine.applyObjTween(tweenFrames, tweenEase, customBezier)}
                 className="h-7 px-2.5 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white text-xs font-semibold cursor-pointer"
               >
                 Tween
@@ -257,7 +378,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
         </div>
       </div>
 
-      {/* Layer Opacity, Depth & Group Actions */}
+      {/* Layer Opacity, Depth, Blend Mode & Group Actions */}
       <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 space-y-2 text-xs shrink-0">
         <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
           <span className="w-12">Opacity</span>
@@ -285,6 +406,21 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
             className="flex-1"
           />
           <span className="font-mono-num w-9 text-right">{snap.layerDepthPct}%</span>
+        </div>
+        <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+          <span className="w-12">Blend</span>
+          <select
+            value={snap.layerBlendMode}
+            onChange={(e) => engine.setLayerBlendMode(e.target.value as LayerBlendMode)}
+            aria-label="Layer blend mode"
+            className="flex-1 h-6 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-[11px] font-medium text-slate-800 dark:text-slate-100"
+          >
+            {BLEND_MODES.map((bm) => (
+              <option key={bm.id} value={bm.id}>
+                {bm.label}
+              </option>
+            ))}
+          </select>
         </div>
 
         {hasAnyGroup && (
@@ -376,6 +512,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
                   ) : (
                     <div className="truncate font-medium">
                       {m.name}
+                      {m.blendMode && m.blendMode !== 'source-over' && (
+                        <span className="ml-1 text-[9px] px-1 rounded bg-purple-500/15 text-purple-600 dark:text-purple-300 uppercase">
+                          {m.blendMode}
+                        </span>
+                      )}
                       {m.groupName && (
                         <span className="ml-1 text-[10px] px-1 py-0.2 rounded bg-blue-500/15 text-blue-600 dark:text-blue-300">
                           {m.groupName}

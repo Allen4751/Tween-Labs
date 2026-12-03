@@ -1,9 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Trash2 } from 'lucide-react';
+import { Bookmark, Crosshair, Trash2 } from 'lucide-react';
 import type { CharacterLook, CharacterPose, EngineSnapshot, RigState, SavedPose } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
 import { DrawerFrame } from './DrawerFrame';
-import { TouchSafeSlider } from './TouchSafeSlider';
 import { TouchSafeSlider } from './TouchSafeSlider';
 import {
   CHAR_DEF,
@@ -152,6 +151,18 @@ export const StickRigDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose })
             Place Pose
           </button>
         </div>
+        <button
+          type="button"
+          onClick={() => engine.startCanvasRigStick(rig, (updated) => setRig(updated))}
+          className={`w-full h-7 rounded-md border font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+            snap.rigOverlayKind === 'stick'
+              ? 'bg-amber-500/15 border-amber-500 text-amber-600 dark:text-amber-300'
+              : 'border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-300 hover:bg-blue-500/20'
+          }`}
+        >
+          <Crosshair className="w-3.5 h-3.5" />
+          <span>{snap.rigOverlayKind === 'stick' ? 'Active on Canvas (Drag Pins)' : 'Pose Directly on Canvas (IK)'}</span>
+        </button>
       </div>
     </div>
   );
@@ -236,7 +247,18 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
       return Object.assign({}, CHAR_DEF);
     }
   });
-  const [pose, setPose] = useState<CharacterPose>(() => Object.assign({}, POSE0));
+  const [pose, setPose] = useState<CharacterPose>(() => {
+    try {
+      const saved = localStorage.getItem('tw-char-pose');
+      if (saved) {
+        localStorage.removeItem('tw-char-pose');
+        return Object.assign({}, POSE0, JSON.parse(saved));
+      }
+    } catch {
+      // ignore
+    }
+    return Object.assign({}, POSE0);
+  });
   const [customPoses, setCustomPoses] = useState<SavedPose[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('tw-poses') || '[]') as SavedPose[];
@@ -251,6 +273,7 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
   const [propKind, setPropKind] = useState('');
   const [propPg, setPropPg] = useState(0);
   const [poseName, setPoseName] = useState('');
+  const [castName, setCastName] = useState('Hero');
 
   // Tween / Walk / Scene state
   const [keyA, setKeyA] = useState<{ po: CharacterPose; x: number; y: number; s: number } | null>(null);
@@ -333,13 +356,34 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
             <input type="number" step={0.05} min={0.2} max={2.5} value={sc} onChange={(e) => setSc(Number(e.target.value))} className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num" />
           </label>
         </div>
-        <button
-          type="button"
-          onClick={() => engine.charPlace(look, pose, cx, cy, sc, propKind ? { k: propKind, on: propKind === 'radioon', pg: propPg } : null)}
-          className="w-full h-8 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
-        >
-          Place Character on Frame {snap.frameIndex + 1}
-        </button>
+        <div className="flex gap-1.5">
+          <button
+            type="button"
+            onClick={() => engine.charPlace(look, pose, cx, cy, sc, propKind ? { k: propKind, on: propKind === 'radioon', pg: propPg } : null)}
+            className="flex-1 h-8 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
+          >
+            Place on Frame {snap.frameIndex + 1}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              engine.startCanvasRigChar(look, pose, cx, cy, sc, (p, nx, ny) => {
+                setPose(p);
+                setCx(nx);
+                setCy(ny);
+              })
+            }
+            title="Pose joint pins directly on canvas with IK"
+            className={`h-8 px-2.5 rounded-lg border font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 ${
+              snap.rigOverlayKind === 'char'
+                ? 'bg-amber-500/15 border-amber-500 text-amber-600 dark:text-amber-300'
+                : 'border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-300 hover:bg-blue-500/20'
+            }`}
+          >
+            <Crosshair className="w-3.5 h-3.5" />
+            <span>IK Pose</span>
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -596,6 +640,25 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
             >
               Reset Default Look
             </button>
+            <div className="flex gap-1.5 pt-1 border-t border-slate-200 dark:border-slate-800">
+              <input
+                value={castName}
+                onChange={(e) => setCastName(e.target.value)}
+                placeholder="Character name…"
+                className="flex-1 h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519]"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const thumb = prevRef.current?.toDataURL('image/png') || '';
+                  void engine.saveCharacterAsAsset(castName.trim() || 'Character', look, pose, thumb);
+                }}
+                className="h-7 px-3 rounded bg-blue-600 hover:bg-blue-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Bookmark className="w-3 h-3" />
+                <span>Save to Assets</span>
+              </button>
+            </div>
           </div>
         )}
 

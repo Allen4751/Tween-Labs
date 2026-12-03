@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AudioWaveform,
+  Bookmark,
   Camera,
   CheckSquare,
   ChevronLeft,
@@ -17,11 +19,13 @@ import {
   Sliders,
   Sparkles,
   Square,
+  Table2,
   Trash2,
   User,
   Users,
   Video,
   Volume2,
+  VolumeX,
   Wand2,
 } from 'lucide-react';
 import type { EngineSnapshot, FrameData } from '../types/studio';
@@ -38,7 +42,9 @@ export type ActiveDrawer =
   | 'templates'
   | 'rig'
   | 'character'
-  | 'script';
+  | 'script'
+  | 'assets'
+  | 'sfx';
 
 interface TimelineDockProps {
   engine: StudioEngine;
@@ -85,6 +91,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   const ctxMenuRef = useRef<HTMLDivElement>(null);
   const [ctxMenu, setCtxMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const [bulkHold, setBulkHold] = useState(2);
+  const [showXSheet, setShowXSheet] = useState(false);
 
   useEffect(() => {
     engine.setWaveCanvas(waveRef.current);
@@ -128,6 +135,10 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
       </button>
     );
   };
+
+  const hasLoopRange = snap.loopIn != null || snap.loopOut != null;
+  const loopMin = snap.loopIn ?? 0;
+  const loopMax = snap.loopOut ?? snap.frameCount - 1;
 
   return (
     <footer className="bg-white dark:bg-[#1c1e24] border-t border-slate-200 dark:border-slate-800 shrink-0 select-none">
@@ -173,6 +184,36 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         >
           <Repeat className="w-3.5 h-3.5" />
         </button>
+
+        {/* Loop Range Markers ([ In / Out ]) */}
+        <div className="flex items-center rounded-md border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-50 dark:bg-[#141519] shrink-0">
+          <button
+            type="button"
+            onClick={() => engine.setLoopRange(snap.frameIndex, snap.loopOut)}
+            title="Set Loop In marker at current frame"
+            className="px-1.5 h-7 hover:bg-slate-200/70 dark:hover:bg-[#2a2e38] font-mono-num font-bold text-[11px] cursor-pointer"
+          >
+            [
+          </button>
+          <button
+            type="button"
+            onClick={() => engine.setLoopRange(snap.loopIn, snap.frameIndex)}
+            title="Set Loop Out marker at current frame"
+            className="px-1.5 h-7 hover:bg-slate-200/70 dark:hover:bg-[#2a2e38] font-mono-num font-bold text-[11px] border-l border-slate-200 dark:border-slate-700 cursor-pointer"
+          >
+            ]
+          </button>
+          {hasLoopRange && (
+            <button
+              type="button"
+              onClick={() => engine.setLoopRange(null, null)}
+              title="Clear loop range"
+              className="px-1.5 h-7 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono-num text-[10px] font-semibold border-l border-slate-200 dark:border-slate-700 cursor-pointer"
+            >
+              {loopMin + 1}-{loopMax + 1} ×
+            </button>
+          )}
+        </div>
 
         {/* FPS */}
         <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#141519] px-2 h-7 rounded-md border border-slate-200 dark:border-slate-800">
@@ -234,6 +275,15 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           <CheckSquare className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">Select</span>
         </button>
+        <button
+          type="button"
+          onClick={() => setShowXSheet((v) => !v)}
+          className={`${btnCls} ${showXSheet ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/40' : ''}`}
+          title="Toggle Multi-Track Layer Exposure Matrix"
+        >
+          <Table2 className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">Tracks View</span>
+        </button>
 
         {/* Bulk Bar */}
         {(snap.frameSelectMode || snap.selectedFramesCount > 0) && (
@@ -270,11 +320,69 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         )}
       </div>
 
+      {/* Multi-Track Layer Exposure Matrix (Collapsible X-Sheet) */}
+      {showXSheet && (
+        <div className="px-2.5 py-1.5 bg-slate-100/80 dark:bg-[#141519] border-b border-slate-200 dark:border-slate-800 overflow-x-auto max-h-28 overflow-y-auto studio-scroll">
+          <div className="inline-flex flex-col gap-0.5 min-w-full">
+            {[...snap.layers]
+              .map((m, li) => ({ m, li }))
+              .reverse()
+              .map(({ m, li }) => (
+                <div key={li} className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => engine.selectLayer(li)}
+                    className={`w-24 text-left px-1.5 py-0.5 rounded text-[10px] font-semibold truncate shrink-0 cursor-pointer ${
+                      li === snap.layerIndex
+                        ? 'bg-[#e8472f] text-white'
+                        : 'bg-white dark:bg-[#1c1e24] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800'
+                    }`}
+                  >
+                    {m.name}
+                  </button>
+                  <div className="flex items-center gap-0.5">
+                    {engine.frames.map((fr, fi) => {
+                      const lay = fr.layers[li];
+                      const hasContent = !!lay && (!!lay._d || (lay._objs && lay._objs.length > 0));
+                      const isCur = fi === snap.frameIndex && li === snap.layerIndex;
+                      return (
+                        <button
+                          key={fi}
+                          type="button"
+                          onClick={() => {
+                            engine.selectFrame(fi);
+                            if (engine.curF().layers[li]) engine.selectLayer(li);
+                          }}
+                          title={`Frame ${fi + 1} · ${m.name}`}
+                          className={`w-5 h-5 rounded flex items-center justify-center border text-[9px] font-mono-num cursor-pointer transition ${
+                            isCur
+                              ? 'border-[#e8472f] ring-1 ring-[#e8472f] bg-[#e8472f]/15'
+                              : hasContent
+                                ? 'border-slate-300 dark:border-slate-700 bg-white dark:bg-[#22252d]'
+                                : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-[#181a20] opacity-60'
+                          }`}
+                        >
+                          {hasContent ? (
+                            <span className={`w-1.5 h-1.5 rounded-full ${isCur ? 'bg-[#e8472f]' : 'bg-blue-500'}`} />
+                          ) : (
+                            <span className="text-slate-400">·</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
+
       {/* Row 2: Frame Strip */}
       <div className="px-2 sm:px-2.5 py-1.5 sm:py-2 flex items-center gap-1.5 overflow-x-auto studio-scroll bg-slate-50/60 dark:bg-[#141519]/60 border-b border-slate-200 dark:border-slate-800 min-h-[64px] sm:min-h-[78px]">
         {engine.frames.map((frame, i) => {
           const active = i === snap.frameIndex;
           const sel = snap.selectedFrameIndices.includes(i);
+          const inLoop = hasLoopRange && i >= loopMin && i <= loopMax;
           const camKey = !!frame.cam;
           const hasFx = !!frame.fx;
           const tickKey = `${snap.frameIndex === i ? snap.memMb.toFixed(2) : ''}_${frame.hold}_${hasFx}_${camKey}_${frame.layers.map((l) => l._d || 0).join(',')}`;
@@ -314,6 +422,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                 height={snap.height}
                 tickKey={tickKey}
               />
+              {inLoop && <span className="absolute top-0 inset-x-0 h-1 bg-emerald-500 pointer-events-none" />}
               <span className="absolute top-0.5 left-1 px-1 rounded bg-black/65 text-white font-mono-num text-[10px] font-semibold">
                 {i + 1}
               </span>
@@ -392,6 +501,26 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           <button
             type="button"
             onClick={() => {
+              engine.setLoopRange(ctxMenu.index, snap.loopOut);
+              setCtxMenu(null);
+            }}
+            className="text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
+          >
+            Set Loop In ([)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              engine.setLoopRange(snap.loopIn, ctxMenu.index);
+              setCtxMenu(null);
+            }}
+            className="text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
+          >
+            Set Loop Out (])
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               engine.deleteFrame(ctxMenu.index);
               setCtxMenu(null);
             }}
@@ -435,6 +564,14 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             />
             <button
               type="button"
+              onClick={() => engine.toggleAudioScrub()}
+              title={snap.audioScrubOn ? 'Audio scrubbing ON while stepping frames' : 'Audio scrubbing muted'}
+              className={`${btnCls} ${snap.audioScrubOn ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-500/40' : 'opacity-65'}`}
+            >
+              {snap.audioScrubOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
               onClick={() => engine.clearAudio()}
               className={btnCls}
               title="Remove main audio"
@@ -445,6 +582,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         )}
 
         {studioBtn('sound', 'Sound', <Volume2 className="w-3.5 h-3.5" />)}
+        {studioBtn('sfx', 'SFX', <AudioWaveform className="w-3.5 h-3.5 text-amber-500" />)}
         {studioBtn('multiaud', `Tracks${snap.extraTracks.length ? ` (${snap.extraTracks.length})` : ''}`, <Sliders className="w-3.5 h-3.5" />)}
 
         <button
@@ -466,6 +604,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
 
         <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0" />
 
+        {studioBtn('assets', 'My Assets', <Bookmark className="w-3.5 h-3.5 text-blue-500" />)}
         {studioBtn('fx', 'Effects', <Wand2 className="w-3.5 h-3.5" />)}
         {studioBtn('camera', 'Camera', <Camera className="w-3.5 h-3.5" />)}
         {studioBtn('loop', 'Loop Tween', <RefreshCw className="w-3.5 h-3.5" />)}

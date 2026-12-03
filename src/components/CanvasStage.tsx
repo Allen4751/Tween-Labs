@@ -1,17 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bookmark,
   Check,
   Copy,
   Crosshair,
+  FlipHorizontal,
   FlipHorizontal2,
   FlipVertical2,
   Frame,
   Group,
   Layers,
+  Magnet,
   Maximize,
   SlidersHorizontal,
+  Spline,
+  StepForward,
   Trash2,
   Ungroup,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -99,25 +105,33 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
     };
   }, [onionPopOpen]);
 
-  const hasDockedSelection = snap.hasSelection && !!snap.selection && !snap.playing;
-  const showBrushOpts = !hasDockedSelection && ['pen', 'eraser', 'line', 'rect', 'ellipse'].includes(snap.tool);
-  const showShapeFill = !hasDockedSelection && ['rect', 'ellipse'].includes(snap.tool);
+  const hasRigOverlay = !!snap.rigOverlayKind && !snap.playing;
+  const hasCurveDraft = !hasRigOverlay && snap.tool === 'curve' && snap.curveAnchorCount > 0 && !snap.playing;
+  const hasDockedSelection = !hasRigOverlay && snap.hasSelection && !!snap.selection && !snap.playing;
+  const showBrushOpts =
+    !hasRigOverlay &&
+    !hasCurveDraft &&
+    !hasDockedSelection &&
+    ['pen', 'eraser', 'curve', 'line', 'rect', 'ellipse'].includes(snap.tool);
+  const showShapeFill = !hasRigOverlay && !hasDockedSelection && ['rect', 'ellipse', 'curve'].includes(snap.tool);
 
   const toolHint =
-    !hasDockedSelection && !showBrushOpts
+    !hasRigOverlay && !hasCurveDraft && !hasDockedSelection && !showBrushOpts
       ? snap.tool === 'fill'
         ? 'Paint Bucket: click any region to fill'
         : snap.tool === 'pick'
           ? 'Eyedropper: click stage to sample color'
           : snap.tool === 'text'
             ? 'Text Tool: click stage to insert caption'
-            : snap.tool === 'hand'
-              ? 'Pan: drag canvas (or hold Space)'
-              : snap.tool === 'lasso'
-                ? 'Lasso: draw around strokes to lift & edit'
-                : snap.tool === 'marq'
-                  ? 'Marquee: drag box to lift & edit'
-                  : 'Select: click an object or drag box'
+            : snap.tool === 'bubble'
+              ? 'Speech Bubble: click stage to add comic bubble'
+              : snap.tool === 'hand'
+                ? 'Pan: drag canvas (or hold Space)'
+                : snap.tool === 'lasso'
+                  ? 'Lasso: draw around strokes to lift & edit'
+                  : snap.tool === 'marq'
+                    ? 'Marquee: drag box to lift & edit'
+                    : 'Select: click an object or drag box'
       : null;
 
   const pickingLabel =
@@ -138,7 +152,86 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
     <div className="flex-1 min-w-0 flex flex-col bg-slate-100 dark:bg-[#141519] relative overflow-hidden">
       {/* Docked Top Context & Tool Options Bar (glued above viewport) */}
       <div className="min-h-10 px-2 sm:px-3 py-1 flex flex-wrap items-center gap-1.5 sm:gap-2 bg-white dark:bg-[#1c1e24] border-b border-slate-200 dark:border-slate-800 text-xs shrink-0 select-none z-10">
-        {hasDockedSelection && snap.selection ? (
+        {hasRigOverlay ? (
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <span className="inline-flex items-center px-1.5 h-6 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px] font-bold uppercase tracking-wider shrink-0">
+              IK Rig · Drag Joint Pins
+            </span>
+            <button
+              type="button"
+              onClick={() => engine.stampCanvasRig(false)}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white cursor-pointer shrink-0"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Stamp Frame</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.stampCanvasRig(true)}
+              className={dockedBtn}
+              title="Stamp pose onto this frame and step to next frame"
+            >
+              <StepForward className="w-3.5 h-3.5 text-emerald-500" />
+              <span>Stamp + Next</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.toggleRigAutoStamp()}
+              className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium border cursor-pointer shrink-0 ${
+                snap.rigOverlayAutoStamp
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-600 dark:text-slate-300'
+              }`}
+              title="Automatically stamp pose on every joint release"
+            >
+              <span>Auto-Stamp</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.closeCanvasRig()}
+              className={dockedBtn}
+              title="Exit on-canvas IK rig overlay (Esc)"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Done</span>
+            </button>
+          </div>
+        ) : hasCurveDraft ? (
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <span className="inline-flex items-center px-1.5 h-6 rounded bg-blue-500/15 text-blue-600 dark:text-blue-300 text-[10px] font-bold uppercase tracking-wider shrink-0">
+              Curve Pen · {snap.curveAnchorCount} pts
+            </span>
+            <button
+              type="button"
+              disabled={snap.curveAnchorCount < 2}
+              onClick={() => engine.finishCurveStroke(false)}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] disabled:opacity-40 text-white cursor-pointer shrink-0"
+              title="Commit curve stroke (Enter or double-click)"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Finish Curve</span>
+            </button>
+            {snap.curveAnchorCount >= 3 && (
+              <button
+                type="button"
+                onClick={() => engine.finishCurveStroke(true)}
+                className={dockedBtn}
+                title="Close path and fill (Shift+Enter)"
+              >
+                <span>Close Path</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => engine.cancelCurveStroke()}
+              className={dockedBtn}
+              title="Discard curve draft (Esc)"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Cancel</span>
+            </button>
+          </div>
+        ) : hasDockedSelection && snap.selection ? (
           <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0">
             <span className="hidden lg:inline-flex items-center px-1.5 h-6 rounded bg-[#e8472f]/12 text-[#e8472f] text-[10px] font-bold uppercase tracking-wider shrink-0">
               {snap.selection.isGroup
@@ -184,6 +277,28 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
                 <span className="hidden sm:inline">Ungroup</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => engine.toggleMotionArc()}
+              className={`inline-flex items-center justify-center gap-1 h-7 px-2 rounded-md text-xs font-medium border cursor-pointer transition shrink-0 ${
+                snap.motionArcOn
+                  ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#2a2e38]'
+              }`}
+              title="Curved Bezier motion arc handle for Tween"
+            >
+              <Spline className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Arc Path</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void engine.saveSelectionAsAsset()}
+              className={dockedBtn}
+              title="Save selection to My Assets library"
+            >
+              <Bookmark className="w-3.5 h-3.5 text-blue-500" />
+              <span className="hidden xl:inline">Save Asset</span>
+            </button>
             <button type="button" onClick={() => engine.duplicateSelection()} className={dockedBtn} title="Duplicate (Ctrl+D)">
               <Copy className="w-3.5 h-3.5" />
               <span className="hidden xl:inline">Duplicate</span>
@@ -287,6 +402,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
                 <span>Fill</span>
               </label>
             )}
+
+            {snap.tool === 'curve' && (
+              <span className="hidden lg:inline text-[11px] text-slate-500 dark:text-slate-400">
+                Click/drag points · Double-click or Enter to finish
+              </span>
+            )}
           </>
         ) : (
           toolHint && (
@@ -311,6 +432,34 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
         >
           <Layers className="w-3.5 h-3.5" />
           <span>{snap.objMode ? 'Objects: On' : 'Raster Mode'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => engine.toggleSymmetry()}
+          title="Vertical Mirror Symmetry (Y)"
+          className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium border cursor-pointer shrink-0 ${
+            snap.symmetryOn
+              ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/40'
+              : 'bg-white dark:bg-[#22252d] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+          }`}
+        >
+          <FlipHorizontal className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">Mirror</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => engine.toggleSnapGuides()}
+          title="Smart alignment snap guides when moving objects (hold Alt to bypass)"
+          className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium border cursor-pointer shrink-0 ${
+            snap.snapGuidesOn
+              ? 'bg-fuchsia-500/12 text-fuchsia-700 dark:text-fuchsia-300 border-fuchsia-500/40'
+              : 'bg-white dark:bg-[#22252d] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+          }`}
+        >
+          <Magnet className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">Snap</span>
         </button>
 
         <button

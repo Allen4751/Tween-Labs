@@ -5,7 +5,6 @@ import type { StudioEngine } from '../../engine/studioEngine';
 import { MOUTHS, drawMouth } from '../../engine/templates';
 import { DrawerFrame } from './DrawerFrame';
 import { TouchSafeSlider } from './TouchSafeSlider';
-import { TouchSafeSlider } from './TouchSafeSlider';
 
 interface DrawerProps {
   engine: StudioEngine;

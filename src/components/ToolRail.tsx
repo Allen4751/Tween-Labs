@@ -3,14 +3,17 @@ import {
   BoxSelect,
   Circle,
   Eraser,
+  FlipHorizontal,
   Hand,
   Lasso,
+  MessageCircle,
   Minus,
   MousePointer2,
   PaintBucket,
   PenTool,
   Pipette,
   Ruler,
+  Spline,
   Square,
   Type,
 } from 'lucide-react';
@@ -27,11 +30,13 @@ const TOOLS: { id: ToolId; label: string; key: string; icon: React.ReactNode }[]
   { id: 'lasso', label: 'Lasso Select', key: 'S', icon: <Lasso className="w-4 h-4" /> },
   { id: 'marq', label: 'Marquee Box', key: 'M', icon: <BoxSelect className="w-4 h-4" /> },
   { id: 'pen', label: 'Pen / Brush', key: 'B', icon: <PenTool className="w-4 h-4" /> },
+  { id: 'curve', label: 'Bezier Curve Pen', key: 'C', icon: <Spline className="w-4 h-4" /> },
   { id: 'eraser', label: 'Eraser', key: 'E', icon: <Eraser className="w-4 h-4" /> },
   { id: 'line', label: 'Line', key: 'L', icon: <Minus className="w-4 h-4" /> },
   { id: 'rect', label: 'Rectangle', key: 'R', icon: <Square className="w-4 h-4" /> },
   { id: 'ellipse', label: 'Ellipse', key: 'O', icon: <Circle className="w-4 h-4" /> },
   { id: 'text', label: 'Text Tool', key: 'T', icon: <Type className="w-4 h-4" /> },
+  { id: 'bubble', label: 'Speech / Thought Bubble', key: 'Q', icon: <MessageCircle className="w-4 h-4" /> },
   { id: 'fill', label: 'Paint Bucket', key: 'G', icon: <PaintBucket className="w-4 h-4" /> },
   { id: 'pick', label: 'Eyedropper', key: 'I', icon: <Pipette className="w-4 h-4" /> },
   { id: 'hand', label: 'Pan Canvas', key: 'H', icon: <Hand className="w-4 h-4" /> },
@@ -49,7 +54,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
             onClick={() => engine.setTool(t.id)}
             title={`${t.label} (${t.key})`}
             aria-label={t.label}
-            className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center transition cursor-pointer relative ${
+            className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center transition cursor-pointer relative shrink-0 ${
               active
                 ? 'bg-[#e8472f] text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#2a2e38]'
@@ -66,13 +71,28 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
         onClick={() => engine.toggleRuler()}
         title="Straight Ruler Guide (U)"
         aria-label="Ruler Guide"
-        className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center transition cursor-pointer ${
+        className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center transition cursor-pointer shrink-0 ${
           snap.rulerOn
             ? 'bg-blue-600 text-white shadow-sm'
             : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#2a2e38]'
         }`}
       >
         <Ruler className="w-4 h-4" />
+      </button>
+
+      {/* Vertical Mirror Symmetry Toggle */}
+      <button
+        type="button"
+        onClick={() => engine.toggleSymmetry()}
+        title="Mirror Symmetry Drawing (Y)"
+        aria-label="Mirror Symmetry"
+        className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center transition cursor-pointer shrink-0 ${
+          snap.symmetryOn
+            ? 'bg-violet-600 text-white shadow-sm'
+            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#2a2e38]'
+        }`}
+      >
+        <FlipHorizontal className="w-4 h-4" />
       </button>
 
       <div className="w-7 h-px bg-slate-200 dark:bg-slate-800 my-1 shrink-0" />

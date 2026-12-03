@@ -2,10 +2,12 @@ export type ToolId =
   | 'sel'
   | 'pen'
   | 'eraser'
+  | 'curve'
   | 'line'
   | 'rect'
   | 'ellipse'
   | 'text'
+  | 'bubble'
   | 'fill'
   | 'pick'
   | 'lasso'
@@ -21,7 +23,10 @@ export type EasingId =
   | 'out'
   | 'back'
   | 'bounce'
-  | 'elastic';
+  | 'elastic'
+  | 'custom';
+
+export type LayerBlendMode = 'source-over' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten';
 
 export type PaperBgMode = 'white' | 'cream' | 'slate' | 'checker';
 
@@ -88,6 +93,36 @@ export interface LayerMeta {
   object?: boolean;
   groupId?: string | null;
   groupName?: string | null;
+  blendMode?: LayerBlendMode;
+}
+
+export interface SpeechBubbleSpec {
+  text: string;
+  style: 'speech' | 'thought' | 'shout' | 'caption';
+  tail: 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
+  fontSize: number;
+  fillColor: string;
+  strokeColor: string;
+  textColor: string;
+}
+
+export interface SavedAsset {
+  id: string;
+  kind: 'object' | 'character';
+  name: string;
+  thumbUrl: string;
+  w: number;
+  h: number;
+  look?: CharacterLook;
+  pose?: CharacterPose;
+  createdAt: number;
+}
+
+export interface CurveAnchor {
+  x: number;
+  y: number;
+  hx?: number;
+  hy?: number;
 }
 
 export interface FrameFx {
@@ -337,5 +372,15 @@ export interface EngineSnapshot {
   filterSupported: boolean;
   lipPos: Point;
   estimatedTotalTimeSec: number;
-  pickingMode: null | 'pivot' | 'cam' | 'loop' | 'lip' | 'text';
+  pickingMode: null | 'pivot' | 'cam' | 'loop' | 'lip' | 'text' | 'bubble';
+  symmetryOn: boolean;
+  snapGuidesOn: boolean;
+  layerBlendMode: LayerBlendMode;
+  loopIn: number | null;
+  loopOut: number | null;
+  audioScrubOn: boolean;
+  motionArcOn: boolean;
+  curveAnchorCount: number;
+  rigOverlayKind: null | 'stick' | 'char';
+  rigOverlayAutoStamp: boolean;
 }

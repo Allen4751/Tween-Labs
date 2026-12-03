@@ -11,12 +11,14 @@ import { LipSyncDrawer, MultiAudioDrawer, SoundDrawer } from './components/panel
 import { CameraDrawer, FxDrawer, LoopTweenDrawer, TemplatesDrawer } from './components/panels/AnimationToolDrawers';
 import { CharacterStudioDrawer, StickRigDrawer } from './components/panels/RigAndCharacterDrawers';
 import { ScriptStudioDrawer } from './components/panels/ScriptStudioDrawer';
+import { AssetsDrawer, SfxDrawer } from './components/panels/LibraryAndSfxDrawers';
 import {
   CanvasSizeModal,
   ClearAllProjectsModal,
   HelpModal,
   ProjectsModal,
   ShortcutsModal,
+  SpeechBubbleModal,
   TextToolModal,
   VideoImportModal,
 } from './components/panels/WorkspaceModals';
@@ -46,6 +48,7 @@ export default function App() {
   const [clearAllOpen, setClearAllOpen] = useState(false);
   const [mobileInspector, setMobileInspector] = useState(false);
   const [textModalPos, setTextModalPos] = useState<Point | null>(null);
+  const [bubbleModalPos, setBubbleModalPos] = useState<Point | null>(null);
   const [videoPrompt, setVideoPrompt] = useState<{
     info: VideoImportInfo;
     resolve: (c: { fps: number; audio: boolean; start: number; dur: number } | null) => void;
@@ -72,6 +75,9 @@ export default function App() {
     };
     engine.onTextRequest = (pos) => {
       setTextModalPos(pos);
+    };
+    engine.onBubbleRequest = (pos) => {
+      setBubbleModalPos(pos);
     };
     engine.onVideoDialog = (info) => {
       return new Promise((resolve) => {
@@ -174,6 +180,15 @@ export default function App() {
       {activeDrawer === 'rig' && <StickRigDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
       {activeDrawer === 'character' && <CharacterStudioDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
       {activeDrawer === 'script' && <ScriptStudioDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
+      {activeDrawer === 'assets' && (
+        <AssetsDrawer
+          engine={engine}
+          snap={snap}
+          onClose={() => setActiveDrawer(null)}
+          onOpenCharacterStudio={() => setActiveDrawer('character')}
+        />
+      )}
+      {activeDrawer === 'sfx' && <SfxDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
 
       {/* Modals */}
       {projectsOpen && <ProjectsModal engine={engine} snap={snap} onClose={() => setProjectsOpen(false)} />}
@@ -181,13 +196,19 @@ export default function App() {
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
       {helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}
       {clearAllOpen && <ClearAllProjectsModal engine={engine} onClose={() => setClearAllOpen(false)} />}
-      {clearAllOpen && <ClearAllProjectsModal engine={engine} onClose={() => setClearAllOpen(false)} />}
       {textModalPos && (
         <TextToolModal
           engine={engine}
           snap={snap}
           pos={textModalPos}
           onClose={() => setTextModalPos(null)}
+        />
+      )}
+      {bubbleModalPos && (
+        <SpeechBubbleModal
+          engine={engine}
+          pos={bubbleModalPos}
+          onClose={() => setBubbleModalPos(null)}
         />
       )}
       {videoPrompt && (
