@@ -1,21 +1,32 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Share, Smartphone, X } from 'lucide-react';
+import { Check, Copy, Download, MoreVertical, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 export const PWAInstallButton: React.FC = () => {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const { isInstallable, isInstalled, isIOS, isAndroid, isInIframe, install } = usePWAInstall();
+  const [showGuide, setShowGuide] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
 
   useEffect(() => {
-    if (!showIOSGuide) return;
+    if (!showGuide) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowIOSGuide(false);
+      if (e.key === 'Escape') setShowGuide(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [showIOSGuide]);
+  }, [showGuide]);
 
   if (isInstalled) return null;
+
+  const handleCopyUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      // Fallback ignored if clipboard blocked
+    }
+  };
 
   if (isInstallable) {
     return (
@@ -25,55 +36,75 @@ export const PWAInstallButton: React.FC = () => {
         title="Install Tween Studio as an offline app"
         className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm cursor-pointer transition whitespace-nowrap shrink-0"
       >
-        <Download className="w-3.5 h-3.5" />
-        <span>Install App</span>
+        <Download className="w-3.5 h-3.5 shrink-0" />
+        <span className="sm:hidden">Install</span>
+        <span className="hidden sm:inline">Install App</span>
       </button>
     );
   }
 
-  if (isIOS) {
-    return (
-      <>
-        <button
-          type="button"
-          onClick={() => setShowIOSGuide(true)}
-          title="Install Tween Studio on iPhone / iPad for offline use"
-          className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-semibold border border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-300 hover:bg-blue-500/20 cursor-pointer transition whitespace-nowrap shrink-0"
-        >
-          <Smartphone className="w-3.5 h-3.5" />
-          <span>Install</span>
-        </button>
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setShowGuide(true)}
+        title="Install Tween Studio for offline use"
+        className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-semibold border border-blue-500/45 bg-blue-500/12 text-blue-600 dark:text-blue-300 hover:bg-blue-500/20 cursor-pointer transition whitespace-nowrap shrink-0"
+      >
+        <Smartphone className="w-3.5 h-3.5 shrink-0" />
+        <span className="sm:hidden">Install</span>
+        <span className="hidden sm:inline">Install App</span>
+      </button>
 
-        {showIOSGuide && (
+      {showGuide && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          onClick={() => setShowGuide(false)}
+        >
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-            onClick={() => setShowIOSGuide(false)}
+            className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
           >
-            <div
-              className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl space-y-3"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Install Offline on iPhone / iPad
-                </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                {isIOS ? 'Install Offline on iPhone / iPad' : 'Install Tween Studio Offline'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowGuide(false)}
+                aria-label="Close"
+                className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-slate-500 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {isInIframe && (
+              <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-500/35 text-xs text-amber-800 dark:text-amber-200 space-y-2 leading-relaxed">
+                <p>
+                  Browsers hide the <strong>Install App</strong> button while viewing inside an embedded preview frame. Open this app directly in its own browser tab to install:
+                </p>
                 <button
                   type="button"
-                  onClick={() => setShowIOSGuide(false)}
-                  aria-label="Close"
-                  className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-slate-500 cursor-pointer"
+                  onClick={() => void handleCopyUrl()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  {copiedUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedUrl ? 'Link Copied!' : 'Copy Direct App Link'}</span>
                 </button>
               </div>
+            )}
+
+            {isIOS ? (
               <ol className="space-y-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                 <li className="flex items-start gap-2">
                   <span className="w-5 h-5 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center shrink-0 text-[11px]">
                     1
                   </span>
                   <span>
-                    Tap the <Share className="inline w-3.5 h-3.5 mx-0.5 text-blue-500" />{' '}
-                    <strong>Share</strong> button in Safari&apos;s toolbar.
+                    In <strong>Safari</strong>, tap the{' '}
+                    <Share className="inline w-3.5 h-3.5 mx-0.5 text-blue-500" />{' '}
+                    <strong>Share</strong> button in the browser toolbar.
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
@@ -89,23 +120,61 @@ export const PWAInstallButton: React.FC = () => {
                     3
                   </span>
                   <span>
-                    Launch <strong>TweenStudio</strong> from your home screen anytime — works completely offline.
+                    Open <strong>TweenStudio</strong> from your home screen — it runs fullscreen and offline.
                   </span>
                 </li>
               </ol>
-              <button
-                type="button"
-                onClick={() => setShowIOSGuide(false)}
-                className="w-full h-8 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white text-xs font-semibold cursor-pointer"
-              >
-                Got It
-              </button>
-            </div>
-          </div>
-        )}
-      </>
-    );
-  }
+            ) : (
+              <ol className="space-y-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <li className="flex items-start gap-2">
+                  <span className="w-5 h-5 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center shrink-0 text-[11px]">
+                    1
+                  </span>
+                  <span>
+                    {isAndroid ? (
+                      <>
+                        In <strong>Chrome / Edge / Samsung Internet</strong>, tap the{' '}
+                        <MoreVertical className="inline w-3.5 h-3.5 mx-0.5 text-slate-500" />{' '}
+                        browser menu.
+                      </>
+                    ) : (
+                      <>
+                        In <strong>Chrome or Edge</strong>, click the install icon in the address bar or open the{' '}
+                        <MoreVertical className="inline w-3.5 h-3.5 mx-0.5 text-slate-500" />{' '}
+                        browser menu.
+                      </>
+                    )}
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="w-5 h-5 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center shrink-0 text-[11px]">
+                    2
+                  </span>
+                  <span>
+                    Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="w-5 h-5 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center shrink-0 text-[11px]">
+                    3
+                  </span>
+                  <span>
+                    All drawings, keyframes, and audio tracks save offline automatically on your device.
+                  </span>
+                </li>
+              </ol>
+            )}
 
-  return null;
+            <button
+              type="button"
+              onClick={() => setShowGuide(false)}
+              className="w-full h-8 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white text-xs font-semibold cursor-pointer"
+            >
+              Got It
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
 };
