@@ -12,6 +12,7 @@ import { LipSyncDrawer, MultiAudioDrawer, SoundDrawer } from './components/panel
 import { CameraDrawer, FxDrawer, LoopTweenDrawer, TemplatesDrawer } from './components/panels/AnimationToolDrawers';
 import { CharacterStudioDrawer, StickRigDrawer } from './components/panels/RigAndCharacterDrawers';
 import { ScriptStudioDrawer } from './components/panels/ScriptStudioDrawer';
+import { AiBridgeDrawer } from './components/panels/AiBridgeDrawer';
 import { AssetsDrawer, SfxDrawer } from './components/panels/LibraryAndSfxDrawers';
 import {
   CanvasSizeModal,
@@ -244,6 +245,7 @@ export default function App() {
       {activeDrawer === 'rig' && <StickRigDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
       {activeDrawer === 'character' && <CharacterStudioDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
       {activeDrawer === 'script' && <ScriptStudioDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
+      {activeDrawer === 'ai' && <AiBridgeDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
       {activeDrawer === 'assets' && (
         <AssetsDrawer
           engine={engine}

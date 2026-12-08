@@ -112,6 +112,7 @@ export const ScriptStudioDrawer: React.FC<ScriptStudioDrawerProps> = ({ engine, 
       subtitle="Choreograph shots, dialogue, props & room actions deterministically"
       onClose={onClose}
       widthClass="sm:w-[520px]"
+      mobileSheet
     >
         {/* Story Presets */}
         <div className="flex flex-wrap items-center gap-1.5">

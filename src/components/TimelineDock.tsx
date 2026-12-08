@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AudioWaveform,
   Bookmark,
+  Bot,
   Camera,
   CheckSquare,
   ChevronLeft,
@@ -43,6 +44,7 @@ export type ActiveDrawer =
   | 'rig'
   | 'character'
   | 'script'
+  | 'ai'
   | 'assets'
   | 'sfx';
 
@@ -657,6 +659,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         {studioBtn('rig', 'Stick Rig', <Users className="w-3.5 h-3.5" />)}
         {studioBtn('character', 'Character', <User className="w-3.5 h-3.5" />)}
         {studioBtn('script', 'Script Studio', <Video className="w-3.5 h-3.5" />)}
+        {studioBtn('ai', 'AI Bridge', <Bot className={`w-3.5 h-3.5 ${activeDrawer === 'ai' ? 'text-white' : 'text-[#e8472f]'}`} />)}
       </div>
     </footer>
   );

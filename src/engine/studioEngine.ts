@@ -33,7 +33,10 @@ import { dataURLtoBlob, readText, readURL, triggerDownload } from '../utils/enco
 import { IDB } from '../utils/storage';
 import {
   type RenderedChar,
+  CHAR_DEF,
   CHAR_EASE,
+  CHAR_POSES,
+  CHAR_PRESETS,
   CHAR_PROPS,
   POSE0,
   charInfo,
@@ -56,6 +59,7 @@ import {
   computeStickJoints,
 } from './ikSolver';
 import { synthesizeSfxBlob } from './sfxLibrary';
+import { type AiCommand, type AiCommandBundle, parseAndValidateAiBundle } from './aiBridge';
 import {
   type RulerState,
   brushSeg,
@@ -271,6 +275,7 @@ export class StudioEngine {
   private redoStack: UndoEntry[] = [];
   private lastObjSnapshot: { c: LayerCanvas; objs: SceneNode[] } | null = null;
   private floatDirty = false;
+  private suppressUndo = false;
 
   // Audio
   audEl: HTMLAudioElement | null = null;
@@ -1513,6 +1518,7 @@ export class StudioEngine {
   }
 
   private pushUndo(entry: UndoEntry): void {
+    if (this.suppressUndo) return;
     this.clearRedoStack();
     this.estimateUndoBytes(entry);
     this.undoStack.push(entry);
@@ -6971,6 +6977,793 @@ export class StudioEngine {
   // Utilities exposed for React UI
   getMemBudget(): number {
     return memBudget();
+  }
+
+  // ---------- Universal AI Command Bridge Executor ----------
+  async executeAiBundle(bundleOrRaw: AiCommandBundle | string): Promise<{
+    ok: boolean;
+    appliedCount: number;
+    framesCount: number;
+    summary?: string;
+    warnings: string[];
+    errors: string[];
+  }> {
+    let commands: AiCommand[];
+    let summary: string | undefined;
+    const warnings: string[] = [];
+
+    if (typeof bundleOrRaw === 'string') {
+      const check = parseAndValidateAiBundle(bundleOrRaw);
+      if (!check.ok) {
+        return {
+          ok: false,
+          appliedCount: 0,
+          framesCount: this.frames.length,
+          summary: check.summary,
+          warnings: check.warnings,
+          errors: check.errors,
+        };
+      }
+      commands = check.commands;
+      summary = check.summary;
+      warnings.push(...check.warnings);
+    } else {
+      commands = bundleOrRaw.commands || [];
+      summary = bundleOrRaw.summary;
+    }
+
+    if (!commands.length) {
+      return {
+        ok: false,
+        appliedCount: 0,
+        framesCount: this.frames.length,
+        summary,
+        warnings,
+        errors: ['No commands to execute.'],
+      };
+    }
+
+    this.commitFloat();
+    this.saveStructUndo();
+
+    const prevObjMode = this.objMode;
+    this.objMode = true;
+    this.suppressUndo = true;
+
+    let lastObjectId: string | null = null;
+    let appliedCount = 0;
+
+    const resolveLayerIdx = (ref: number | string | undefined): number => {
+      const cur = this.curF();
+      if (ref == null) return this.li;
+      if (typeof ref === 'number' && Number.isFinite(ref)) {
+        return clamp(Math.round(ref) - 1, 0, cur.layers.length - 1);
+      }
+      const key = String(ref).trim().toLowerCase();
+      const idx = cur.meta.findIndex((m) => m.name.trim().toLowerCase() === key);
+      if (idx >= 0) return idx;
+      const partial = cur.meta.findIndex((m) => m.name.trim().toLowerCase().includes(key));
+      if (partial >= 0) return partial;
+      const num = Number(key);
+      if (Number.isFinite(num) && num >= 1) return clamp(Math.round(num) - 1, 0, cur.layers.length - 1);
+      return this.li;
+    };
+
+    const resolveObjectInLayer = (L: LayerCanvas, target: string | number | undefined): SceneNode | null => {
+      const objs = L._objs;
+      if (!objs || !objs.length) return null;
+      if (target == null || String(target).trim().toLowerCase() === 'last') {
+        if (lastObjectId) {
+          const hit = objs.find((o) => o.id === lastObjectId);
+          if (hit) return hit;
+        }
+        return objs[objs.length - 1];
+      }
+      if (typeof target === 'number' && Number.isFinite(target)) {
+        const idx = clamp(Math.round(target) - 1, 0, objs.length - 1);
+        return objs[idx] || null;
+      }
+      const key = String(target).trim().toLowerCase();
+      return (
+        objs.find((o) => o.id === target) ||
+        objs.find((o) => o.name.trim().toLowerCase() === key) ||
+        objs.find((o) => o.name.trim().toLowerCase().includes(key)) ||
+        null
+      );
+    };
+
+    const resolveLook = (preset?: string, override?: Partial<CharacterLook>): CharacterLook => {
+      let base: CharacterLook = Object.assign({}, CHAR_DEF);
+      if (preset) {
+        const key = preset.trim().toLowerCase();
+        const found = CHAR_PRESETS.find((c) => c.name.toLowerCase() === key);
+        if (found) base = Object.assign(base, found.look);
+        else warnings.push(`Unknown character preset "${preset}", using default look.`);
+      }
+      if (override && typeof override === 'object') {
+        Object.assign(base, override);
+      }
+      return base;
+    };
+
+    const normalizeAlpha = (val: number | undefined, fallback = 1): number => {
+      if (val == null || !Number.isFinite(val)) return fallback;
+      if (val > 1) return clamp(val / 100, 0.02, 1);
+      return clamp(val, 0.02, 1);
+    };
+
+    const cloneFrameWithoutNode = (f: FrameData, layerIdx: number, excludeObjId: string): FrameData => ({
+      layers: f.layers.map((srcL, k) => {
+        const c = cloneLayer(srcL, this.W, this.H);
+        if (k === layerIdx && c._objs) {
+          c._objs = c._objs.filter((o) => o.id !== excludeObjId);
+        }
+        return c;
+      }),
+      meta: cloneMetaList(f.meta),
+      hold: 1,
+      fx: null,
+    });
+
+    try {
+      for (const cmd of commands) {
+        switch (cmd.op) {
+          case 'set_canvas': {
+            if (cmd.fps != null) this.fps = clamp(Math.round(cmd.fps), 1, 60);
+            if (cmd.loop != null) this.loop = !!cmd.loop;
+            if (cmd.width != null || cmd.height != null || cmd.paperBg != null) {
+              const nw = cmd.width != null ? clamp(Math.round(cmd.width), 160, 3840) : this.W;
+              const nh = cmd.height != null ? clamp(Math.round(cmd.height), 160, 2160) : this.H;
+              const bg = cmd.paperBg || this.paperBg;
+              if (nw !== this.W || nh !== this.H) {
+                this.setCanvasSizeAndBg(nw, nh, 'center', bg);
+              } else if (cmd.paperBg && cmd.paperBg !== this.paperBg) {
+                this.paperBg = bg;
+                this.drawPaper();
+              }
+            }
+            appliedCount++;
+            break;
+          }
+
+          case 'select_frame': {
+            const idx = clamp(Math.round(cmd.frame) - 1, 0, this.frames.length - 1);
+            if (Math.round(cmd.frame) - 1 !== idx) {
+              warnings.push(`select_frame ${cmd.frame} clamped to frame ${idx + 1}.`);
+            }
+            this.fi = idx;
+            this.li = clamp(this.li, 0, this.curF().layers.length - 1);
+            appliedCount++;
+            break;
+          }
+
+          case 'add_frame': {
+            const count = clamp(Math.round(cmd.count ?? 1), 1, 120);
+            if (cmd.afterFrame != null) {
+              this.fi = clamp(Math.round(cmd.afterFrame) - 1, 0, this.frames.length - 1);
+            }
+            for (let i = 0; i < count; i++) {
+              if (cmd.duplicate) {
+                this.frames.splice(this.fi + 1, 0, cloneFrame(this.frames[this.fi], this.W, this.H));
+                this.fi += 1;
+              } else {
+                const ref = this.curF();
+                this.frames.splice(this.fi + 1, 0, {
+                  layers: ref.meta.map(() => makeCanvas(this.W, this.H)),
+                  meta: cloneMetaList(ref.meta),
+                  hold: clamp(Math.round(cmd.hold ?? 1), 1, 24),
+                  fx: null,
+                });
+                this.fi += 1;
+              }
+              if (cmd.hold != null) this.frames[this.fi].hold = clamp(Math.round(cmd.hold), 1, 24);
+            }
+            appliedCount++;
+            break;
+          }
+
+          case 'delete_frame': {
+            if (this.frames.length <= 1) {
+              warnings.push('Skipped delete_frame: timeline must keep at least 1 frame.');
+            } else {
+              const idx = cmd.frame != null ? clamp(Math.round(cmd.frame) - 1, 0, this.frames.length - 1) : this.fi;
+              const [removed] = this.frames.splice(idx, 1);
+              disposeFrame(removed);
+              this.fi = clamp(this.fi, 0, this.frames.length - 1);
+              this.li = clamp(this.li, 0, this.curF().layers.length - 1);
+              this.clampLoopRange();
+            }
+            appliedCount++;
+            break;
+          }
+
+          case 'clear_frame': {
+            const idx = cmd.frame != null ? clamp(Math.round(cmd.frame) - 1, 0, this.frames.length - 1) : this.fi;
+            const f = this.frames[idx];
+            if (f) {
+              const old = f.layers;
+              f.layers = f.meta.map(() => makeCanvas(this.W, this.H));
+              old.forEach((L) => disposeLayer(L));
+              f.fx = null;
+              f.cam = null;
+            }
+            appliedCount++;
+            break;
+          }
+
+          case 'set_hold': {
+            const idx = cmd.frame != null ? clamp(Math.round(cmd.frame) - 1, 0, this.frames.length - 1) : this.fi;
+            const f = this.frames[idx];
+            if (f) f.hold = clamp(Math.round(cmd.hold), 1, 24);
+            appliedCount++;
+            break;
+          }
+
+          case 'add_layer': {
+            const name = (cmd.name || `Layer ${this.curF().layers.length + 1}`).trim();
+            const list = cmd.allFrames !== false ? this.frames : [this.curF()];
+            list.forEach((f) => {
+              f.layers.push(makeCanvas(this.W, this.H));
+              f.meta.push({ name, visible: true, opacity: 1 });
+            });
+            this.li = this.curF().layers.length - 1;
+            appliedCount++;
+            break;
+          }
+
+          case 'select_layer': {
+            this.li = resolveLayerIdx(cmd.layer);
+            appliedCount++;
+            break;
+          }
+
+          case 'set_layer': {
+            const idx = resolveLayerIdx(cmd.layer);
+            const curM = this.curF().meta[idx];
+            if (curM) {
+              if (cmd.name) {
+                const clean = cmd.name.trim();
+                this.frames.forEach((f) => {
+                  if (f.meta[idx]) f.meta[idx].name = clean;
+                });
+              }
+              if (cmd.visible != null) curM.visible = !!cmd.visible;
+              if (cmd.opacity != null) curM.opacity = clamp(cmd.opacity, 0, 100) / 100;
+              if (cmd.blendMode) {
+                this.frames.forEach((f) => {
+                  if (f.meta[idx]) f.meta[idx].blendMode = cmd.blendMode;
+                });
+              }
+            }
+            appliedCount++;
+            break;
+          }
+
+          case 'draw_shape': {
+            let a: Point;
+            let b: Point;
+            if (cmd.x1 != null && cmd.y1 != null && cmd.x2 != null && cmd.y2 != null) {
+              a = { x: cmd.x1, y: cmd.y1 };
+              b = { x: cmd.x2, y: cmd.y2 };
+            } else {
+              const cx = cmd.x ?? this.W / 2;
+              const cy = cmd.y ?? this.H / 2;
+              if (cmd.shape === 'line') {
+                const lw = cmd.w ?? 200;
+                const lh = cmd.h ?? 0;
+                a = { x: cx - lw / 2, y: cy - lh / 2 };
+                b = { x: cx + lw / 2, y: cy + lh / 2 };
+              } else {
+                const rw = Math.max(4, cmd.w ?? 140);
+                const rh = Math.max(4, cmd.h ?? 100);
+                a = { x: cx - rw / 2, y: cy - rh / 2 };
+                b = { x: cx + rw / 2, y: cy + rh / 2 };
+              }
+            }
+            const mx = (a.x + b.x) / 2;
+            const my = (a.y + b.y) / 2;
+            const fillColor = cmd.fillColor || this.fillColor;
+            const strokeColor = cmd.color || this.color;
+            const fill = cmd.shape === 'line' ? false : cmd.fill ?? (cmd.fillColor != null ? true : this.fillShape);
+            const stroke = cmd.shape === 'line' ? true : cmd.stroke ?? (fill ? false : true);
+            const size = clamp(cmd.strokeWidth ?? this.penState.size, 1, 80);
+            const sh: ShapeSpec = {
+              t: cmd.shape,
+              a: { x: a.x - mx, y: a.y - my },
+              b: { x: b.x - mx, y: b.y - my },
+              size,
+              color: strokeColor,
+              fill,
+              fillColor,
+              stroke,
+              cx0: mx,
+              cy0: my,
+            };
+            const res = renderShapeToBitmap(sh);
+            if (res) {
+              const label =
+                cmd.name?.trim() || (cmd.shape === 'line' ? 'Line' : cmd.shape === 'rect' ? 'Rectangle' : 'Ellipse');
+              const outline =
+                cmd.outlineWidth && cmd.outlineWidth > 0
+                  ? { color: cmd.outlineColor || '#1b1f2a', width: clamp(Math.round(cmd.outlineWidth), 1, 24) }
+                  : null;
+              const node = this.addObject(label, res.bmp, mx + res.cx0, my + res.cy0, {
+                alpha: normalizeAlpha(cmd.alpha, 1),
+                rot: ((cmd.rotDeg ?? 0) * Math.PI) / 180,
+                shape: sh,
+                outline,
+              });
+              lastObjectId = node.id;
+            }
+            appliedCount++;
+            break;
+          }
+
+          case 'draw_stroke': {
+            const pts = cmd.points.map(([x, y]) => ({ x, y }));
+            if (pts.length >= 2) {
+              const tmp = makeCanvas(this.W, this.H);
+              const g = tmp.getContext('2d')!;
+              const size = clamp(cmd.size ?? this.penState.size, 1, 80);
+              const color = cmd.color || this.color;
+              const brush = cmd.brush || 'round';
+              if (cmd.closed || cmd.fill) {
+                g.beginPath();
+                g.moveTo(pts[0].x, pts[0].y);
+                for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+                if (cmd.closed || cmd.fill) g.closePath();
+                if (cmd.fill) {
+                  g.fillStyle = cmd.fillColor || color;
+                  g.fill();
+                }
+                if (cmd.stroke !== false || !cmd.fill) {
+                  g.strokeStyle = color;
+                  g.lineWidth = size;
+                  g.lineCap = 'round';
+                  g.lineJoin = 'round';
+                  g.stroke();
+                }
+              } else {
+                for (let i = 1; i < pts.length; i++) {
+                  brushSeg(g, pts[i - 1], pts[i], size, color, brush);
+                }
+              }
+              const tr = trimBitmap(tmp);
+              disposeCanvas(tmp);
+              if (tr) {
+                const outline =
+                  cmd.outlineWidth && cmd.outlineWidth > 0
+                    ? { color: cmd.outlineColor || '#1b1f2a', width: clamp(Math.round(cmd.outlineWidth), 1, 24) }
+                    : null;
+                const node = this.addObject(cmd.name?.trim() || 'Path', tr.c, tr.x0 + tr.c.width / 2, tr.y0 + tr.c.height / 2, {
+                  alpha: normalizeAlpha(cmd.alpha, 1),
+                  outline,
+                });
+                lastObjectId = node.id;
+              }
+            }
+            appliedCount++;
+            break;
+          }
+
+          case 'add_text': {
+            const spec: TextSpec = {
+              text: cmd.text,
+              fontSize: clamp(Math.round(cmd.fontSize ?? 40), 10, 220),
+              fontFamily: cmd.fontFamily || 'Inter, system-ui, sans-serif',
+              bold: cmd.bold ?? true,
+              italic: cmd.italic ?? false,
+              align: cmd.align || 'center',
+              color: cmd.color || this.color,
+              outlineColor: cmd.outlineColor || '#1b1f2a',
+              outlineWidth: cmd.outlineWidth ?? 0,
+            };
+            const rendered = renderTextToBitmap(spec);
+            if (rendered) {
+              const cx = cmd.x != null ? cmd.x : this.W / 2;
+              const cy = cmd.y != null ? cmd.y : this.H / 2;
+              const node = this.addObject(
+                cmd.name?.trim() || `Text: ${spec.text.split(/\r?\n/)[0].slice(0, 14)}`,
+                rendered.bmp,
+                cx,
+                cy,
+                {
+                  alpha: normalizeAlpha(cmd.alpha, 1),
+                  rot: ((cmd.rotDeg ?? 0) * Math.PI) / 180,
+                  textSpec: spec,
+                },
+              );
+              lastObjectId = node.id;
+            }
+            appliedCount++;
+            break;
+          }
+
+          case 'add_bubble': {
+            const spec: SpeechBubbleSpec = {
+              text: cmd.text,
+              style: cmd.style || 'speech',
+              tail: cmd.tail || 'bottom-left',
+              fontSize: clamp(Math.round(cmd.fontSize ?? 20), 12, 72),
+              fillColor: cmd.fillColor || '#ffffff',
+              strokeColor: cmd.strokeColor || '#1b1f2a',
+              textColor: cmd.textColor || '#1b1f2a',
+            };
+            const bmp = renderSpeechBubbleToCanvas(spec);
+            const cx = cmd.x != null ? clamp(cmd.x, bmp.width / 2 + 4, this.W - bmp.width / 2 - 4) : this.W / 2;
+            const cy = cmd.y != null ? clamp(cmd.y, bmp.height / 2 + 4, this.H - bmp.height / 2 - 4) : this.H * 0.32;
+            const node = this.addObject(cmd.name?.trim() || `Bubble: ${spec.text.slice(0, 16)}`, bmp, cx, cy, {
+              alpha: 1,
+            });
+            lastObjectId = node.id;
+            appliedCount++;
+            break;
+          }
+
+          case 'edit_object': {
+            const layerIdx = resolveLayerIdx(cmd.layer);
+            const L = this.curF().layers[layerIdx];
+            const node = resolveObjectInLayer(L, cmd.target);
+            if (!node) {
+              warnings.push(`edit_object: Could not find "${cmd.target}" on Frame ${this.fi + 1}.`);
+              break;
+            }
+            lastObjectId = node.id;
+            if (cmd.name) node.name = cmd.name.trim();
+            if (cmd.x != null) node.cx = cmd.x;
+            if (cmd.y != null) node.cy = cmd.y;
+            if (cmd.dx != null) node.cx += cmd.dx;
+            if (cmd.dy != null) node.cy += cmd.dy;
+            if (cmd.sx != null) node.sx = cmd.sx;
+            if (cmd.sy != null) node.sy = cmd.sy;
+            if (cmd.w != null && node.w > 0) node.sx = Math.max(0.05, cmd.w / node.w) * Math.sign(node.sx || 1);
+            if (cmd.h != null && node.h > 0) node.sy = Math.max(0.05, cmd.h / node.h) * Math.sign(node.sy || 1);
+            if (cmd.rotDeg != null) node.rot = (cmd.rotDeg * Math.PI) / 180;
+            if (cmd.alpha != null) node.alpha = normalizeAlpha(cmd.alpha, node.alpha);
+
+            if (node.shape && !node.kids && (cmd.color || cmd.fillColor || cmd.fill != null || cmd.stroke != null || cmd.strokeWidth != null)) {
+              if (cmd.color) node.shape.color = cmd.color;
+              if (cmd.fillColor) node.shape.fillColor = cmd.fillColor;
+              if (cmd.fill != null) node.shape.fill = node.shape.t === 'line' ? false : cmd.fill;
+              if (cmd.stroke != null) node.shape.stroke = node.shape.t === 'line' ? true : cmd.stroke;
+              if (cmd.strokeWidth != null) node.shape.size = clamp(cmd.strokeWidth, 1, 80);
+              const ren = renderShapeToBitmap(node.shape);
+              if (ren) {
+                node.bmp = ren.bmp;
+                node.w = ren.w;
+                node.h = ren.h;
+                node._outCache = null;
+              }
+            } else if (node.textSpec && !node.kids && (cmd.color || cmd.outlineColor || cmd.outlineWidth != null)) {
+              if (cmd.color) node.textSpec.color = cmd.color;
+              if (cmd.outlineColor) node.textSpec.outlineColor = cmd.outlineColor;
+              if (cmd.outlineWidth != null) node.textSpec.outlineWidth = Math.max(0, cmd.outlineWidth);
+              const ren = renderTextToBitmap(node.textSpec);
+              if (ren) {
+                node.bmp = ren.bmp;
+                node.w = ren.w;
+                node.h = ren.h;
+                node._outCache = null;
+              }
+            } else if (cmd.color && !node.kids) {
+              node.bmp = recolorCanvas(node.bmp, cmd.color);
+              node._outCache = null;
+            }
+
+            if (cmd.outlineWidth != null || cmd.outlineColor) {
+              if (cmd.outlineWidth === 0) {
+                node.outline = null;
+              } else {
+                node.outline = {
+                  color: cmd.outlineColor || node.outline?.color || '#1b1f2a',
+                  width: clamp(Math.round(cmd.outlineWidth ?? node.outline?.width ?? 3), 1, 24),
+                };
+              }
+              node._outCache = null;
+            }
+
+            if (cmd.zOrder && L._objs) {
+              const arr = L._objs;
+              const curIdx = arr.indexOf(node);
+              if (curIdx >= 0) {
+                arr.splice(curIdx, 1);
+                if (cmd.zOrder === 'front') arr.push(node);
+                else if (cmd.zOrder === 'back') arr.unshift(node);
+                else if (cmd.zOrder === 'forward') arr.splice(Math.min(arr.length, curIdx + 1), 0, node);
+                else arr.splice(Math.max(0, curIdx - 1), 0, node);
+              }
+            }
+            L._d = 1;
+            appliedCount++;
+            break;
+          }
+
+          case 'delete_object': {
+            const layerIdx = resolveLayerIdx(cmd.layer);
+            const L = this.curF().layers[layerIdx];
+            const node = resolveObjectInLayer(L, cmd.target);
+            if (!node || !L._objs) {
+              warnings.push(`delete_object: Could not find "${cmd.target}" on Frame ${this.fi + 1}.`);
+            } else {
+              L._objs = L._objs.filter((o) => o.id !== node.id);
+              if (lastObjectId === node.id) lastObjectId = null;
+              L._d = 1;
+            }
+            appliedCount++;
+            break;
+          }
+
+          case 'tween_object': {
+            const layerIdx = resolveLayerIdx(cmd.layer);
+            const startFi = this.fi;
+            const L = this.curF().layers[layerIdx];
+            const baseNode = resolveObjectInLayer(L, cmd.target);
+            if (!baseNode) {
+              warnings.push(`tween_object: Could not find "${cmd.target ?? 'last'}" on Frame ${startFi + 1}.`);
+              break;
+            }
+            lastObjectId = baseNode.id;
+            const n = clamp(Math.round(cmd.frames), 1, 240);
+            const a = {
+              cx: baseNode.cx,
+              cy: baseNode.cy,
+              sx: baseNode.sx,
+              sy: baseNode.sy,
+              rot: baseNode.rot,
+              alpha: baseNode.alpha,
+            };
+            const to = cmd.to;
+            const targetCx = to.x != null ? to.x : to.dx != null ? a.cx + to.dx : a.cx;
+            const targetCy = to.y != null ? to.y : to.dy != null ? a.cy + to.dy : a.cy;
+            const targetSx =
+              to.sx != null ? to.sx : to.w != null && baseNode.w > 0 ? (to.w / baseNode.w) * Math.sign(a.sx || 1) : a.sx;
+            const targetSy =
+              to.sy != null ? to.sy : to.h != null && baseNode.h > 0 ? (to.h / baseNode.h) * Math.sign(a.sy || 1) : a.sy;
+            const targetRot = to.rotDeg != null ? (to.rotDeg * Math.PI) / 180 : a.rot;
+            const targetAlpha = to.alpha != null ? normalizeAlpha(to.alpha, a.alpha) : a.alpha;
+
+            let ctrl: Point | null = null;
+            if (cmd.arc && typeof cmd.arc === 'object') {
+              ctrl = { x: cmd.arc.x, y: cmd.arc.y };
+            } else if (cmd.arc === true) {
+              const mx = (a.cx + targetCx) / 2;
+              const my = (a.cy + targetCy) / 2;
+              const dx = targetCx - a.cx;
+              const dy = targetCy - a.cy;
+              const len = Math.hypot(dx, dy);
+              ctrl =
+                len > 4
+                  ? { x: mx + (dy / len) * Math.min(140, Math.max(40, len * 0.28)), y: my - (dx / len) * Math.min(140, Math.max(40, len * 0.28)) }
+                  : { x: mx, y: my - 60 };
+            }
+
+            const easeId = cmd.ease && EASE_MAP[cmd.ease] ? cmd.ease : 'inout';
+            const ez = EASE_MAP[easeId] || EASE_MAP.inout;
+            const srcFrame = this.frames[startFi];
+
+            while (this.frames.length <= startFi + n) {
+              this.frames.push(cloneFrameWithoutNode(srcFrame, layerIdx, baseNode.id));
+            }
+
+            const baseClone = cloneNode(baseNode);
+            for (let k = 0; k <= n; k++) {
+              const u = ez(k / n);
+              let cx = a.cx + (targetCx - a.cx) * u;
+              let cy = a.cy + (targetCy - a.cy) * u;
+              if (ctrl) {
+                const inv = 1 - u;
+                cx = inv * inv * a.cx + 2 * inv * u * ctrl.x + u * u * targetCx;
+                cy = inv * inv * a.cy + 2 * inv * u * ctrl.y + u * u * targetCy;
+              }
+              const obj = Object.assign(cloneNode(baseClone), {
+                cx,
+                cy,
+                sx: a.sx + (targetSx - a.sx) * u,
+                sy: a.sy + (targetSy - a.sy) * u,
+                rot: a.rot + (targetRot - a.rot) * u,
+                alpha: clamp(a.alpha + (targetAlpha - a.alpha) * u, 0.02, 1),
+              });
+              const dst = this.frames[startFi + k].layers[layerIdx];
+              const arr = objsOf(dst);
+              const existingIdx = arr.findIndex((o) => o.id === baseNode.id);
+              if (existingIdx >= 0) arr[existingIdx] = obj;
+              else arr.push(obj);
+              dst._d = 1;
+            }
+            this.fi = startFi + n;
+            this.li = layerIdx;
+            appliedCount++;
+            break;
+          }
+
+          case 'place_character': {
+            const look = resolveLook(cmd.preset, cmd.look);
+            let pose: CharacterPose = Object.assign({}, POSE0);
+            if (typeof cmd.pose === 'string') {
+              const key = cmd.pose.trim().toLowerCase();
+              const matchKey = Object.keys(CHAR_POSES).find((k) => k.toLowerCase() === key || k.toLowerCase().includes(key));
+              if (matchKey) Object.assign(pose, CHAR_POSES[matchKey]);
+              else warnings.push(`Unknown character pose "${cmd.pose}", using default stance.`);
+            } else if (cmd.pose && typeof cmd.pose === 'object') {
+              Object.assign(pose, cmd.pose);
+            }
+            const x = cmd.x ?? this.W / 2;
+            const y = cmd.y ?? this.H * 0.85;
+            const sc = clamp(cmd.scale ?? 0.95, 0.2, 3);
+            const propArg = cmd.prop && cmd.prop !== 'none' ? { k: cmd.prop, on: cmd.prop === 'radioon', pg: 0 } : null;
+            const L = this.curL();
+            const beforeCount = (L._objs || []).length;
+            this.placeCharOn(this.curF(), this.li, look, pose, x, y, sc, propArg);
+            releaseCharScratch();
+            const arr = L._objs || [];
+            if (arr.length > beforeCount) {
+              const added = arr[beforeCount];
+              if (cmd.name) added.name = cmd.name.trim();
+              lastObjectId = added.id;
+            }
+            appliedCount++;
+            break;
+          }
+
+          case 'walk_character': {
+            const look = resolveLook(cmd.preset, cmd.look);
+            const x1 = cmd.x1 ?? this.W * 0.2;
+            const x2 = cmd.x2 ?? this.W * 0.8;
+            const y = cmd.y ?? this.H * 0.85;
+            const sc = clamp(cmd.scale ?? 0.95, 0.2, 3);
+            const n = clamp(Math.round(cmd.frames ?? 16), 2, 120);
+            const run = !!cmd.run;
+            const basePo: CharacterPose = Object.assign({}, POSE0, {
+              eyes: cmd.eyes || POSE0.eyes,
+              mouth: cmd.mouth || POSE0.mouth,
+            });
+            await this.charWalk(look, basePo, x1, x2, y, sc, n, run);
+            appliedCount++;
+            break;
+          }
+
+          case 'place_rig': {
+            const defaultRig: RigState = {
+              x: cmd.rig?.x ?? this.W / 2,
+              gy: cmd.rig?.gy ?? this.H * 0.84,
+              f: 1,
+              lean: 0,
+              hd: 0,
+              thN: -0.2,
+              knN: 0.25,
+              thF: 0.2,
+              knF: 0.25,
+              uaN: 0.3,
+              elN: -0.4,
+              uaF: -0.2,
+              elF: -0.3,
+              lift: 0,
+              legLen: 64,
+              armLen: 52,
+              torsoLen: 72,
+              headSize: 22,
+            };
+            const merged = Object.assign(defaultRig, cmd.rig || {});
+            const L = this.curL();
+            const beforeCount = (L._objs || []).length;
+            this.rigPlace(merged);
+            const arr = L._objs || [];
+            if (arr.length > beforeCount) lastObjectId = arr[arr.length - 1].id;
+            appliedCount++;
+            break;
+          }
+
+          case 'run_script': {
+            const look = resolveLook(cmd.preset, cmd.look);
+            const hold = clamp(Math.round(cmd.hold ?? 2), 1, 6);
+            const replaceAll = cmd.replaceAll ?? false;
+            const res = await this.buildFromScript(
+              { fps: cmd.fps, background: cmd.background, actions: cmd.actions },
+              look,
+              hold,
+              replaceAll,
+            );
+            if (res.warn.length) warnings.push(...res.warn);
+            appliedCount++;
+            break;
+          }
+
+          case 'set_camera': {
+            const idx = cmd.frame != null ? clamp(Math.round(cmd.frame) - 1, 0, this.frames.length - 1) : this.fi;
+            const f = this.frames[idx];
+            if (f) {
+              f.cam = cmd.clear
+                ? null
+                : {
+                    x: Number(cmd.x ?? 0),
+                    y: Number(cmd.y ?? 0),
+                    z: clamp(Number(cmd.z ?? 1), 0.25, 4),
+                    e: cmd.ease || 'inout',
+                  };
+            }
+            appliedCount++;
+            break;
+          }
+
+          case 'set_fx': {
+            const idx = cmd.frame != null ? clamp(Math.round(cmd.frame) - 1, 0, this.frames.length - 1) : this.fi;
+            this.fi = idx;
+            if (cmd.reset) {
+              this.resetFrameFx();
+            } else {
+              const patch: Partial<FrameFx> = {};
+              if (cmd.bri != null) patch.bri = clamp(cmd.bri, 0, 300);
+              if (cmd.con != null) patch.con = clamp(cmd.con, 0, 300);
+              if (cmd.sat != null) patch.sat = clamp(cmd.sat, 0, 300);
+              if (cmd.hue != null) patch.hue = clamp(cmd.hue, -180, 180);
+              if (cmd.blur != null) patch.blur = clamp(cmd.blur, 0, 30);
+              if (cmd.fxOpacity != null) patch.op = clamp(cmd.fxOpacity, 0, 100);
+              if (cmd.rot != null) patch.rot = clamp(cmd.rot, -180, 180);
+              if (cmd.zoom != null) patch.zoom = clamp(cmd.zoom, 25, 300);
+              if (cmd.fh != null) patch.fh = cmd.fh ? 1 : 0;
+              if (cmd.fv != null) patch.fv = cmd.fv ? 1 : 0;
+              if (cmd.inv != null) patch.inv = cmd.inv ? 1 : 0;
+              this.setFrameFx(patch);
+              if (cmd.applyAll) {
+                const src = cloneFx(this.curF().fx);
+                this.frames.forEach((fr) => {
+                  fr.fx = cloneFx(src);
+                });
+              }
+            }
+            appliedCount++;
+            break;
+          }
+
+          case 'add_sfx': {
+            const prevFi = this.fi;
+            if (cmd.frame != null) {
+              this.fi = clamp(Math.round(cmd.frame) - 1, 0, this.frames.length - 1);
+            }
+            await this.addSfxAtCurrentFrame(cmd.sfxId);
+            if (cmd.frame != null) this.fi = prevFi;
+            appliedCount++;
+            break;
+          }
+        }
+      }
+    } catch (err) {
+      // Restore pre-batch snapshot so broken execution never corrupts the project
+      const saved = this.undoStack.pop();
+      if (saved && saved.kind === 'struct') {
+        this.frames.forEach((f) => disposeFrame(f));
+        this.frames = saved.frames;
+        this.fi = Math.min(saved.fi, this.frames.length - 1);
+        this.li = Math.min(saved.li, this.curF().layers.length - 1);
+      }
+      this.render();
+      this.emit();
+      return {
+        ok: false,
+        appliedCount,
+        framesCount: this.frames.length,
+        summary,
+        warnings,
+        errors: [(err as Error).message || 'Unexpected error executing AI commands'],
+      };
+    } finally {
+      this.objMode = prevObjMode;
+      this.suppressUndo = false;
+    }
+
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(`AI Bridge applied ${appliedCount} step${appliedCount === 1 ? '' : 's'}!`);
+
+    return {
+      ok: true,
+      appliedCount,
+      framesCount: this.frames.length,
+      summary,
+      warnings,
+      errors: [],
+    };
   }
 }
 
