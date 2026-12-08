@@ -2622,4 +2622,10 @@ export function renderTemplatePreview(t: AnimTemplate, cv: HTMLCanvasElement, w:
   const built = buildTemplate(Object.assign({}, t, { n: t.pv + 1 }), w, h);
   const f = built[built.length - 1];
   if (f) f.layers.forEach((l) => c.drawImage(l, 0, 0, cv.width, cv.height));
+  built.forEach((fr) =>
+    fr.layers.forEach((l) => {
+      l.width = 0;
+      l.height = 0;
+    }),
+  );
 }

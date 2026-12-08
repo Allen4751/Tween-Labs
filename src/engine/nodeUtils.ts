@@ -122,7 +122,60 @@ export function makeCanvas(w: number, h: number): LayerCanvas {
   const c = document.createElement('canvas') as LayerCanvas;
   c.width = w;
   c.height = h;
+  c._d = 0;
+  c._png = '';
+  c._blank = true;
   return c;
+}
+
+export function disposeCanvas(c?: HTMLCanvasElement | null): void {
+  if (!c) return;
+  const typed = c as LayerCanvas & { _url?: string; _shared?: boolean };
+  if (typed._shared) return;
+  c.width = 0;
+  c.height = 0;
+  delete typed._png;
+  delete typed._url;
+  delete typed._objs;
+  delete typed._blank;
+}
+
+function disposeNodeCaches(n: SceneNode): void {
+  if (n._outCache && n._outCache.bmp) {
+    disposeCanvas(n._outCache.bmp);
+  }
+  n._outCache = null;
+  if (n.kids && n.kids.length) {
+    n.kids.forEach(disposeNodeCaches);
+  }
+}
+
+export function disposeLayer(L?: LayerCanvas | null): void {
+  if (!L) return;
+  if (L._objs && L._objs.length) {
+    L._objs.forEach(disposeNodeCaches);
+    L._objs = undefined;
+  }
+  disposeCanvas(L);
+}
+
+export function disposeFrame(f?: FrameData | null): void {
+  if (!f || !f.layers) return;
+  f.layers.forEach((L) => disposeLayer(L));
+}
+
+export function canvasHasPixels(c: HTMLCanvasElement): boolean {
+  const lc = c as LayerCanvas;
+  if (!c.width || !c.height) return false;
+  if (lc._blank && !lc._d) return false;
+  if (lc._png === '' && !lc._d) return false;
+  const g = c.getContext('2d');
+  if (!g) return false;
+  const d = g.getImageData(0, 0, c.width, c.height).data;
+  for (let i = 3; i < d.length; i += 4) {
+    if (d[i] !== 0) return true;
+  }
+  return false;
 }
 
 export function cloneCanvas(src: HTMLCanvasElement): HTMLCanvasElement {
@@ -135,8 +188,10 @@ export function cloneCanvas(src: HTMLCanvasElement): HTMLCanvasElement {
 
 export function cloneNode(n: SceneNode): SceneNode {
   const c = Object.assign({}, n);
-  if (n.shape) c.shape = Object.assign({}, n.shape);
+  c._outCache = null;
+  if (n.shape) c.shape = Object.assign({}, n.shape, { a: Object.assign({}, n.shape.a), b: Object.assign({}, n.shape.b) });
   if (n.textSpec) c.textSpec = Object.assign({}, n.textSpec);
+  if (n.outline) c.outline = Object.assign({}, n.outline);
   if (n.kids) c.kids = n.kids.map(cloneNode);
   return c;
 }
@@ -166,7 +221,18 @@ export function snapObjsDeep(c: LayerCanvas): SceneNode[] {
 
 export function cloneLayer(src: LayerCanvas, w: number, h: number): LayerCanvas {
   const c = makeCanvas(w, h);
-  c.getContext('2d')!.drawImage(src, 0, 0);
+  const srcEmptyRaster = (src._blank && !src._d) || (src._png === '' && !src._d);
+  if (!srcEmptyRaster && src.width > 0 && src.height > 0) {
+    c.getContext('2d')!.drawImage(src, 0, 0);
+    c._blank = false;
+    if (src._png != null && !src._d) {
+      c._png = src._png;
+      c._d = 0;
+    } else {
+      c._d = 1;
+      delete c._png;
+    }
+  }
   if (src._objs && src._objs.length) c._objs = src._objs.map(cloneNode);
   return c;
 }
@@ -182,22 +248,71 @@ export function cloneFrame(src: FrameData, w: number, h: number): FrameData {
   return f;
 }
 
+export function buildOutlinedBitmap(bmp: HTMLCanvasElement, color: string, width: number): HTMLCanvasElement {
+  const w = clamp(Math.round(width), 1, 24);
+  const pad = w + 2;
+  const c = document.createElement('canvas');
+  c.width = bmp.width + pad * 2;
+  c.height = bmp.height + pad * 2;
+  const g = c.getContext('2d')!;
+  const sil = recolorCanvas(bmp, color);
+  const stepR = 1.4;
+  for (let r = stepR; r < w; r += stepR) {
+    const n = Math.max(12, Math.ceil(r * 5));
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      g.drawImage(sil, pad + Math.cos(a) * r, pad + Math.sin(a) * r);
+    }
+  }
+  const nOuter = Math.max(20, Math.ceil(w * 6));
+  for (let i = 0; i < nOuter; i++) {
+    const a = (i / nOuter) * Math.PI * 2;
+    g.drawImage(sil, pad + Math.cos(a) * w, pad + Math.sin(a) * w);
+  }
+  g.drawImage(bmp, pad, pad);
+  disposeCanvas(sil);
+  return c;
+}
+
+export function getNodeRenderBitmap(
+  n: Pick<SceneNode, 'bmp' | 'w' | 'h' | 'outline' | '_outCache'>,
+): { bmp: HTMLCanvasElement; w: number; h: number; pad: number } {
+  if (!n.outline || n.outline.width <= 0) {
+    return { bmp: n.bmp, w: n.w, h: n.h, pad: 0 };
+  }
+  const w = clamp(Math.round(n.outline.width), 1, 24);
+  const pad = w + 2;
+  const key = `${n.outline.color}|${w}|${n.w}x${n.h}`;
+  if (!n._outCache || n._outCache.key !== key) {
+    if (n._outCache && n._outCache.bmp) disposeCanvas(n._outCache.bmp);
+    n._outCache = { key, bmp: buildOutlinedBitmap(n.bmp, n.outline.color, w) };
+  }
+  return {
+    bmp: n._outCache.bmp,
+    w: n._outCache.bmp.width,
+    h: n._outCache.bmp.height,
+    pad,
+  };
+}
+
 export function paintNode(g: CanvasRenderingContext2D, n: SceneNode, layerAlpha: number): void {
+  const rb = getNodeRenderBitmap(n);
   g.save();
   g.globalAlpha = (n.alpha == null ? 1 : n.alpha) * layerAlpha;
   g.translate(n.cx, n.cy);
   g.rotate(n.rot || 0);
   g.scale(n.sx, n.sy);
   g.imageSmoothingQuality = 'high';
-  g.drawImage(n.bmp, -n.w / 2, -n.h / 2);
+  g.drawImage(rb.bmp, -rb.w / 2, -rb.h / 2);
   g.restore();
 }
 
 export function nodeBounds(n: SceneNode): { x0: number; y0: number; x1: number; y1: number } {
+  const pad = n.outline && n.outline.width > 0 ? clamp(Math.round(n.outline.width), 1, 24) + 2 : 0;
   const c = Math.cos(n.rot || 0);
   const s = Math.sin(n.rot || 0);
-  const hw = (n.w * Math.abs(n.sx)) / 2;
-  const hh = (n.h * Math.abs(n.sy)) / 2;
+  const hw = ((n.w + pad * 2) * Math.abs(n.sx)) / 2;
+  const hh = ((n.h + pad * 2) * Math.abs(n.sy)) / 2;
   const rx = Math.abs(hw * c) + Math.abs(hh * s);
   const ry = Math.abs(hw * s) + Math.abs(hh * c);
   return { x0: n.cx - rx, y0: n.cy - ry, x1: n.cx + rx, y1: n.cy + ry };
@@ -262,22 +377,23 @@ export function makeGroupNode(nodes: SceneNode[], temp: boolean, wLimit: number,
 }
 
 export function hitNode(n: SceneNode, p: Point, tol: number): boolean {
+  const rb = getNodeRenderBitmap(n);
   const c = Math.cos(n.rot || 0);
   const s = Math.sin(n.rot || 0);
   const dx = p.x - n.cx;
   const dy = p.y - n.cy;
-  const u = (dx * c + dy * s) / n.sx + n.w / 2;
-  const v = (-dx * s + dy * c) / n.sy + n.h / 2;
+  const u = (dx * c + dy * s) / n.sx + rb.w / 2;
+  const v = (-dx * s + dy * c) / n.sy + rb.h / 2;
   const tx = tol / Math.abs(n.sx);
   const ty = tol / Math.abs(n.sy);
-  if (u < -tx || v < -ty || u > n.w + tx || v > n.h + ty) return false;
+  if (u < -tx || v < -ty || u > rb.w + tx || v > rb.h + ty) return false;
   const r = Math.max(1, Math.ceil(Math.max(tx, ty)));
   const x0 = Math.max(0, Math.floor(u - r));
   const y0 = Math.max(0, Math.floor(v - r));
-  const x1 = Math.min(n.w, Math.ceil(u + r));
-  const y1 = Math.min(n.h, Math.ceil(v + r));
+  const x1 = Math.min(rb.w, Math.ceil(u + r));
+  const y1 = Math.min(rb.h, Math.ceil(v + r));
   if (x1 <= x0 || y1 <= y0) return false;
-  const d = n.bmp.getContext('2d')!.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+  const d = rb.bmp.getContext('2d')!.getImageData(x0, y0, x1 - x0, y1 - y0).data;
   for (let i = 3; i < d.length; i += 4) if (d[i] > 24) return true;
   return false;
 }
@@ -322,33 +438,105 @@ export function recolorCanvas(bmp: HTMLCanvasElement, hex: string): HTMLCanvasEl
   return c;
 }
 
-const OFFS: [number, number][] = Array.from({ length: 12 }, (_, i) => {
-  const a = (i / 12) * Math.PI * 2;
-  return [Math.cos(a), Math.sin(a)];
-});
-
 export function adjustThickness(bmp: HTMLCanvasElement, dir: 1 | -1): HTMLCanvasElement {
   const w = bmp.width;
   const h = bmp.height;
-  const pad = dir > 0 ? 2 : 0;
-  const c = document.createElement('canvas');
-  c.width = w + pad * 2;
-  c.height = h + pad * 2;
-  const g = c.getContext('2d')!;
   if (dir > 0) {
-    OFFS.forEach((o) => g.drawImage(bmp, pad + o[0] * 1.5, pad + o[1] * 1.5));
-    g.drawImage(bmp, pad, pad);
-  } else {
-    g.drawImage(bmp, 0, 0);
-    OFFS.forEach((o) => {
-      const t = document.createElement('canvas');
-      t.width = w;
-      t.height = h;
-      t.getContext('2d')!.drawImage(bmp, o[0] * 1.5, o[1] * 1.5);
-      g.globalCompositeOperation = 'destination-in';
-      g.drawImage(t, 0, 0);
-      g.globalCompositeOperation = 'source-over';
-    });
+    const pad = 1;
+    const nw = w + pad * 2;
+    const nh = h + pad * 2;
+    const src = bmp.getContext('2d')!.getImageData(0, 0, w, h).data;
+    const out = new ImageData(nw, nh);
+    const od = out.data;
+    for (let y = 0; y < nh; y++) {
+      for (let x = 0; x < nw; x++) {
+        const sx = x - pad;
+        const sy = y - pad;
+        const idx = (y * nw + x) * 4;
+        if (sx >= 0 && sx < w && sy >= 0 && sy < h && src[(sy * w + sx) * 4 + 3] > 8) {
+          const si = (sy * w + sx) * 4;
+          od[idx] = src[si];
+          od[idx + 1] = src[si + 1];
+          od[idx + 2] = src[si + 2];
+          od[idx + 3] = src[si + 3];
+          continue;
+        }
+        let bestA = 0;
+        let br = 0;
+        let bg = 0;
+        let bb = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = sx + dx;
+            const ny = sy + dy;
+            if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+            const ni = (ny * w + nx) * 4;
+            const na = src[ni + 3];
+            if (na > bestA) {
+              bestA = na;
+              br = src[ni];
+              bg = src[ni + 1];
+              bb = src[ni + 2];
+            }
+          }
+        }
+        if (bestA > 8) {
+          od[idx] = br;
+          od[idx + 1] = bg;
+          od[idx + 2] = bb;
+          od[idx + 3] = bestA;
+        }
+      }
+    }
+    const c = document.createElement('canvas');
+    c.width = nw;
+    c.height = nh;
+    c.getContext('2d')!.putImageData(out, 0, 0);
+    return c;
+  }
+
+  const srcImg = bmp.getContext('2d')!.getImageData(0, 0, w, h);
+  const src = srcImg.data;
+  const out = new ImageData(w, h);
+  const od = out.data;
+  let survived = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      if (src[i + 3] <= 24) continue;
+      let minA = src[i + 3];
+      for (const [dx, dy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ]) {
+        const nx = x + dx;
+        const ny = y + dy;
+        const na = nx >= 0 && nx < w && ny >= 0 && ny < h ? src[(ny * w + nx) * 4 + 3] : 0;
+        if (na < minA) minA = na;
+      }
+      if (minA > 16) {
+        od[i] = src[i];
+        od[i + 1] = src[i + 1];
+        od[i + 2] = src[i + 2];
+        od[i + 3] = minA;
+        survived++;
+      }
+    }
+  }
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  if (survived === 0) {
+    c.getContext('2d')!.putImageData(srcImg, 0, 0);
+    return c;
+  }
+  c.getContext('2d')!.putImageData(out, 0, 0);
+  const tr = trimBitmap(c);
+  if (tr) {
+    disposeCanvas(c);
+    return tr.c;
   }
   return c;
 }

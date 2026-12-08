@@ -1404,23 +1404,103 @@ export function drawChar(
   return INFO;
 }
 
+let _infoCanvas: HTMLCanvasElement | null = null;
+let _charScratchCanvas: HTMLCanvasElement | null = null;
+
+export interface RenderedChar {
+  bmp: HTMLCanvasElement & { _shared?: boolean };
+  w: number;
+  h: number;
+  ax: number;
+  ay: number;
+  info: CharInfo;
+}
+
+function charRenderKey(P: CharacterLook, po: CharacterPose, sc: number): string {
+  return [
+    sc.toFixed(3),
+    P.skin,
+    P.hair,
+    P.shirt,
+    P.pants,
+    P.shoes,
+    P.frame,
+    P.h,
+    P.bw,
+    P.belly,
+    P.hs,
+    P.al,
+    P.at,
+    P.ll,
+    P.lt,
+    P.chin,
+    P.nose,
+    P.glasses,
+    P.hairstyle,
+    po.view,
+    po.dir,
+    po.t.toFixed(2),
+    po.hd.toFixed(2),
+    po.aA[0].toFixed(1),
+    po.aA[1].toFixed(1),
+    po.aB[0].toFixed(1),
+    po.aB[1].toFixed(1),
+    po.lA[0].toFixed(1),
+    po.lA[1].toFixed(1),
+    po.lB[0].toFixed(1),
+    po.lB[1].toFixed(1),
+    po.eyes,
+    po.mouth,
+    po.brow.toFixed(2),
+    po.lx.toFixed(2),
+    po.ly.toFixed(2),
+    po.fs.toFixed(2),
+    po.air.toFixed(1),
+    po.tv.toFixed(2),
+    po.prop,
+    po.pg,
+  ].join('|');
+}
+
 export function charInfo(P: Partial<CharacterLook>, po: Partial<CharacterPose>): CharInfo {
-  const c = document.createElement('canvas');
-  c.width = c.height = 4;
-  drawChar(c.getContext('2d')!, P, po, 0, 0, 1);
+  if (!_infoCanvas) {
+    _infoCanvas = document.createElement('canvas');
+    _infoCanvas.width = 4;
+    _infoCanvas.height = 4;
+  }
+  const g = _infoCanvas.getContext('2d')!;
+  g.clearRect(0, 0, 4, 4);
+  drawChar(g, P, po, 0, 0, 1);
   return INFO;
 }
 
-export function renderChar(P: Partial<CharacterLook>, po: Partial<CharacterPose>, sc: number) {
+export function renderChar(
+  P: Partial<CharacterLook>,
+  po: Partial<CharacterPose>,
+  sc: number,
+  shareCache?: Map<string, RenderedChar>,
+): RenderedChar {
+  const fullPose = Object.assign({}, POSE0, po);
+  const fullLook = Object.assign(cloneLook(), P);
+  const key = shareCache ? charRenderKey(fullLook, fullPose, sc) : '';
+  if (shareCache) {
+    const hit = shareCache.get(key);
+    if (hit) return hit;
+  }
+
   const w = Math.ceil(560 * sc);
   const h = Math.ceil(470 * sc);
   const ox = w / 2;
   const oy = Math.ceil(410 * sc);
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
+  if (!_charScratchCanvas) _charScratchCanvas = document.createElement('canvas');
+  const c = _charScratchCanvas;
+  if (c.width < w || c.height < h) {
+    c.width = Math.max(c.width, w);
+    c.height = Math.max(c.height, h);
+  }
   const g = c.getContext('2d')!;
-  const inf = drawChar(g, P, po, ox, oy, sc);
+  g.clearRect(0, 0, w, h);
+  const inf = drawChar(g, fullLook, fullPose, ox, oy, sc);
   const d = g.getImageData(0, 0, w, h).data;
   let x0 = w;
   let y0 = h;
@@ -1437,16 +1517,51 @@ export function renderChar(P: Partial<CharacterLook>, po: Partial<CharacterPose>
       }
     }
   }
-  if (x1 < 0) return { bmp: c, w, h, ax: ox, ay: oy, info: inf };
+  const o = document.createElement('canvas') as HTMLCanvasElement & { _shared?: boolean };
+  if (x1 < 0) {
+    o.width = 2;
+    o.height = 2;
+    const emptyRes: RenderedChar = { bmp: o, w: 2, h: 2, ax: 1, ay: 1, info: inf };
+    return emptyRes;
+  }
   x0 = Math.max(0, x0 - 2);
   y0 = Math.max(0, y0 - 2);
   x1 = Math.min(w - 1, x1 + 2);
   y1 = Math.min(h - 1, y1 + 2);
-  const o = document.createElement('canvas');
   o.width = x1 - x0 + 1;
   o.height = y1 - y0 + 1;
-  o.getContext('2d')!.drawImage(c, -x0, -y0);
-  return { bmp: o, w: o.width, h: o.height, ax: ox - x0, ay: oy - y0, info: inf };
+  o.getContext('2d')!.drawImage(c, x0, y0, o.width, o.height, 0, 0, o.width, o.height);
+  const res: RenderedChar = {
+    bmp: o,
+    w: o.width,
+    h: o.height,
+    ax: ox - x0,
+    ay: oy - y0,
+    info: {
+      head: [...inf.head],
+      wA: [...inf.wA],
+      wB: [...inf.wB],
+      hip: [...inf.hip],
+      sho: [...inf.sho],
+    },
+  };
+  if (shareCache) {
+    o._shared = true;
+    if (shareCache.size >= 64) {
+      const oldestKey = shareCache.keys().next().value;
+      if (oldestKey !== undefined) shareCache.delete(oldestKey);
+    }
+    shareCache.set(key, res);
+  }
+  return res;
+}
+
+export function releaseCharScratch(): void {
+  if (_charScratchCanvas) {
+    _charScratchCanvas.width = 0;
+    _charScratchCanvas.height = 0;
+    _charScratchCanvas = null;
+  }
 }
 
 export function charWalkPose(
@@ -1498,9 +1613,16 @@ export const CHAR_EASE: Record<string, (t: number) => number> = {
   out: (t) => 1 - (1 - t) * (1 - t),
 };
 
-export function propCanvas(kind: string, o: { on?: boolean; pg?: number } = {}): HTMLCanvasElement {
-  const c = document.createElement('canvas');
+const _propCache = new Map<string, HTMLCanvasElement & { _shared?: boolean }>();
+
+export function propCanvas(kind: string, o: { on?: boolean; pg?: number } = {}): HTMLCanvasElement & { _shared?: boolean } {
+  const key = `${kind}|${o.on ? 1 : 0}|${o.pg ?? 0}`;
+  const hit = _propCache.get(key);
+  if (hit) return hit;
+
+  const c = document.createElement('canvas') as HTMLCanvasElement & { _shared?: boolean };
   c.width = c.height = 150;
+  c._shared = true;
   const g = c.getContext('2d')!;
   g.lineJoin = 'round';
   g.lineCap = 'round';
@@ -1661,6 +1783,11 @@ export function propCanvas(kind: string, o: { on?: boolean; pg?: number } = {}):
     g.lineWidth = 3;
     g.stroke();
   }
+  if (_propCache.size >= 32) {
+    const firstKey = _propCache.keys().next().value;
+    if (firstKey !== undefined) _propCache.delete(firstKey);
+  }
+  _propCache.set(key, c);
   return c;
 }
 

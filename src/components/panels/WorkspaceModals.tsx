@@ -304,9 +304,25 @@ export const TextToolModal: React.FC<{
   const [italic, setItalic] = useState(false);
   const [align, setAlign] = useState<TextSpec['align']>('center');
   const [color, setColor] = useState(snap.color);
+  const [outlineOn, setOutlineOn] = useState(false);
+  const [outlineColor, setOutlineColor] = useState('#1b1f2a');
+  const [outlineWidth, setOutlineWidth] = useState(3);
 
   const submit = () => {
-    engine.placeTextNode({ text, fontSize, fontFamily, bold, italic, align, color }, pos);
+    engine.placeTextNode(
+      {
+        text,
+        fontSize,
+        fontFamily,
+        bold,
+        italic,
+        align,
+        color,
+        outlineColor: outlineOn ? outlineColor : undefined,
+        outlineWidth: outlineOn ? outlineWidth : 0,
+      },
+      pos,
+    );
     onClose();
   };
 
@@ -360,6 +376,27 @@ export const TextToolModal: React.FC<{
           <span className="text-slate-500">Color</span>
           <input type="color" value={color} onChange={(e) => setColor(e.target.value)} className="w-8 h-7 cursor-pointer bg-transparent" />
         </label>
+      </div>
+      <div className="flex items-center gap-3 pt-1 border-t border-slate-200 dark:border-slate-800">
+        <label className="flex items-center gap-1.5 cursor-pointer shrink-0">
+          <input type="checkbox" checked={outlineOn} onChange={(e) => setOutlineOn(e.target.checked)} className="accent-[#e8472f]" />
+          <span className="text-slate-600 dark:text-slate-300">Outline</span>
+        </label>
+        {outlineOn && (
+          <>
+            <input type="color" value={outlineColor} onChange={(e) => setOutlineColor(e.target.value)} aria-label="Text outline color" className="w-7 h-6 cursor-pointer bg-transparent shrink-0" />
+            <input
+              type="range"
+              min={1}
+              max={16}
+              value={outlineWidth}
+              onChange={(e) => setOutlineWidth(Number(e.target.value))}
+              aria-label="Text outline width"
+              className="flex-1"
+            />
+            <span className="font-mono-num text-xs text-slate-500 w-7 text-right shrink-0">{outlineWidth}px</span>
+          </>
+        )}
       </div>
       <div className="flex justify-end gap-2 pt-1">
         <button type="button" onClick={onClose} className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer">
@@ -547,7 +584,7 @@ export const ShortcutsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =
     ['← / → or , / .', 'Previous / Next Frame (with Audio Scrub)'],
     ['N', 'Insert New Blank Frame'],
     ['Space + Drag', 'Pan Canvas'],
-    ['Ctrl/Cmd + Wheel / 0', 'Zoom / Fit Canvas to Screen'],
+    ['Mouse Wheel / Ctrl+0', 'Zoom In/Out / Fit Canvas to Screen'],
   ];
   return (
     <ModalShell title="Keyboard Shortcuts" onClose={onClose} widthClass="max-w-md">

@@ -774,10 +774,11 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
               </p>
               <button
                 type="button"
+                disabled={!!snap.exportState}
                 onClick={() => void engine.charBuildNightScene(look, 2)}
-                className="w-full h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                className="w-full h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold cursor-pointer"
               >
-                Build Full Night-Room Scene
+                {snap.exportState ? snap.exportState.label + '…' : 'Build Full Night-Room Scene'}
               </button>
             </div>
           </div>

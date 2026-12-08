@@ -45,6 +45,11 @@ export interface Point {
   y: number;
 }
 
+export interface OutlineSpec {
+  color: string;
+  width: number;
+}
+
 export interface ShapeSpec {
   t: 'line' | 'rect' | 'ellipse';
   a: Point;
@@ -52,6 +57,8 @@ export interface ShapeSpec {
   size: number;
   color: string;
   fill: boolean;
+  fillColor?: string;
+  stroke?: boolean;
   cx0: number;
   cy0: number;
 }
@@ -64,12 +71,14 @@ export interface TextSpec {
   italic: boolean;
   align: 'left' | 'center' | 'right';
   color: string;
+  outlineColor?: string;
+  outlineWidth?: number;
 }
 
 export interface SceneNode {
   id: string;
   name: string;
-  bmp: HTMLCanvasElement & { _url?: string };
+  bmp: HTMLCanvasElement & { _url?: string; _shared?: boolean };
   w: number;
   h: number;
   cx: number;
@@ -80,6 +89,8 @@ export interface SceneNode {
   alpha: number;
   shape?: ShapeSpec | null;
   textSpec?: TextSpec | null;
+  outline?: OutlineSpec | null;
+  _outCache?: { key: string; bmp: HTMLCanvasElement } | null;
   kids?: SceneNode[] | null;
   bx?: number;
   by?: number;
@@ -90,6 +101,7 @@ export type LayerCanvas = HTMLCanvasElement & {
   _d?: number;
   _png?: string;
   _objs?: SceneNode[];
+  _blank?: boolean;
 };
 
 export interface LayerMeta {
@@ -178,6 +190,8 @@ export interface FloatingSelection {
   objectName: string;
   shape?: ShapeSpec | null;
   textSpec?: TextSpec | null;
+  outline?: OutlineSpec | null;
+  _outCache?: { key: string; bmp: HTMLCanvasElement } | null;
   kids?: SceneNode[] | null;
   bx?: number;
   by?: number;
@@ -186,7 +200,7 @@ export interface FloatingSelection {
   rasterLift?: boolean;
   _own?: boolean;
   pivot?: { u: number; v: number } | null;
-  start: { cx: number; cy: number; sx: number; sy: number; rot: number };
+  start: { cx: number; cy: number; sx: number; sy: number; rot: number; w?: number; h?: number };
 }
 
 export interface AudioTrackClip {
@@ -303,12 +317,18 @@ export interface SelectionPropsSnapshot {
   isTempGroup: boolean;
   kidCount: number;
   hasShape: boolean;
+  shapeType?: 'line' | 'rect' | 'ellipse' | null;
   shapeEditable: boolean;
   shapeSize: number;
   shapeFill: boolean;
+  shapeStroke: boolean;
   shapeColor: string;
+  shapeFillColor: string;
   hasText: boolean;
   textColor: string;
+  hasOutline: boolean;
+  outlineColor: string;
+  outlineWidth: number;
   hasPivot: boolean;
   zIndex: number;
   zCount: number;
@@ -323,6 +343,7 @@ export interface EngineSnapshot {
   saveStatus: 'saved' | 'saving' | 'unsaved';
   tool: ToolId;
   color: string;
+  fillColor: string;
   recentColors: string[];
   brush: BrushId;
   size: number;
@@ -330,6 +351,10 @@ export interface EngineSnapshot {
   smooth: number;
   pressureOn: boolean;
   fillShape: boolean;
+  outlineShape: boolean;
+  penOutlineOn: boolean;
+  penOutlineColor: string;
+  penOutlineWidth: number;
   objMode: boolean;
   rulerOn: boolean;
   safeGuides: boolean;

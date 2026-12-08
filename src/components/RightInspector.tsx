@@ -152,29 +152,105 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
             </label>
           </div>
 
-          {sel.shapeEditable && (
-            <div className="flex items-center gap-2 text-xs">
-              <div className="flex-1 flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                <span>Stroke</span>
-                <TouchSafeSlider
-                  min={1}
-                  max={60}
-                  value={sel.shapeSize}
-                  ariaLabel="Shape stroke width"
-                  onChange={(v) => engine.setSelectionShape({ size: v })}
-                  className="flex-1"
-                />
-                <span className="font-mono-num w-5 text-right">{sel.shapeSize}</span>
+          {sel.hasShape ? (
+            <div className="p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                {sel.shapeType !== 'line' ? (
+                  <label className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={sel.shapeStroke}
+                      onChange={(e) => engine.setSelectionShape({ stroke: e.target.checked })}
+                      className="accent-[#e8472f]"
+                    />
+                    <span>Outline</span>
+                  </label>
+                ) : (
+                  <span className="text-slate-700 dark:text-slate-200 font-medium">Stroke</span>
+                )}
+                {(sel.shapeStroke || sel.shapeType === 'line') && (
+                  <input
+                    type="color"
+                    value={sel.shapeColor}
+                    onChange={(e) => engine.setSelectionShape({ color: e.target.value })}
+                    aria-label="Shape outline color"
+                    className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent"
+                  />
+                )}
               </div>
-              <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={sel.shapeFill}
-                  onChange={(e) => engine.setSelectionShape({ fill: e.target.checked })}
-                  className="accent-[#e8472f]"
-                />
-                <span>Fill</span>
-              </label>
+              {(sel.shapeStroke || sel.shapeType === 'line') && (
+                <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                  <span className="shrink-0">Width</span>
+                  <TouchSafeSlider
+                    min={1}
+                    max={60}
+                    value={sel.shapeSize}
+                    ariaLabel="Shape outline width"
+                    onChange={(v) => engine.setSelectionShape({ size: v })}
+                    className="flex-1"
+                  />
+                  <span className="font-mono-num w-5 text-right">{sel.shapeSize}</span>
+                </div>
+              )}
+              {sel.shapeType !== 'line' && (
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200 dark:border-slate-800">
+                  <label className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={sel.shapeFill}
+                      onChange={(e) => engine.setSelectionShape({ fill: e.target.checked })}
+                      className="accent-[#e8472f]"
+                    />
+                    <span>Fill</span>
+                  </label>
+                  {sel.shapeFill && (
+                    <input
+                      type="color"
+                      value={sel.shapeFillColor}
+                      onChange={(e) => engine.setSelectionShape({ fillColor: e.target.value })}
+                      aria-label="Shape fill color"
+                      className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent"
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={sel.hasOutline}
+                    onChange={(e) => engine.setSelectionOutline({ on: e.target.checked })}
+                    className="accent-[#e8472f]"
+                  />
+                  <span>Outline</span>
+                </label>
+                {sel.hasOutline && (
+                  <input
+                    type="color"
+                    value={sel.outlineColor}
+                    onChange={(e) => engine.setSelectionOutline({ color: e.target.value })}
+                    aria-label="Selection outline color"
+                    className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent"
+                  />
+                )}
+              </div>
+              {sel.hasOutline && (
+                <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                  <span className="shrink-0">Width</span>
+                  <TouchSafeSlider
+                    min={1}
+                    max={24}
+                    value={sel.outlineWidth}
+                    ariaLabel="Selection outline width"
+                    onChange={(v) => engine.setSelectionOutline({ width: v })}
+                    className="flex-1"
+                  />
+                  <span className="font-mono-num w-5 text-right">{sel.outlineWidth}</span>
+                </div>
+              )}
             </div>
           )}
 

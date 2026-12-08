@@ -103,13 +103,22 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (e.ctrlKey || e.metaKey) {
-        engine.zoomStep(e.deltaY < 0 ? 1.1 : 0.9, e.clientX, e.clientY);
-      } else {
+      if (e.shiftKey) {
+        engine.panX -= e.deltaY || e.deltaX;
+        engine.panY -= e.deltaX ? e.deltaY : 0;
+        engine.applyTx();
+        return;
+      }
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.1 && !e.ctrlKey && !e.metaKey) {
         engine.panX -= e.deltaX;
         engine.panY -= e.deltaY;
         engine.applyTx();
+        return;
       }
+      const delta = e.deltaMode === 1 ? e.deltaY * 28 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
+      if (delta === 0) return;
+      const factor = Math.exp(-delta * 0.0022);
+      engine.zoomStep(factor, e.clientX, e.clientY);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -190,6 +199,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
     !hasDockedSelection &&
     ['pen', 'eraser', 'curve', 'line', 'rect', 'ellipse'].includes(snap.tool);
   const showShapeFill = !hasRigOverlay && !hasDockedSelection && ['rect', 'ellipse', 'curve'].includes(snap.tool);
+  const showShapeStroke = !hasRigOverlay && !hasDockedSelection && ['rect', 'ellipse', 'curve', 'line'].includes(snap.tool);
 
   const toolHint =
     !hasRigOverlay && !hasCurveDraft && !hasDockedSelection && !showBrushOpts
@@ -494,19 +504,91 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
                   />
                   <span>Pressure</span>
                 </label>
+
+                {snap.objMode && (
+                  <div className="flex items-center gap-1 pl-1 border-l border-slate-200 dark:border-slate-700 shrink-0">
+                    <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={snap.penOutlineOn}
+                        onChange={(e) => engine.setPenOutline({ on: e.target.checked })}
+                        className="accent-[#e8472f]"
+                      />
+                      <span>Outline</span>
+                    </label>
+                    {snap.penOutlineOn && (
+                      <>
+                        <input
+                          type="color"
+                          value={snap.penOutlineColor}
+                          onChange={(e) => engine.setPenOutline({ color: e.target.value })}
+                          aria-label="Stroke outline color"
+                          className="w-5 h-5 rounded border border-slate-300 dark:border-slate-600 cursor-pointer bg-transparent shrink-0"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          max={24}
+                          value={snap.penOutlineWidth}
+                          onChange={(e) => engine.setPenOutline({ width: Number(e.target.value) })}
+                          aria-label="Stroke outline width"
+                          className="w-10 h-6 px-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num text-[11px] text-slate-800 dark:text-slate-100 shrink-0"
+                        />
+                      </>
+                    )}
+                  </div>
+                )}
               </>
             )}
 
-            {showShapeFill && (
-              <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap shrink-0">
+            {showShapeStroke && (
+              <div className="flex items-center gap-1 pl-1 border-l border-slate-200 dark:border-slate-700 shrink-0">
+                {snap.tool !== 'line' ? (
+                  <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={snap.outlineShape}
+                      onChange={(e) => engine.setOutlineShape(e.target.checked)}
+                      className="accent-[#e8472f]"
+                    />
+                    <span>Outline</span>
+                  </label>
+                ) : (
+                  <span className="text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">Color</span>
+                )}
                 <input
-                  type="checkbox"
-                  checked={snap.fillShape}
-                  onChange={(e) => engine.setFillShape(e.target.checked)}
-                  className="accent-[#e8472f]"
+                  type="color"
+                  value={snap.color}
+                  onChange={(e) => engine.setColor(e.target.value)}
+                  aria-label="Outline color"
+                  title="Outline color"
+                  className="w-5 h-5 rounded border border-slate-300 dark:border-slate-600 cursor-pointer bg-transparent shrink-0"
                 />
-                <span>Fill</span>
-              </label>
+              </div>
+            )}
+
+            {showShapeFill && (
+              <div className="flex items-center gap-1 pl-1 border-l border-slate-200 dark:border-slate-700 shrink-0">
+                <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={snap.fillShape}
+                    onChange={(e) => engine.setFillShape(e.target.checked)}
+                    className="accent-[#e8472f]"
+                  />
+                  <span>Fill</span>
+                </label>
+                {snap.fillShape && (
+                  <input
+                    type="color"
+                    value={snap.fillColor}
+                    onChange={(e) => engine.setFillColor(e.target.value)}
+                    aria-label="Shape fill color"
+                    title="Fill color"
+                    className="w-5 h-5 rounded border border-slate-300 dark:border-slate-600 cursor-pointer bg-transparent shrink-0"
+                  />
+                )}
+              </div>
             )}
 
             {snap.tool === 'curve' && (

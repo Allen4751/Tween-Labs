@@ -32,6 +32,7 @@ import { clamp, isValidHex } from '../utils/color';
 import { dataURLtoBlob, readText, readURL, triggerDownload } from '../utils/encoders';
 import { IDB } from '../utils/storage';
 import {
+  type RenderedChar,
   CHAR_EASE,
   CHAR_PROPS,
   POSE0,
@@ -42,6 +43,7 @@ import {
   lerp,
   lerpPose,
   propCanvas,
+  releaseCharScratch,
   renderChar,
 } from './character';
 import { renderSpeechBubbleToCanvas, saveCharacterAssetToIDB, saveObjectAssetToIDB } from './bubbleAndAssets';
@@ -64,6 +66,7 @@ import {
   paintSeg,
   paintShape,
   projectOnRuler,
+  renderShapeToBitmap,
   renderTextToBitmap,
   seedNear,
   wholeLayerMask,
@@ -71,12 +74,14 @@ import {
 import {
   computeVisemes,
   decodeAudioAndPeaks,
+  estimateFramesBytes,
   exportGifFromFrames,
   exportPngZipFromFrames,
   exportSpriteSheetFromFrames,
   exportVideoFromFrames,
   fitSize,
   importCap,
+  isSmallScreen,
   makeFrameThumb,
   memBudget,
   projectMemMB,
@@ -96,8 +101,12 @@ import {
   cloneNode,
   colorFxActive,
   composeChild,
+  disposeCanvas,
+  disposeFrame,
+  disposeLayer,
   evalCubicBezier,
   fxActive,
+  getNodeRenderBitmap,
   hitNode,
   makeCanvas,
   makeGroupNode,
@@ -125,7 +134,6 @@ import {
 } from './projectStorage';
 import { type AnimTemplate, buildTemplate, drawMouth, stageFit, stick } from './templates';
 
-const HIST_MAX = 40;
 const BASE_SWATCHES = ['#1b1f2a', '#ffffff', '#e8472f', '#f4a236', '#2e9e66', '#2d6cdf', '#7b4fe0'];
 const PT_MAP: Record<ToolId, string> = {
   sel: 'v',
@@ -145,9 +153,9 @@ const PT_MAP: Record<ToolId, string> = {
 };
 
 type UndoEntry =
-  | { kind: 'layer'; f: number; l: number; d: ImageData; b?: SceneNode[] }
-  | { kind: 'objs'; f: number; l: number; b: SceneNode[]; a?: SceneNode[] }
-  | { kind: 'struct'; frames: FrameData[]; fi: number; li: number };
+  | { kind: 'layer'; f: number; l: number; d: ImageData; b?: SceneNode[]; bytes?: number }
+  | { kind: 'objs'; f: number; l: number; b: SceneNode[]; a?: SceneNode[]; bytes?: number }
+  | { kind: 'struct'; frames: FrameData[]; fi: number; li: number; bytes?: number };
 
 interface DragState {
   mode: string;
@@ -159,7 +167,9 @@ interface DragState {
   ruled?: boolean;
   cx0?: number;
   cy0?: number;
-  start?: { cx: number; cy: number; sx: number; sy: number; rot: number };
+  start?: { cx: number; cy: number; sx: number; sy: number; rot: number; w?: number; h?: number };
+  startShape?: ShapeSpec | null;
+  preObjs?: SceneNode[] | null;
   s?: Point;
   h?: string;
 }
@@ -180,10 +190,15 @@ export class StudioEngine {
   tool: ToolId = 'pen';
   prevTool: ToolId = 'pen';
   color = '#1b1f2a';
+  fillColor = '#e8472f';
   recent: string[] = [];
   penState = { size: 6, alpha: 1, brush: 'round' as BrushId, smooth: 0.35, press: true };
   eraState = { size: 18, alpha: 1, brush: 'round' as BrushId, smooth: 0.35, press: false };
   fillShape = false;
+  outlineShape = true;
+  penOutlineOn = false;
+  penOutlineColor = '#1b1f2a';
+  penOutlineWidth = 3;
   objMode = true;
   safeGuides = false;
   gridMode: GridMode = 'off';
@@ -255,6 +270,7 @@ export class StudioEngine {
   private undoStack: UndoEntry[] = [];
   private redoStack: UndoEntry[] = [];
   private lastObjSnapshot: { c: LayerCanvas; objs: SceneNode[] } | null = null;
+  private floatDirty = false;
 
   // Audio
   audEl: HTMLAudioElement | null = null;
@@ -286,6 +302,8 @@ export class StudioEngine {
   private liveC: HTMLCanvasElement | null = null;
   private uiC: HTMLCanvasElement | null = null;
   private waveC: HTMLCanvasElement | null = null;
+  private fxScratchC: HTMLCanvasElement | null = null;
+  private onionScratchC: HTMLCanvasElement | null = null;
 
   // Playback RAF
   private rafId: number | null = null;
@@ -343,6 +361,7 @@ export class StudioEngine {
       const sh = fs.shape;
       const siblingLen = fs.frame.layers[fs.li]?._objs?.length ?? 0;
       const zi = fs.zi == null ? siblingLen : clamp(fs.zi, 0, siblingLen);
+      const outSpec = fs.outline;
       selSnap = {
         objectName: fs.objectName || 'Object',
         x: Math.round(fs.cx),
@@ -355,12 +374,28 @@ export class StudioEngine {
         isTempGroup: !!fs.temp,
         kidCount: fs.kids ? fs.kids.length : 0,
         hasShape: !!sh,
-        shapeEditable: !!(sh && fs.sx === 1 && fs.sy === 1 && !fs.rot),
+        shapeType: sh ? sh.t : null,
+        shapeEditable: !!sh,
         shapeSize: sh ? sh.size : 6,
         shapeFill: sh ? !!sh.fill : false,
+        shapeStroke: sh ? sh.stroke !== false : true,
         shapeColor: sh ? sh.color : '#1b1f2a',
+        shapeFillColor: sh ? sh.fillColor || sh.color : this.fillColor,
         hasText: !!fs.textSpec,
         textColor: fs.textSpec ? fs.textSpec.color : '#1b1f2a',
+        hasOutline: fs.textSpec
+          ? (fs.textSpec.outlineWidth || 0) > 0
+          : !!(outSpec && outSpec.width > 0),
+        outlineColor: fs.textSpec
+          ? fs.textSpec.outlineColor || '#1b1f2a'
+          : outSpec
+            ? outSpec.color
+            : this.penOutlineColor,
+        outlineWidth: fs.textSpec
+          ? fs.textSpec.outlineWidth || 0
+          : outSpec
+            ? outSpec.width
+            : this.penOutlineWidth,
         hasPivot: !!fs.pivot,
         zIndex: zi,
         zCount: siblingLen + 1,
@@ -380,6 +415,7 @@ export class StudioEngine {
       saveStatus: this.saveStatus,
       tool: this.tool,
       color: this.color,
+      fillColor: this.fillColor,
       recentColors: [...this.recent],
       brush: st.brush,
       size: st.size,
@@ -387,6 +423,10 @@ export class StudioEngine {
       smooth: Math.round(st.smooth * 100),
       pressureOn: st.press,
       fillShape: this.fillShape,
+      outlineShape: this.outlineShape,
+      penOutlineOn: this.penOutlineOn,
+      penOutlineColor: this.penOutlineColor,
+      penOutlineWidth: this.penOutlineWidth,
       objMode: this.objMode,
       rulerOn: this.ruler.on,
       safeGuides: this.safeGuides,
@@ -433,7 +473,7 @@ export class StudioEngine {
       hasSelection: !!this.floatSel,
       selection: selSnap,
       hasClipboard: !!this.selClip,
-      memMb: projectMemMB(this.frames, this.W, this.H),
+      memMb: projectMemMB(this.frames, this.W, this.H, this.totalUndoBytes()),
       camKeysFrames: camKeys,
       currentFrameCam: f && f.cam ? Object.assign({}, f.cam) : null,
       currentFrameFx: f && f.fx ? Object.assign({}, FX_DEF, f.fx) : Object.assign({}, FX_DEF),
@@ -481,11 +521,39 @@ export class StudioEngine {
       c.width = this.W;
       c.height = this.H;
     });
+    this.releaseScratchCanvases();
     if (this.stageEl) {
       this.stageEl.style.width = `${this.W}px`;
       this.stageEl.style.height = `${this.H}px`;
     }
     this.drawPaper();
+  }
+
+  private ensureScratch(slot: 'fx' | 'onion', w: number, h: number): HTMLCanvasElement {
+    let c = slot === 'fx' ? this.fxScratchC : this.onionScratchC;
+    if (!c) {
+      c = document.createElement('canvas');
+      if (slot === 'fx') this.fxScratchC = c;
+      else this.onionScratchC = c;
+    }
+    if (c.width !== w || c.height !== h) {
+      c.width = w;
+      c.height = h;
+    } else {
+      c.getContext('2d')!.clearRect(0, 0, w, h);
+    }
+    return c;
+  }
+
+  private releaseScratchCanvases(): void {
+    if (this.fxScratchC) {
+      disposeCanvas(this.fxScratchC);
+      this.fxScratchC = null;
+    }
+    if (this.onionScratchC) {
+      disposeCanvas(this.onionScratchC);
+      this.onionScratchC = null;
+    }
   }
 
   attachCanvases(els: {
@@ -774,7 +842,7 @@ export class StudioEngine {
     const useSolo = edit && this.soloLi != null && this.soloLi >= 0 && this.soloLi < f.layers.length;
 
     if (applyFx && fx && (fx.op !== 100 || colorFxActive(fx))) {
-      const buf = makeCanvas(this.W, this.H);
+      const buf = this.ensureScratch('fx', this.W, this.H);
       const bg = buf.getContext('2d')!;
       f.layers.forEach((_l, i) => {
         const isVis = useSolo ? i === this.soloLi : !!f.meta[i]?.visible;
@@ -831,12 +899,16 @@ export class StudioEngine {
     g.clearRect(0, 0, this.W, this.H);
     if (!this.onion || this.playing) return;
     const tint = (fn: (b: CanvasRenderingContext2D) => void, col: string, a: number) => {
-      const c = makeCanvas(this.W, this.H);
+      const c = this.ensureScratch('onion', this.W, this.H);
       const b = c.getContext('2d')!;
+      b.save();
+      b.globalCompositeOperation = 'source-over';
+      b.clearRect(0, 0, this.W, this.H);
       fn(b);
       b.globalCompositeOperation = 'source-in';
       b.fillStyle = col;
       b.fillRect(0, 0, this.W, this.H);
+      b.restore();
       g.save();
       g.globalAlpha = a;
       g.drawImage(c, 0, 0);
@@ -1230,29 +1302,39 @@ export class StudioEngine {
     return { x: s.cx + x * c - y * sn, y: s.cy + x * sn + y * c };
   }
 
+  private floatPad(s: FloatingSelection): number {
+    return s.outline && s.outline.width > 0 ? clamp(Math.round(s.outline.width), 1, 24) + 2 : 0;
+  }
+
   private drawFloat(g: CanvasRenderingContext2D): void {
     const s = this.floatSel;
     if (!s) return;
+    const rb = getNodeRenderBitmap(s);
     g.save();
     g.globalAlpha = s.alpha == null ? 1 : s.alpha;
     g.translate(s.cx, s.cy);
     g.rotate(s.rot || 0);
     g.scale(s.sx, s.sy);
     g.imageSmoothingQuality = 'high';
-    g.drawImage(s.bmp, -s.w / 2, -s.h / 2);
+    g.drawImage(rb.bmp, -rb.w / 2, -rb.h / 2);
     g.restore();
   }
 
   private handlePos(s: FloatingSelection): Record<string, Point> {
-    const hw = s.w / 2;
-    const hh = s.h / 2;
+    const pad = this.floatPad(s);
+    const hw = s.w / 2 + pad;
+    const hh = s.h / 2 + pad;
     const out: Record<string, Point> = {
       tl: this.fPt(s, -hw, -hh),
+      tm: this.fPt(s, 0, -hh),
       tr: this.fPt(s, hw, -hh),
+      mr: this.fPt(s, hw, 0),
       br: this.fPt(s, hw, hh),
+      bm: this.fPt(s, 0, hh),
       bl: this.fPt(s, -hw, hh),
+      lm: this.fPt(s, -hw, 0),
     };
-    const tm = this.fPt(s, 0, -hh);
+    const tm = out.tm;
     const c = Math.cos(s.rot || 0);
     const sn = Math.sin(s.rot || 0);
     const dir = s.sy >= 0 ? 1 : -1;
@@ -1275,23 +1357,51 @@ export class StudioEngine {
     g.closePath();
     g.stroke();
     g.setLineDash([]);
-    const tm = { x: (hp.tl.x + hp.tr.x) / 2, y: (hp.tl.y + hp.tr.y) / 2 };
     g.beginPath();
-    g.moveTo(tm.x, tm.y);
+    g.moveTo(hp.tm.x, hp.tm.y);
     g.lineTo(hp.rot.x, hp.rot.y);
     g.stroke();
-    const r = 6 * u;
+
+    const rc = 7.5 * u;
     ['tl', 'tr', 'br', 'bl'].forEach((k) => {
       const p = hp[k];
-      g.fillStyle = '#fff';
+      g.fillStyle = '#ffffff';
       g.strokeStyle = '#2d6cdf';
-      g.fillRect(p.x - r / 2, p.y - r / 2, r, r);
-      g.strokeRect(p.x - r / 2, p.y - r / 2, r, r);
+      g.lineWidth = 1.8 * u;
+      g.fillRect(p.x - rc / 2, p.y - rc / 2, rc, rc);
+      g.strokeRect(p.x - rc / 2, p.y - rc / 2, rc, rc);
     });
+
+    // Edge midpoint handles (aligned with box rotation)
+    const rot = s.rot || 0;
+    const edgeSpecs: { k: string; horiz: boolean }[] = [
+      { k: 'tm', horiz: true },
+      { k: 'bm', horiz: true },
+      { k: 'lm', horiz: false },
+      { k: 'mr', horiz: false },
+    ];
+    edgeSpecs.forEach(({ k, horiz }) => {
+      const p = hp[k];
+      const bw = (horiz ? 10 : 5.5) * u;
+      const bh = (horiz ? 5.5 : 10) * u;
+      g.save();
+      g.translate(p.x, p.y);
+      g.rotate(rot);
+      g.fillStyle = '#ffffff';
+      g.strokeStyle = '#2d6cdf';
+      g.lineWidth = 1.6 * u;
+      g.fillRect(-bw / 2, -bh / 2, bw, bh);
+      g.strokeRect(-bw / 2, -bh / 2, bw, bh);
+      g.restore();
+    });
+
     g.fillStyle = '#e8472f';
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 1.5 * u;
     g.beginPath();
-    g.arc(hp.rot.x, hp.rot.y, 4.5 * u, 0, Math.PI * 2);
+    g.arc(hp.rot.x, hp.rot.y, 5 * u, 0, Math.PI * 2);
     g.fill();
+    g.stroke();
     if (s.pivot) {
       const pv = this.fPt(s, s.pivot.u, s.pivot.v);
       const q = 5 * u;
@@ -1313,19 +1423,23 @@ export class StudioEngine {
     g.restore();
   }
 
-  private hitHandle(p: Point, s: FloatingSelection): string | null {
+  private hitHandle(p: Point, s: FloatingSelection, pointerType?: string): string | null {
     const hp = this.handlePos(s);
-    const tol = 14 / this.zoom;
-    for (const k of ['rot', 'tl', 'tr', 'br', 'bl']) {
+    const tol = (pointerType === 'touch' ? 22 : 13) / this.zoom;
+    for (const k of ['rot', 'tl', 'tr', 'br', 'bl', 'tm', 'mr', 'bm', 'lm']) {
       if (Math.hypot(p.x - hp[k].x, p.y - hp[k].y) <= tol) return k;
     }
+    const pad = this.floatPad(s);
     const c = Math.cos(s.rot || 0);
     const sn = Math.sin(s.rot || 0);
     const dx = p.x - s.cx;
     const dy = p.y - s.cy;
     const u = (dx * c + dy * sn) / s.sx;
     const v = (-dx * sn + dy * c) / s.sy;
-    if (Math.abs(u) <= s.w / 2 + tol / Math.abs(s.sx) && Math.abs(v) <= s.h / 2 + tol / Math.abs(s.sy)) {
+    if (
+      Math.abs(u) <= s.w / 2 + pad + tol / Math.abs(s.sx) &&
+      Math.abs(v) <= s.h / 2 + pad + tol / Math.abs(s.sy)
+    ) {
       return 'move';
     }
     return null;
@@ -1346,10 +1460,63 @@ export class StudioEngine {
   }
 
   // ---------- History (Undo / Redo) ----------
+  private estimateUndoBytes(entry: UndoEntry): number {
+    if (entry.bytes != null) return entry.bytes;
+    let b = 32768;
+    if (entry.kind === 'layer') b = entry.d.data.byteLength + 16384;
+    else if (entry.kind === 'struct') b = estimateFramesBytes(entry.frames);
+    entry.bytes = b;
+    return b;
+  }
+
+  private totalUndoBytes(): number {
+    let sum = 0;
+    for (const e of this.undoStack) sum += this.estimateUndoBytes(e);
+    for (const e of this.redoStack) sum += this.estimateUndoBytes(e);
+    return sum;
+  }
+
+  private disposeUndoEntry(entry?: UndoEntry): void {
+    if (!entry) return;
+    if (entry.kind === 'struct') {
+      entry.frames.forEach((f) => disposeFrame(f));
+      entry.frames.length = 0;
+    }
+  }
+
+  private clearRedoStack(): void {
+    while (this.redoStack.length) {
+      this.disposeUndoEntry(this.redoStack.pop());
+    }
+  }
+
+  private clearHistory(): void {
+    while (this.undoStack.length) {
+      this.disposeUndoEntry(this.undoStack.pop());
+    }
+    this.clearRedoStack();
+  }
+
+  private trimUndoHistory(): void {
+    const maxCount = isSmallScreen() ? 14 : 28;
+    const maxBytes = Math.max(40, Math.round(memBudget() * 0.45)) * 1048576;
+    while (this.undoStack.length > 1 && (this.undoStack.length > maxCount || this.totalUndoBytes() > maxBytes)) {
+      if (this.redoStack.length > 0 && this.totalUndoBytes() > maxBytes) {
+        this.disposeUndoEntry(this.redoStack.shift());
+      } else {
+        this.disposeUndoEntry(this.undoStack.shift());
+      }
+    }
+    while (this.redoStack.length > maxCount) {
+      this.disposeUndoEntry(this.redoStack.shift());
+    }
+  }
+
   private pushUndo(entry: UndoEntry): void {
+    this.clearRedoStack();
+    this.estimateUndoBytes(entry);
     this.undoStack.push(entry);
-    if (this.undoStack.length > HIST_MAX) this.undoStack.shift();
-    this.redoStack.length = 0;
+    this.trimUndoHistory();
   }
 
   private saveStructUndo(): void {
@@ -1399,15 +1566,28 @@ export class StudioEngine {
         li: this.li,
         objectId: nextOid(),
         objectName: 'Selection',
-        start: { cx, cy, sx: 1, sy: 1, rot: 0 },
+        start: { cx, cy, sx: 1, sy: 1, rot: 0, w: bmp.width, h: bmp.height },
       },
       extra,
     );
+    if (!extra.start) {
+      this.floatSel.start = {
+        cx: this.floatSel.cx,
+        cy: this.floatSel.cy,
+        sx: this.floatSel.sx,
+        sy: this.floatSel.sy,
+        rot: this.floatSel.rot,
+        w: this.floatSel.w,
+        h: this.floatSel.h,
+      };
+    }
+    this.floatDirty = !!extra._own;
     this.render();
     this.emit();
   }
 
   private bakeAt(s: FloatingSelection, L: LayerCanvas): void {
+    const rb = getNodeRenderBitmap(s);
     const g = L.getContext('2d')!;
     g.save();
     g.globalAlpha = s.alpha == null ? 1 : s.alpha;
@@ -1415,7 +1595,7 @@ export class StudioEngine {
     g.rotate(s.rot || 0);
     g.scale(s.sx, s.sy);
     g.imageSmoothingQuality = 'high';
-    g.drawImage(s.bmp, -s.w / 2, -s.h / 2);
+    g.drawImage(rb.bmp, -rb.w / 2, -rb.h / 2);
     g.restore();
     L._d = 1;
   }
@@ -1433,13 +1613,25 @@ export class StudioEngine {
       sy: s.sy,
       rot: s.rot || 0,
       alpha: s.alpha == null ? 1 : s.alpha,
-      shape: s.shape ? Object.assign({}, s.shape) : null,
+      shape: s.shape ? Object.assign({}, s.shape, { a: Object.assign({}, s.shape.a), b: Object.assign({}, s.shape.b) }) : null,
       textSpec: s.textSpec ? Object.assign({}, s.textSpec) : null,
+      outline: s.outline ? Object.assign({}, s.outline) : null,
       kids: s.kids || null,
       bx: s.bx || 0,
       by: s.by || 0,
       temp: !!s.temp,
     };
+  }
+
+  private snapLayerWithFloat(L: LayerCanvas, s: FloatingSelection): SceneNode[] {
+    const a = snapObjs(L);
+    if (s.kids && s.kids.length && s.temp) {
+      const list = s.kids.map((k) => composeChild(s, k));
+      a.splice(s.zi == null ? a.length : Math.min(s.zi, a.length), 0, ...list);
+      return a;
+    }
+    a.splice(s.zi == null ? a.length : Math.min(s.zi, a.length), 0, this.floatToNode(s));
+    return a;
   }
 
   private dropFloat(s: FloatingSelection, L: LayerCanvas): void {
@@ -1481,12 +1673,14 @@ export class StudioEngine {
       this.emit();
       return;
     }
-    const objsBefore = snapObjs(L);
+    const hadOwnSnap = !!(this.lastObjSnapshot && this.lastObjSnapshot.c === L);
+    const shouldUndo = hadOwnSnap && this.floatDirty;
+    this.floatDirty = false;
     this.dropFloat(s, L);
-    if (fi >= 0 && this.lastObjSnapshot && this.lastObjSnapshot.c === L) {
+    if (fi >= 0 && shouldUndo) {
       this.commitObjUndo();
-    } else if (fi >= 0) {
-      this.pushUndo({ kind: 'objs', f: fi, l: s.li, b: objsBefore, a: snapObjs(L) });
+    } else {
+      this.lastObjSnapshot = null;
     }
     this.dirty();
     this.render();
@@ -1530,15 +1724,19 @@ export class StudioEngine {
     const a = this.undoStack.pop();
     if (!a) return;
     if (a.kind === 'struct') {
-      this.redoStack.push({
+      const redoEntry: UndoEntry = {
         kind: 'struct',
         frames: this.frames.map((f) => cloneFrame(f, this.W, this.H)),
         fi: this.fi,
         li: this.li,
-      });
+      };
+      this.estimateUndoBytes(redoEntry);
+      this.redoStack.push(redoEntry);
+      this.frames.forEach((f) => disposeFrame(f));
       this.frames = a.frames;
       this.fi = Math.min(a.fi, this.frames.length - 1);
       this.li = Math.min(a.li, this.curF().layers.length - 1);
+      this.trimUndoHistory();
       this.render();
       this.dirty();
       this.emit();
@@ -1548,23 +1746,29 @@ export class StudioEngine {
     if (!f || !f.layers[a.l]) return;
     const L = f.layers[a.l];
     if (a.kind === 'objs') {
-      this.redoStack.push({ kind: 'objs', f: a.f, l: a.l, b: snapObjs(L) });
+      const redoEntry: UndoEntry = { kind: 'objs', f: a.f, l: a.l, b: snapObjs(L) };
+      this.estimateUndoBytes(redoEntry);
+      this.redoStack.push(redoEntry);
       L._objs = a.b.map(cloneNode);
     } else {
       const g = L.getContext('2d')!;
-      this.redoStack.push({
+      const redoEntry: UndoEntry = {
         kind: 'layer',
         f: a.f,
         l: a.l,
         d: g.getImageData(0, 0, this.W, this.H),
         b: snapObjs(L),
-      });
+      };
+      this.estimateUndoBytes(redoEntry);
+      this.redoStack.push(redoEntry);
       g.putImageData(a.d, 0, 0);
       L._objs = (a.b || []).map(cloneNode);
     }
     L._d = 1;
+    L._blank = false;
     this.fi = a.f;
     this.li = a.l;
+    this.trimUndoHistory();
     this.render();
     this.dirty();
     this.emit();
@@ -1575,15 +1779,19 @@ export class StudioEngine {
     const a = this.redoStack.pop();
     if (!a) return;
     if (a.kind === 'struct') {
-      this.undoStack.push({
+      const undoEntry: UndoEntry = {
         kind: 'struct',
         frames: this.frames.map((f) => cloneFrame(f, this.W, this.H)),
         fi: this.fi,
         li: this.li,
-      });
+      };
+      this.estimateUndoBytes(undoEntry);
+      this.undoStack.push(undoEntry);
+      this.frames.forEach((f) => disposeFrame(f));
       this.frames = a.frames;
       this.fi = Math.min(a.fi, this.frames.length - 1);
       this.li = Math.min(a.li, this.curF().layers.length - 1);
+      this.trimUndoHistory();
       this.render();
       this.dirty();
       this.emit();
@@ -1593,23 +1801,29 @@ export class StudioEngine {
     if (!f || !f.layers[a.l]) return;
     const L = f.layers[a.l];
     if (a.kind === 'objs') {
-      this.undoStack.push({ kind: 'objs', f: a.f, l: a.l, b: snapObjs(L) });
+      const undoEntry: UndoEntry = { kind: 'objs', f: a.f, l: a.l, b: snapObjs(L) };
+      this.estimateUndoBytes(undoEntry);
+      this.undoStack.push(undoEntry);
       L._objs = a.b.map(cloneNode);
     } else {
       const g = L.getContext('2d')!;
-      this.undoStack.push({
+      const undoEntry: UndoEntry = {
         kind: 'layer',
         f: a.f,
         l: a.l,
         d: g.getImageData(0, 0, this.W, this.H),
         b: snapObjs(L),
-      });
+      };
+      this.estimateUndoBytes(undoEntry);
+      this.undoStack.push(undoEntry);
       g.putImageData(a.d, 0, 0);
       L._objs = (a.b || []).map(cloneNode);
     }
     L._d = 1;
+    L._blank = false;
     this.fi = a.f;
     this.li = a.l;
+    this.trimUndoHistory();
     this.render();
     this.dirty();
     this.emit();
@@ -1713,10 +1927,10 @@ export class StudioEngine {
           return;
         }
       }
-      const h = this.hitHandle(p, this.floatSel);
+      const h = this.hitHandle(p, this.floatSel, e.pointerType);
       if (h) {
         const s = this.floatSel;
-        if (!s.rasterLift) this.startObjUndo();
+        const preObjs = !s.rasterLift ? this.snapLayerWithFloat(s.frame.layers[s.li], s) : null;
         this.drag = {
           mode: 'tr',
           h,
@@ -1725,7 +1939,9 @@ export class StudioEngine {
           pts: [],
           s: this.fPt(s, 0, 0),
           a0: Math.atan2(p.y - s.cy, p.x - s.cx),
-          start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot },
+          start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, w: s.w, h: s.h },
+          startShape: s.shape ? Object.assign({}, s.shape, { a: Object.assign({}, s.shape.a), b: Object.assign({}, s.shape.b) }) : null,
+          preObjs,
         };
         return;
       }
@@ -1738,8 +1954,8 @@ export class StudioEngine {
             this.floatSel.kids && this.floatSel.temp
               ? this.floatSel.kids.map((k) => composeChild(this.floatSel!, k))
               : [this.floatToNode(this.floatSel)];
-          if (!this.lastObjSnapshot || this.lastObjSnapshot.c !== L) {
-            this.lastObjSnapshot = { c: L, objs: [...snapObjs(L), ...curNodes.map(cloneNode)] };
+          if (this.lastObjSnapshot && this.lastObjSnapshot.c === L) {
+            this.commitObjUndo();
           }
           const zi = L._objs ? L._objs.indexOf(hitObj) : 0;
           if (L._objs && zi >= 0) L._objs.splice(zi, 1);
@@ -1806,10 +2022,11 @@ export class StudioEngine {
       const obj = this.hitObjects(f.layers[this.li], p);
       if (obj) {
         const L = f.layers[this.li];
-        this.lastObjSnapshot = { c: L, objs: snapObjs(L) };
+        const preObjs = snapObjs(L);
         const a = L._objs!;
         const i = a.indexOf(obj);
         a.splice(i, 1);
+        this.lastObjSnapshot = { c: L, objs: preObjs };
         this.makeFloat(obj.bmp, obj.cx, obj.cy, {
           sx: obj.sx,
           sy: obj.sy,
@@ -1819,12 +2036,14 @@ export class StudioEngine {
           objectName: obj.name,
           shape: obj.shape || null,
           textSpec: obj.textSpec || null,
+          outline: obj.outline || null,
           kids: obj.kids || null,
           bx: obj.bx || 0,
           by: obj.by || 0,
           temp: !!obj.temp,
           zi: i,
         });
+        this.floatDirty = false;
         const s = this.floatSel!;
         this.drag = {
           mode: 'tr',
@@ -1833,7 +2052,9 @@ export class StudioEngine {
           last: p,
           pts: [],
           a0: 0,
-          start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot },
+          start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, w: s.w, h: s.h },
+          startShape: s.shape ? Object.assign({}, s.shape, { a: Object.assign({}, s.shape.a), b: Object.assign({}, s.shape.b) }) : null,
+          preObjs,
         };
         return;
       }
@@ -1853,7 +2074,7 @@ export class StudioEngine {
               last: p,
               pts: [],
               a0: 0,
-              start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot },
+              start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, w: s.w, h: s.h },
             };
           }
           return;
@@ -1913,6 +2134,7 @@ export class StudioEngine {
 
     if (this.tool === 'pen' || this.tool === 'eraser') {
       if (this.shiftDown) {
+        if (this.liveC) this.liveC.style.opacity = String(this.tool === 'pen' ? this.penState.alpha : 1);
         this.rulerAnchor = sp;
         return;
       }
@@ -1937,23 +2159,14 @@ export class StudioEngine {
         return;
       }
 
-      const isObjPen = this.objMode;
-      if (!isObjPen) {
-        this.pushUndo({
-          kind: 'layer',
-          f: this.fi,
-          l: this.li,
-          d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
-          b: snapObjs(L),
-        });
-      } else if (this.liveC) {
+      if (this.liveC) {
         this.liveC.style.opacity = String(st.alpha);
+        this.liveC.getContext('2d')!.clearRect(0, 0, this.W, this.H);
       }
-      const target = isObjPen ? this.liveC! : L;
-      const g = target.getContext('2d')!;
+      const g = this.liveC!.getContext('2d')!;
       const drawAt = (pt: Point) => {
         g.save();
-        g.globalAlpha = isObjPen ? 1 : st.alpha;
+        g.globalAlpha = 1;
         if (st.brush === 'round') {
           g.fillStyle = this.color;
           paintDot(g, pt, w);
@@ -2063,7 +2276,10 @@ export class StudioEngine {
     }
 
     if (!this.drag) {
-      if (this.tool === 'pen' || this.tool === 'eraser') this.drawUI();
+      if (this.tool === 'pen' || this.tool === 'eraser' || (this.tool === 'curve' && this.curveAnchors.length > 0)) {
+        this.drawUI();
+      }
+      this.updateHoverCursor(rawP, e.pointerType);
       return;
     }
 
@@ -2104,7 +2320,8 @@ export class StudioEngine {
     if (this.drag.mode === 'tr' && this.floatSel && this.drag.start) {
       const s = this.floatSel;
       const st = this.drag.start;
-      if (this.drag.h === 'move') {
+      const h = this.drag.h || 'move';
+      if (h === 'move') {
         let nx = st.cx + p.x - this.drag.p0.x;
         let ny = st.cy + p.y - this.drag.p0.y;
         this.activeSnapLines = {};
@@ -2116,7 +2333,7 @@ export class StudioEngine {
         }
         s.cx = nx;
         s.cy = ny;
-      } else if (this.drag.h === 'rot') {
+      } else if (h === 'rot') {
         let ang = st.rot + Math.atan2(p.y - s.cy, p.x - s.cx) - this.drag.a0;
         if (e.shiftKey) ang = (Math.round((ang * 12) / Math.PI) * Math.PI) / 12;
         this.setFloatPos(s, st.cx, st.cy, st.sx, st.sy, ang);
@@ -2127,21 +2344,67 @@ export class StudioEngine {
         const dy = p.y - st.cy;
         const u = dx * c + dy * sn;
         const v = -dx * sn + dy * c;
-        let sx = (2 * Math.abs(u)) / s.w;
-        let sy = (2 * Math.abs(v)) / s.h;
-        if (e.shiftKey) {
-          const k = Math.max(sx / Math.abs(st.sx), sy / Math.abs(st.sy));
-          sx = Math.abs(st.sx) * k;
-          sy = Math.abs(st.sy) * k;
-        }
-        this.setFloatPos(
-          s,
-          st.cx,
-          st.cy,
-          Math.max(0.05, sx) * Math.sign(st.sx || 1),
-          Math.max(0.05, sy) * Math.sign(st.sy || 1),
-          st.rot,
+        const pad = this.floatPad(s);
+        const baseW = (st.w || s.w) + pad * 2;
+        const baseH = (st.h || s.h) + pad * 2;
+        const hw0 = (baseW * Math.abs(st.sx)) / 2;
+        const hh0 = (baseH * Math.abs(st.sy)) / 2;
+        const minSize = Math.max(
+          4,
+          s.shape ? (s.shape.stroke !== false || s.shape.t === 'line' ? s.shape.size + 2 : 6) : 6,
         );
+
+        let L = -hw0;
+        let R = hw0;
+        let T = -hh0;
+        let B = hh0;
+
+        const isLeft = h === 'lm' || h === 'tl' || h === 'bl';
+        const isRight = h === 'mr' || h === 'tr' || h === 'br';
+        const isTop = h === 'tm' || h === 'tl' || h === 'tr';
+        const isBottom = h === 'bm' || h === 'bl' || h === 'br';
+
+        if (isLeft) L = Math.min(R - minSize, u);
+        if (isRight) R = Math.max(L + minSize, u);
+        if (isTop) T = Math.min(B - minSize, v);
+        if (isBottom) B = Math.max(T + minSize, v);
+
+        // Proportional resize only on corner ("angle") handles when holding Shift
+        if (e.shiftKey && (isLeft || isRight) && (isTop || isBottom)) {
+          const aspect = hw0 / Math.max(1, hh0);
+          let nw = R - L;
+          let nh = B - T;
+          if (nw / Math.max(1, nh) > aspect) {
+            nh = Math.max(minSize, nw / aspect);
+            nw = nh * aspect;
+          } else {
+            nw = Math.max(minSize, nh * aspect);
+            nh = nw / aspect;
+          }
+          if (isLeft) L = R - nw;
+          else R = L + nw;
+          if (isTop) T = B - nh;
+          else B = T + nh;
+        }
+
+        const du = (L + R) / 2;
+        const dv = (T + B) / 2;
+        const ncx = st.cx + du * c - dv * sn;
+        const ncy = st.cy + du * sn + dv * c;
+        const newW = Math.max(minSize, R - L);
+        const newH = Math.max(minSize, B - T);
+
+        if (s.shape && this.drag.startShape && !s.kids) {
+          this.resizeFloatShape(s, this.drag.startShape, st, ncx, ncy, newW, newH);
+        } else {
+          const totalBaseW = Math.max(2, s.w + pad * 2);
+          const totalBaseH = Math.max(2, s.h + pad * 2);
+          s.cx = ncx;
+          s.cy = ncy;
+          s.sx = Math.max(0.05, newW / totalBaseW) * Math.sign(st.sx || 1);
+          s.sy = Math.max(0.05, newH / totalBaseH) * Math.sign(st.sy || 1);
+          s.rot = st.rot;
+        }
       }
       this.render();
       this.emit();
@@ -2162,7 +2425,7 @@ export class StudioEngine {
         const st = this.curToolState();
         const drawSeg = (aPt: Point, bPt: Point) => {
           g.save();
-          g.globalAlpha = st.alpha;
+          g.globalAlpha = this.drag!.mode === 'eraser' ? st.alpha : 1;
           if (this.drag!.mode === 'eraser' || st.brush === 'round') {
             g.strokeStyle = this.drag!.mode === 'eraser' ? '#e8472f' : this.color;
             g.fillStyle = this.color;
@@ -2205,12 +2468,10 @@ export class StudioEngine {
         return;
       }
 
-      const isObjPen = this.objMode;
-      const target = isObjPen ? this.liveC! : this.curL();
-      const g = target.getContext('2d')!;
+      const g = this.liveC!.getContext('2d')!;
       const paintBoth = (pA: Point, pB: Point) => {
         g.save();
-        g.globalAlpha = isObjPen ? 1 : st.alpha;
+        g.globalAlpha = 1;
         if (st.brush === 'round') {
           g.strokeStyle = this.color;
           g.fillStyle = this.color;
@@ -2225,10 +2486,6 @@ export class StudioEngine {
         paintBoth({ x: this.W - this.drag.last.x, y: this.drag.last.y }, { x: this.W - n.x, y: n.y });
       }
       this.drag.last = n;
-      if (target !== this.liveC) {
-        (target as LayerCanvas)._d = 1;
-        this.render();
-      }
       return;
     }
 
@@ -2245,12 +2502,22 @@ export class StudioEngine {
             : { x: this.drag.p0.x + Math.sign(dx) * m, y: this.drag.p0.y + Math.sign(dy) * m };
       }
       this.drag.last = p;
-      if (this.liveC) this.liveC.style.opacity = this.objMode ? String(this.penState.alpha) : '1';
+      if (this.liveC) this.liveC.style.opacity = String(this.penState.alpha);
       const g = this.liveC!.getContext('2d')!;
       g.clearRect(0, 0, this.W, this.H);
       g.save();
-      g.globalAlpha = this.objMode ? 1 : this.penState.alpha;
-      paintShape(g, this.drag.mode, this.drag.p0, p, this.penState.size, this.color, this.fillShape);
+      g.globalAlpha = 1;
+      paintShape(
+        g,
+        this.drag.mode,
+        this.drag.p0,
+        p,
+        this.penState.size,
+        this.color,
+        this.fillShape,
+        this.fillColor,
+        this.outlineShape,
+      );
       if (this.symmetryOn) {
         paintShape(
           g,
@@ -2260,6 +2527,8 @@ export class StudioEngine {
           this.penState.size,
           this.color,
           this.fillShape,
+          this.fillColor,
+          this.outlineShape,
         );
       }
       g.restore();
@@ -2353,7 +2622,33 @@ export class StudioEngine {
 
     if (d.mode === 'tr') {
       this.activeSnapLines = {};
-      this.commitObjUndo();
+      if (this.floatSel && d.start && d.preObjs) {
+        const s = this.floatSel;
+        const changed =
+          Math.abs(s.cx - d.start.cx) > 0.25 ||
+          Math.abs(s.cy - d.start.cy) > 0.25 ||
+          Math.abs(s.sx - d.start.sx) > 0.002 ||
+          Math.abs(s.sy - d.start.sy) > 0.002 ||
+          Math.abs(s.rot - d.start.rot) > 0.002 ||
+          s.w !== d.start.w ||
+          s.h !== d.start.h;
+        if (changed) {
+          const L = s.frame.layers[s.li];
+          const fi = this.frames.indexOf(s.frame);
+          const postObjs = this.snapLayerWithFloat(L, s);
+          if (fi >= 0) {
+            this.pushUndo({
+              kind: 'objs',
+              f: fi,
+              l: s.li,
+              b: d.preObjs,
+              a: postObjs,
+            });
+          }
+          this.lastObjSnapshot = { c: L, objs: postObjs.map(cloneNode) };
+          this.floatDirty = false;
+        }
+      }
       this.render();
       this.dirty();
       this.emit();
@@ -2369,8 +2664,8 @@ export class StudioEngine {
         this.liveC!.getContext('2d')!.clearRect(0, 0, this.W, this.H);
         const L = this.curL();
         const st = this.curToolState();
-        if (d.mode === 'pen' && this.objMode && st.brush === 'round' && !this.symmetryOn) {
-          this.makeShapeObject('line', a, b, st.size, this.color, false);
+        if (d.mode === 'pen' && this.objMode && st.brush === 'round' && !this.symmetryOn && !this.penOutlineOn) {
+          this.makeShapeObject('line', a, b, st.size, this.color, false, this.fillColor, true);
         } else if (d.mode === 'pen' && this.objMode) {
           const g = this.liveC!.getContext('2d')!;
           g.save();
@@ -2441,12 +2736,10 @@ export class StudioEngine {
             );
           }
         } else {
-          const isObjPen = this.objMode;
-          const target = isObjPen ? this.liveC! : this.curL();
-          const tg = target.getContext('2d')!;
+          const tg = this.liveC!.getContext('2d')!;
           const paintTail = (pA: Point, pB: Point) => {
             tg.save();
-            tg.globalAlpha = isObjPen ? 1 : st.alpha;
+            tg.globalAlpha = 1;
             if (st.brush === 'round') {
               tg.strokeStyle = this.color;
               tg.fillStyle = this.color;
@@ -2460,16 +2753,35 @@ export class StudioEngine {
           if (this.symmetryOn) {
             paintTail({ x: this.W - d.last.x, y: d.last.y }, { x: this.W - d.rawLast.x, y: d.rawLast.y });
           }
-          if (target !== this.liveC) (target as LayerCanvas)._d = 1;
         }
       }
 
       if (d.mode === 'pen' && this.objMode) {
         this.liveToObject('Stroke');
-      } else {
-        if (d.mode === 'eraser') {
-          this.trimErasedObjects(this.curL());
+      } else if (d.mode === 'pen') {
+        const L = this.curL();
+        this.pushUndo({
+          kind: 'layer',
+          f: this.fi,
+          l: this.li,
+          d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
+          b: snapObjs(L),
+        });
+        if (this.liveC) {
+          const lg = L.getContext('2d')!;
+          lg.save();
+          lg.globalAlpha = st.alpha;
+          lg.drawImage(this.liveC, 0, 0);
+          lg.restore();
+          this.liveC.style.opacity = '1';
+          this.liveC.getContext('2d')!.clearRect(0, 0, this.W, this.H);
         }
+        L._d = 1;
+        this.dirty();
+        this.render();
+        this.emit();
+      } else {
+        this.trimErasedObjects(this.curL());
         this.dirty();
         this.render();
         this.emit();
@@ -2483,7 +2795,7 @@ export class StudioEngine {
       if (Math.hypot(d.last.x - d.p0.x, d.last.y - d.p0.y) < 1) return;
       if (this.objMode) {
         if (this.symmetryOn) {
-          this.makeShapeObject(d.mode, d.p0, d.last, this.penState.size, this.color, this.fillShape);
+          this.makeShapeObject(d.mode, d.p0, d.last, this.penState.size, this.color, this.fillShape, this.fillColor, this.outlineShape);
           this.makeShapeObject(
             d.mode,
             { x: this.W - d.p0.x, y: d.p0.y },
@@ -2491,9 +2803,11 @@ export class StudioEngine {
             this.penState.size,
             this.color,
             this.fillShape,
+            this.fillColor,
+            this.outlineShape,
           );
         } else {
-          this.makeShapeObject(d.mode, d.p0, d.last, this.penState.size, this.color, this.fillShape);
+          this.makeShapeObject(d.mode, d.p0, d.last, this.penState.size, this.color, this.fillShape, this.fillColor, this.outlineShape);
         }
       } else {
         const L = this.curL();
@@ -2507,7 +2821,17 @@ export class StudioEngine {
         const g = L.getContext('2d')!;
         g.save();
         g.globalAlpha = this.penState.alpha;
-        paintShape(g, d.mode, d.p0, d.last, this.penState.size, this.color, this.fillShape);
+        paintShape(
+          g,
+          d.mode,
+          d.p0,
+          d.last,
+          this.penState.size,
+          this.color,
+          this.fillShape,
+          this.fillColor,
+          this.outlineShape,
+        );
         if (this.symmetryOn) {
           paintShape(
             g,
@@ -2517,6 +2841,8 @@ export class StudioEngine {
             this.penState.size,
             this.color,
             this.fillShape,
+            this.fillColor,
+            this.outlineShape,
           );
         }
         g.restore();
@@ -2530,7 +2856,100 @@ export class StudioEngine {
 
   onStagePointerLeave(): void {
     this.hoverPt = null;
+    if (this.viewEl) this.viewEl.style.cursor = '';
     if (!this.drag) this.drawUI();
+  }
+
+  private updateHoverCursor(p: Point, pointerType?: string): void {
+    if (!this.viewEl) return;
+    let cursor = '';
+    if (this.playing) {
+      cursor = 'default';
+    } else if (this.panStart) {
+      cursor = 'grabbing';
+    } else if (this.spaceDown || this.tool === 'hand') {
+      cursor = 'grab';
+    } else if (this.floatSel) {
+      const h = this.hitHandle(p, this.floatSel, pointerType);
+      if (h === 'rot') {
+        cursor = 'grab';
+      } else if (h === 'move') {
+        cursor = 'move';
+      } else if (h) {
+        const baseDeg: Record<string, number> = {
+          mr: 0,
+          lm: 0,
+          br: 45,
+          tl: 45,
+          bm: 90,
+          tm: 90,
+          bl: 135,
+          tr: 135,
+        };
+        const rotDeg = ((this.floatSel.rot || 0) * 180) / Math.PI;
+        const deg = (((baseDeg[h] ?? 0) + rotDeg) % 180 + 180) % 180;
+        const bucket = Math.round(deg / 45) % 4;
+        cursor = bucket === 0 ? 'ew-resize' : bucket === 1 ? 'nwse-resize' : bucket === 2 ? 'ns-resize' : 'nesw-resize';
+      }
+    }
+    if (!cursor && this.tool === 'sel') {
+      const f = this.curF();
+      cursor = f && f.layers[this.li] && this.hitObjects(f.layers[this.li], p) ? 'move' : 'default';
+    } else if (!cursor) {
+      cursor = 'crosshair';
+    }
+    if (this.viewEl.style.cursor !== cursor) {
+      this.viewEl.style.cursor = cursor;
+    }
+  }
+
+  private resizeFloatShape(
+    s: FloatingSelection,
+    startShape: ShapeSpec,
+    st: { cx: number; cy: number; sx: number; sy: number; rot: number; w?: number; h?: number },
+    ncx: number,
+    ncy: number,
+    newW: number,
+    newH: number,
+  ): void {
+    const sh: ShapeSpec = Object.assign({}, startShape, {
+      a: Object.assign({}, startShape.a),
+      b: Object.assign({}, startShape.b),
+    });
+    const strokeOn = sh.t === 'line' ? true : sh.stroke !== false || !sh.fill;
+    const strokePad = strokeOn ? Math.max(1, sh.size) : 0;
+    if (sh.t === 'rect' || sh.t === 'ellipse') {
+      const gw = Math.max(2, newW - strokePad);
+      const gh = Math.max(2, newH - strokePad);
+      sh.a = { x: -gw / 2, y: -gh / 2 };
+      sh.b = { x: gw / 2, y: gh / 2 };
+    } else {
+      const dx0 = sh.b.x - sh.a.x;
+      const dy0 = sh.b.y - sh.a.y;
+      const stVisW = (st.w || s.w) * Math.abs(st.sx || 1);
+      const stVisH = (st.h || s.h) * Math.abs(st.sy || 1);
+      const baseW = Math.max(2, stVisW - strokePad);
+      const baseH = Math.max(2, stVisH - strokePad);
+      const newSpanW = Math.max(2, newW - strokePad);
+      const newSpanH = Math.max(2, newH - strokePad);
+      let dx = Math.abs(dx0) < 0.5 ? 0 : dx0 * (newSpanW / baseW);
+      const dy = Math.abs(dy0) < 0.5 ? 0 : dy0 * (newSpanH / baseH);
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) dx = newSpanW;
+      sh.a = { x: -dx / 2, y: -dy / 2 };
+      sh.b = { x: dx / 2, y: dy / 2 };
+    }
+    const res = renderShapeToBitmap(sh);
+    if (!res) return;
+    s.shape = sh;
+    s.bmp = res.bmp;
+    s.w = res.w;
+    s.h = res.h;
+    s._outCache = null;
+    s.cx = ncx;
+    s.cy = ncy;
+    s.sx = Math.sign(st.sx || 1);
+    s.sy = Math.sign(st.sy || 1);
+    s.rot = st.rot;
   }
 
   private pressScale(p: number): number {
@@ -2579,6 +2998,7 @@ export class StudioEngine {
       }
     }
     if (x1 < 0) {
+      disposeCanvas(T);
       this.toast('Area is already this color');
       return;
     }
@@ -2598,6 +3018,7 @@ export class StudioEngine {
         }
       }
     }
+    disposeCanvas(T);
     const bmp = document.createElement('canvas');
     bmp.width = w;
     bmp.height = h;
@@ -2659,6 +3080,17 @@ export class StudioEngine {
       for (const o of objs) {
         const b = nodeBounds(o);
         if (b.x1 < sx0 || b.x0 > sx1 || b.y1 < sy0 || b.y0 > sy1) continue;
+        if (o.outline && o.outline.width > 0) {
+          const rb = getNodeRenderBitmap(o);
+          o.bmp = cloneCanvas(rb.bmp);
+          o.w = rb.w;
+          o.h = rb.h;
+          o.outline = null;
+          o._outCache = null;
+        } else if (o.bmp._shared || !this.touchedEraseIds.has(o.id)) {
+          o.bmp = cloneCanvas(o.bmp);
+        }
+        delete o.bmp._url;
         const bg = o.bmp.getContext('2d')!;
         bg.save();
         bg.globalCompositeOperation = 'destination-out';
@@ -2673,6 +3105,7 @@ export class StudioEngine {
         bg.restore();
         o.shape = null;
         o.textSpec = null;
+        o._outCache = null;
         o.kids = null;
         this.touchedEraseIds.add(o.id);
       }
@@ -2749,8 +3182,13 @@ export class StudioEngine {
     const t = trimBitmap(this.liveC!);
     this.liveC!.getContext('2d')!.clearRect(0, 0, this.W, this.H);
     if (!t) return;
+    const outline =
+      (name === 'Stroke' || name === 'Curve') && this.penOutlineOn && this.penOutlineWidth > 0
+        ? { color: this.penOutlineColor, width: this.penOutlineWidth }
+        : null;
     this.addObject(name || 'Stroke', t.c, t.x0 + t.c.width / 2, t.y0 + t.c.height / 2, {
       alpha: this.penState.alpha,
+      outline,
     });
   }
 
@@ -2761,17 +3199,29 @@ export class StudioEngine {
     size: number,
     color: string,
     fill: boolean,
+    fillColor = this.fillColor,
+    stroke = this.outlineShape,
   ): void {
-    paintShape(this.liveC!.getContext('2d')!, t, a, b, size, color, fill);
-    const tr = trimBitmap(this.liveC!);
-    this.liveC!.getContext('2d')!.clearRect(0, 0, this.W, this.H);
-    if (!tr) return;
-    const cx0 = tr.x0 + tr.c.width / 2;
-    const cy0 = tr.y0 + tr.c.height / 2;
+    const mx = (a.x + b.x) / 2;
+    const my = (a.y + b.y) / 2;
+    const sh: ShapeSpec = {
+      t,
+      a: { x: a.x - mx, y: a.y - my },
+      b: { x: b.x - mx, y: b.y - my },
+      size,
+      color,
+      fill,
+      fillColor,
+      stroke: t === 'line' ? true : stroke || !fill,
+      cx0: mx,
+      cy0: my,
+    };
+    const res = renderShapeToBitmap(sh);
+    if (!res) return;
     const label = t === 'line' ? 'Line' : t === 'rect' ? 'Rectangle' : 'Ellipse';
-    this.addObject(label, tr.c, cx0, cy0, {
+    this.addObject(label, res.bmp, mx + res.cx0, my + res.cy0, {
       alpha: this.penState.alpha,
-      shape: { t, a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y }, size, color, fill, cx0, cy0 },
+      shape: sh,
     });
   }
 
@@ -2865,12 +3315,14 @@ export class StudioEngine {
         objectName: n.name,
         shape: n.shape || null,
         textSpec: n.textSpec || null,
+        outline: n.outline || null,
         kids: n.kids || null,
         bx: n.bx || 0,
         by: n.by || 0,
         temp: !!n.temp,
         zi,
       });
+      this.floatDirty = false;
       return true;
     }
     const zi = a.indexOf(hits[0]);
@@ -2888,6 +3340,7 @@ export class StudioEngine {
       temp: true,
       zi,
     });
+    this.floatDirty = false;
     return true;
   }
 
@@ -2916,7 +3369,10 @@ export class StudioEngine {
         if (pointInPoly({ x, y }, pts) && d[(y * this.W + x) * 4 + 3] > 24) seeds.push(y * this.W + x);
       }
     }
-    if (!seeds.length) return;
+    if (!seeds.length) {
+      this.toast('Nothing found inside selection');
+      return;
+    }
     const m = buildColorFamilyMask(d, seeds, this.W, this.H);
     if (m) this.liftMask(m, false);
   }
@@ -2935,7 +3391,10 @@ export class StudioEngine {
         if (d[(y * this.W + x) * 4 + 3] > 24) seeds.push(y * this.W + x);
       }
     }
-    if (!seeds.length) return;
+    if (!seeds.length) {
+      this.toast('Nothing found inside selection');
+      return;
+    }
     const m = buildColorFamilyMask(d, seeds, this.W, this.H);
     if (m) this.liftMask(m, false);
   }
@@ -2996,17 +3455,23 @@ export class StudioEngine {
 
   private pickAt(p: Point): void {
     if (!this.compC) return;
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    if (x < 0 || y < 0 || x >= this.W || y >= this.H) {
+      this.toast('Click inside the canvas to pick a color');
+      return;
+    }
     this.render();
-    const x = clamp(Math.floor(p.x), 0, this.W - 1);
-    const y = clamp(Math.floor(p.y), 0, this.H - 1);
     const d = this.compC.getContext('2d')!.getImageData(x, y, 1, 1).data;
     if (d[3]) {
       const hex = '#' + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
       this.setColor(hex);
+      this.toast(`Picked ${hex}`);
     } else if (this.paperC && this.paperBg !== 'checker') {
       const pd = this.paperC.getContext('2d')!.getImageData(x, y, 1, 1).data;
       const hex = '#' + [pd[0], pd[1], pd[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
       this.setColor(hex);
+      this.toast(`Picked ${hex}`);
     } else {
       this.toast('Transparent pixel — no color picked');
     }
@@ -3057,6 +3522,26 @@ export class StudioEngine {
 
   setFillShape(v: boolean): void {
     this.fillShape = v;
+    if (!v && !this.outlineShape) this.outlineShape = true;
+    this.emit();
+  }
+
+  setFillColor(c: string): void {
+    if (!isValidHex(c)) return;
+    this.fillColor = c.toLowerCase();
+    this.emit();
+  }
+
+  setOutlineShape(v: boolean): void {
+    this.outlineShape = v;
+    if (!v && !this.fillShape) this.fillShape = true;
+    this.emit();
+  }
+
+  setPenOutline(patch: { on?: boolean; color?: string; width?: number }): void {
+    if (patch.on != null) this.penOutlineOn = patch.on;
+    if (patch.color != null && isValidHex(patch.color)) this.penOutlineColor = patch.color.toLowerCase();
+    if (patch.width != null) this.penOutlineWidth = clamp(Math.round(patch.width), 1, 24);
     this.emit();
   }
 
@@ -3107,6 +3592,7 @@ export class StudioEngine {
   setSelectionName(name: string): void {
     if (!this.floatSel) return;
     this.floatSel.objectName = name.trim() || 'Object';
+    this.floatDirty = true;
     this.emit();
   }
 
@@ -3114,6 +3600,7 @@ export class StudioEngine {
     if (!this.floatSel) return;
     this.promoteFloatToObjectLayer(this.floatSel);
     this.floatSel.alpha = clamp(pct, 5, 100) / 100;
+    this.floatDirty = true;
     this.render();
     this.dirty();
     this.emit();
@@ -3125,9 +3612,19 @@ export class StudioEngine {
     this.promoteFloatToObjectLayer(s);
     if (box.x != null) s.cx = box.x;
     if (box.y != null) s.cy = box.y;
-    if (box.w != null) s.sx = Math.max(0.05, box.w / s.w) * Math.sign(s.sx || 1);
-    if (box.h != null) s.sy = Math.max(0.05, box.h / s.h) * Math.sign(s.sy || 1);
     if (box.rotDeg != null) s.rot = (box.rotDeg * Math.PI) / 180;
+    if (box.w != null || box.h != null) {
+      const targetW = box.w != null ? Math.max(4, box.w) : Math.max(4, s.w * Math.abs(s.sx));
+      const targetH = box.h != null ? Math.max(4, box.h) : Math.max(4, s.h * Math.abs(s.sy));
+      if (s.shape && !s.kids) {
+        const snapSh = Object.assign({}, s.shape, { a: Object.assign({}, s.shape.a), b: Object.assign({}, s.shape.b) });
+        this.resizeFloatShape(s, snapSh, { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, w: s.w, h: s.h }, s.cx, s.cy, targetW, targetH);
+      } else {
+        if (box.w != null) s.sx = Math.max(0.05, box.w / s.w) * Math.sign(s.sx || 1);
+        if (box.h != null) s.sy = Math.max(0.05, box.h / s.h) * Math.sign(s.sy || 1);
+      }
+    }
+    this.floatDirty = true;
     this.render();
     this.dirty();
     this.emit();
@@ -3139,6 +3636,7 @@ export class StudioEngine {
     this.promoteFloatToObjectLayer(s);
     if (axis === 'h') this.setFloatPos(s, s.cx, s.cy, -s.sx, s.sy, s.rot);
     else this.setFloatPos(s, s.cx, s.cy, s.sx, -s.sy, s.rot);
+    this.floatDirty = true;
     this.render();
     this.dirty();
     this.emit();
@@ -3148,51 +3646,124 @@ export class StudioEngine {
     const s = this.floatSel;
     if (!s || !isValidHex(hex)) return;
     this.promoteFloatToObjectLayer(s);
-    if (s.shape && s.sx === 1 && s.sy === 1 && !s.rot) {
+    if (s.shape && !s.kids) {
       s.shape.color = hex;
+      this.floatDirty = true;
       this.redrawFloatShape();
       return;
     }
-    if (s.kids && s.kids.length) {
-      s.kids = s.kids.map((k) => Object.assign({}, k, { bmp: recolorCanvas(k.bmp, hex) }));
+    if (s.textSpec && !s.kids) {
+      s.textSpec.color = hex;
+      const rendered = renderTextToBitmap(s.textSpec);
+      if (rendered) {
+        s.bmp = rendered.bmp;
+        s.w = rendered.w;
+        s.h = rendered.h;
+        s._outCache = null;
+      }
+    } else if (s.kids && s.kids.length) {
+      s.kids = s.kids.map((k) => Object.assign({}, k, { bmp: recolorCanvas(k.bmp, hex), _outCache: null }));
       const g = makeGroupNode(s.kids, !!s.temp, this.W, this.H);
       s.bmp = g.bmp;
+      s._outCache = null;
     } else {
       s.bmp = recolorCanvas(s.bmp, hex);
-      if (s.textSpec) s.textSpec.color = hex;
+      s._outCache = null;
     }
+    this.floatDirty = true;
     this.render();
     this.dirty();
     this.emit();
   }
 
-  setSelectionShape(patch: { size?: number; fill?: boolean }): void {
+  setSelectionShape(patch: {
+    size?: number;
+    fill?: boolean;
+    stroke?: boolean;
+    color?: string;
+    fillColor?: string;
+  }): void {
     const s = this.floatSel;
     if (!s || !s.shape) return;
-    if (patch.size != null) s.shape.size = clamp(patch.size, 1, 80);
-    if (patch.fill != null) s.shape.fill = patch.fill;
+    this.promoteFloatToObjectLayer(s);
+    const sh = s.shape;
+    if (patch.size != null) sh.size = clamp(patch.size, 1, 80);
+    if (patch.color != null && isValidHex(patch.color)) sh.color = patch.color.toLowerCase();
+    if (patch.fillColor != null && isValidHex(patch.fillColor)) sh.fillColor = patch.fillColor.toLowerCase();
+    if (patch.fill != null) {
+      sh.fill = sh.t === 'line' ? false : patch.fill;
+      if (!sh.fill && sh.stroke === false) sh.stroke = true;
+    }
+    if (patch.stroke != null) {
+      sh.stroke = sh.t === 'line' ? true : patch.stroke;
+      if (sh.stroke === false && !sh.fill) sh.fill = true;
+    }
+    this.floatDirty = true;
     this.redrawFloatShape();
+  }
+
+  setSelectionOutline(patch: { on?: boolean; color?: string; width?: number }): void {
+    const s = this.floatSel;
+    if (!s) return;
+    if (s.shape && !s.kids) {
+      this.setSelectionShape({
+        stroke: patch.on,
+        color: patch.color,
+        size: patch.width,
+      });
+      return;
+    }
+    this.promoteFloatToObjectLayer(s);
+    if (s.textSpec && !s.kids) {
+      const sp = s.textSpec;
+      if (patch.on === false) {
+        sp.outlineWidth = 0;
+      } else {
+        sp.outlineWidth = clamp(Math.round(patch.width ?? sp.outlineWidth ?? 3), 1, 24);
+        if (patch.color && isValidHex(patch.color)) sp.outlineColor = patch.color.toLowerCase();
+        else if (!sp.outlineColor) sp.outlineColor = '#1b1f2a';
+      }
+      const rendered = renderTextToBitmap(sp);
+      if (rendered) {
+        s.bmp = rendered.bmp;
+        s.w = rendered.w;
+        s.h = rendered.h;
+        s._outCache = null;
+      }
+      this.floatDirty = true;
+      this.render();
+      this.dirty();
+      this.emit();
+      return;
+    }
+    if (patch.on === false) {
+      s.outline = null;
+    } else {
+      const curColor = s.outline?.color || this.penOutlineColor || '#1b1f2a';
+      const curWidth = s.outline?.width || this.penOutlineWidth || 3;
+      s.outline = {
+        color: patch.color && isValidHex(patch.color) ? patch.color.toLowerCase() : curColor,
+        width: clamp(Math.round(patch.width ?? curWidth), 1, 24),
+      };
+    }
+    s._outCache = null;
+    this.floatDirty = true;
+    this.render();
+    this.dirty();
+    this.emit();
   }
 
   private redrawFloatShape(): void {
     const s = this.floatSel;
     if (!s || !s.shape) return;
-    const sh = s.shape;
-    const g = this.liveC!.getContext('2d')!;
-    g.clearRect(0, 0, this.W, this.H);
-    paintShape(g, sh.t, sh.a, sh.b, sh.size, sh.color, sh.fill);
-    const tr = trimBitmap(this.liveC!);
-    g.clearRect(0, 0, this.W, this.H);
-    if (!tr) return;
-    const cx1 = tr.x0 + tr.c.width / 2;
-    const cy1 = tr.y0 + tr.c.height / 2;
-    s.cx += cx1 - sh.cx0;
-    s.cy += cy1 - sh.cy0;
-    sh.cx0 = cx1;
-    sh.cy0 = cy1;
-    s.bmp = tr.c;
-    s.w = tr.c.width;
-    s.h = tr.c.height;
+    const res = renderShapeToBitmap(s.shape);
+    if (!res) return;
+    s.shape.cx0 = res.cx0;
+    s.shape.cy0 = res.cy0;
+    s.bmp = res.bmp;
+    s.w = res.w;
+    s.h = res.h;
+    s._outCache = null;
     this.render();
     this.dirty();
     this.emit();
@@ -3202,9 +3773,18 @@ export class StudioEngine {
     const s = this.floatSel;
     if (!s) return;
     this.promoteFloatToObjectLayer(s);
-    if (s.shape && s.sx === 1 && s.sy === 1 && !s.rot) {
+    this.floatDirty = true;
+    if (s.shape && !s.kids) {
       s.shape.size = clamp(s.shape.size + dir * 2, 1, 80);
       this.redrawFloatShape();
+      return;
+    }
+    if (s.outline && s.outline.width > 0) {
+      s.outline.width = clamp(s.outline.width + dir * 2, 1, 24);
+      s._outCache = null;
+      this.render();
+      this.dirty();
+      this.emit();
       return;
     }
     s.bmp = adjustThickness(s.bmp, dir);
@@ -3212,6 +3792,7 @@ export class StudioEngine {
     s.h = s.bmp.height;
     s.shape = null;
     s.kids = null;
+    s._outCache = null;
     this.render();
     this.dirty();
     this.emit();
@@ -3288,6 +3869,7 @@ export class StudioEngine {
     else if (dir === 'forward') s.zi = Math.min(objs.length, cur + 1);
     else if (dir === 'backward') s.zi = Math.max(0, cur - 1);
     else s.zi = 0;
+    this.floatDirty = true;
     this.render();
     this.dirty();
     this.emit();
@@ -3309,6 +3891,7 @@ export class StudioEngine {
     else if (mode === 'top') s.cy = ry;
     else if (mode === 'centerY') s.cy = this.H / 2;
     else s.cy = this.H - ry;
+    this.floatDirty = true;
     this.render();
     this.dirty();
     this.emit();
@@ -3319,8 +3902,10 @@ export class StudioEngine {
     if (!s) return;
     this.selClip = Object.assign({}, s, {
       bmp: cloneCanvas(s.bmp),
-      shape: s.shape ? Object.assign({}, s.shape) : null,
+      shape: s.shape ? Object.assign({}, s.shape, { a: Object.assign({}, s.shape.a), b: Object.assign({}, s.shape.b) }) : null,
       textSpec: s.textSpec ? Object.assign({}, s.textSpec) : null,
+      outline: s.outline ? Object.assign({}, s.outline) : null,
+      _outCache: null,
       kids: s.kids ? s.kids.map(cloneNode) : null,
     });
     this.emit();
@@ -3340,8 +3925,9 @@ export class StudioEngine {
       alpha: o.alpha,
       objectId: nextOid(),
       objectName: o.objectName || 'Object',
-      shape: o.shape ? Object.assign({}, o.shape) : null,
+      shape: o.shape ? Object.assign({}, o.shape, { a: Object.assign({}, o.shape.a), b: Object.assign({}, o.shape.b) }) : null,
       textSpec: o.textSpec ? Object.assign({}, o.textSpec) : null,
+      outline: o.outline ? Object.assign({}, o.outline) : null,
       kids: o.kids ? o.kids.map(cloneNode) : null,
       bx: o.bx || 0,
       by: o.by || 0,
@@ -3500,21 +4086,24 @@ export class StudioEngine {
       const cp2y = curr.hy != null ? curr.y * 2 - curr.hy : curr.y;
       g.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, curr.x, curr.y);
     }
-    if (closePreview && anchors.length > 2 && this.hoverPt && this.tool === 'curve' && !this.curveDraggingHandle) {
+    if (anchors.length >= 2 && (this.outlineShape || !this.fillShape)) {
+      g.stroke();
+    }
+    if (closePreview && anchors.length >= 1 && this.hoverPt && this.tool === 'curve' && !this.curveDraggingHandle) {
       const last = anchors[anchors.length - 1];
       const cp1x = last.hx ?? last.x;
       const cp1y = last.hy ?? last.y;
+      const snapStart =
+        anchors.length >= 3 && Math.hypot(this.hoverPt.x - anchors[0].x, this.hoverPt.y - anchors[0].y) <= 12 / this.zoom;
+      const targetPt = snapStart ? anchors[0] : this.hoverPt;
       g.save();
-      g.stroke();
       g.setLineDash([5, 4]);
-      g.globalAlpha = 0.55;
+      g.globalAlpha = 0.65;
       g.beginPath();
       g.moveTo(last.x, last.y);
-      g.quadraticCurveTo(cp1x, cp1y, this.hoverPt.x, this.hoverPt.y);
+      g.quadraticCurveTo(cp1x, cp1y, targetPt.x, targetPt.y);
       g.stroke();
       g.restore();
-    } else {
-      g.stroke();
     }
     g.restore();
   }
@@ -3546,7 +4135,8 @@ export class StudioEngine {
         const cp2y = curr.hy != null ? curr.y * 2 - curr.hy : curr.y;
         g.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, curr.x, curr.y);
       }
-      if (closePath && list.length >= 3) {
+      const closed = closePath && list.length >= 3;
+      if (closed) {
         const prev = list[list.length - 1];
         const curr = list[0];
         const cp1x = prev.hx ?? prev.x;
@@ -3556,11 +4146,13 @@ export class StudioEngine {
         g.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, curr.x, curr.y);
         g.closePath();
         if (this.fillShape) {
-          g.fillStyle = this.color;
+          g.fillStyle = this.fillColor;
           g.fill();
         }
       }
-      g.stroke();
+      if (!closed || this.outlineShape || !this.fillShape) {
+        g.stroke();
+      }
       g.restore();
     };
 
@@ -3586,6 +4178,7 @@ export class StudioEngine {
         f: this.fi,
         l: this.li,
         d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
+        b: snapObjs(L),
       });
       L.getContext('2d')!.drawImage(this.liveC!, 0, 0);
       L._d = 1;
@@ -3642,6 +4235,8 @@ export class StudioEngine {
       });
     }
     const baseNode = (L._objs || []).find((o) => o.id === objId) || node;
+    const sx0 = a.w && baseNode.w ? (a.w * a.sx) / baseNode.w : a.sx;
+    const sy0 = a.h && baseNode.h ? (a.h * a.sy) / baseNode.h : a.sy;
     for (let k = 0; k <= n; k++) {
       const u = ez(k / n);
       let cx = a.cx + (b.cx - a.cx) * u;
@@ -3654,8 +4249,8 @@ export class StudioEngine {
       const tr = {
         cx,
         cy,
-        sx: a.sx + (b.sx - a.sx) * u,
-        sy: a.sy + (b.sy - a.sy) * u,
+        sx: sx0 + (b.sx - sx0) * u,
+        sy: sy0 + (b.sy - sy0) * u,
         rot: a.rot + (b.rot - a.rot) * u,
       };
       const f = this.frames[fromFi + k];
@@ -3763,7 +4358,8 @@ export class StudioEngine {
     }
     this.commitFloat();
     this.saveStructUndo();
-    f.layers.splice(this.li, 1);
+    const [removedLayer] = f.layers.splice(this.li, 1);
+    disposeLayer(removedLayer);
     f.meta.splice(this.li, 1);
     if (this.soloLi === this.li) this.soloLi = null;
     else if (this.soloLi != null && this.soloLi > this.li) this.soloLi -= 1;
@@ -3834,6 +4430,7 @@ export class StudioEngine {
       lg.globalAlpha = upperMeta.opacity == null ? 1 : upperMeta.opacity;
       lg.drawImage(tmp, 0, 0);
       lg.restore();
+      disposeCanvas(tmp);
       lower._d = 1;
     } else if (upper._objs && upper._objs.length) {
       const dest = objsOf(lower);
@@ -3841,7 +4438,8 @@ export class StudioEngine {
       lower._d = 1;
     }
 
-    f.layers.splice(idx, 1);
+    const [removedUpper] = f.layers.splice(idx, 1);
+    disposeLayer(removedUpper);
     f.meta.splice(idx, 1);
     this.soloLi = null;
     this.li = idx - 1;
@@ -4030,7 +4628,8 @@ export class StudioEngine {
     this.commitFloat();
     this.saveStructUndo();
     const idx = at == null ? this.fi : at;
-    this.frames.splice(idx, 1);
+    const [removed] = this.frames.splice(idx, 1);
+    disposeFrame(removed);
     if (this.fi >= this.frames.length) this.fi = this.frames.length - 1;
     if (this.li >= this.curF().layers.length) this.li = this.curF().layers.length - 1;
     this.clampLoopRange();
@@ -4047,7 +4646,13 @@ export class StudioEngine {
     }
     this.commitFloat();
     this.saveStructUndo();
-    this.frames = this.frames.filter((_, i) => !this.frameSel.has(i));
+    this.frames = this.frames.filter((f, i) => {
+      if (this.frameSel.has(i)) {
+        disposeFrame(f);
+        return false;
+      }
+      return true;
+    });
     this.frameSel.clear();
     this.frameSelMode = false;
     this.fi = clamp(this.fi, 0, this.frames.length - 1);
@@ -4116,7 +4721,9 @@ export class StudioEngine {
     if (!f) return;
     this.commitFloat();
     this.saveStructUndo();
+    const oldLayers = f.layers;
     f.layers = f.meta.map(() => makeCanvas(this.W, this.H));
+    oldLayers.forEach((L) => disposeLayer(L));
     this.render();
     this.dirty();
     this.emit();
@@ -4262,13 +4869,14 @@ export class StudioEngine {
     this.fxPreviewActive = applyFx;
     try {
       this.drawFrame(fr, frameIdx, tmp, !applyFx, null);
+      const sc = Math.min(cv.width / this.W, cv.height / this.H);
+      const dw = this.W * sc;
+      const dh = this.H * sc;
+      g.drawImage(tmp, (cv.width - dw) / 2, (cv.height - dh) / 2, dw, dh);
     } finally {
       this.fxPreviewActive = prevFlag;
+      disposeCanvas(tmp);
     }
-    const sc = Math.min(cv.width / this.W, cv.height / this.H);
-    const dw = this.W * sc;
-    const dh = this.H * sc;
-    g.drawImage(tmp, (cv.width - dw) / 2, (cv.height - dh) / 2, dw, dh);
   }
 
   setFrameFx(patch: Partial<FrameFx>): void {
@@ -4347,7 +4955,9 @@ export class StudioEngine {
     const tmp = makeCanvas(rw, rh);
     tmp.getContext('2d')!.drawImage(composite, rx, ry, rw, rh, 0, 0, rw, rh);
     const t = trimBitmap(tmp);
+    disposeCanvas(tmp);
     if (!t) {
+      disposeCanvas(composite);
       this.toast('That region is empty');
       return;
     }
@@ -4357,6 +4967,7 @@ export class StudioEngine {
     const base = makeCanvas(this.W, this.H);
     base.getContext('2d')!.drawImage(composite, 0, 0);
     base.getContext('2d')!.clearRect(rx, ry, rw, rh);
+    disposeCanvas(composite);
     const ez = EASE_MAP[p.ease] || EASE_MAP.inout;
     const fromFi = this.fi;
     while (this.frames.length <= fromFi + nFrames) {
@@ -4385,6 +4996,8 @@ export class StudioEngine {
       g.restore();
       dst._d = 1;
     }
+    disposeCanvas(base);
+    disposeCanvas(t.c);
     this.fi = fromFi + nFrames;
     this.render();
     this.dirty();
@@ -4756,7 +5369,9 @@ export class StudioEngine {
     this.saveStructUndo();
     const built = buildTemplate(t, this.W, this.H);
     if (replaceAll) {
+      const oldFrames = this.frames;
       this.frames = built;
+      oldFrames.forEach((f) => disposeFrame(f));
       this.fi = 0;
       this.li = Math.min(1, built[0].layers.length - 1);
       this.fps = t.fps;
@@ -4778,10 +5393,14 @@ export class StudioEngine {
     this.commitFloat();
     const built = buildTemplate(Object.assign({}, t, { n: t.pv + 1 }), this.W, this.H);
     const frame = built[built.length - 1];
-    if (!frame) return;
+    if (!frame) {
+      built.forEach((f) => disposeFrame(f));
+      return;
+    }
     const layerIdx = Math.min(frame.layers.length - 1, Math.max(0, t.subjectLayer ?? 0));
     const src = frame.layers[layerIdx];
     const tr = trimBitmap(src);
+    built.forEach((f) => disposeFrame(f));
     if (!tr) {
       this.toast('Nothing to drop from this template');
       return;
@@ -4796,6 +5415,7 @@ export class StudioEngine {
       const L = this.curL();
       this.pushUndo({ kind: 'layer', f: this.fi, l: this.li, d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H) });
       L.getContext('2d')!.drawImage(tr.c, tr.x0, tr.y0);
+      disposeCanvas(tr.c);
       L._d = 1;
       this.render();
       this.dirty();
@@ -4829,6 +5449,7 @@ export class StudioEngine {
       headSize: rig.headSize,
     });
     const tr = trimBitmap(c);
+    disposeCanvas(c);
     if (!tr) return null;
     return { bmp: tr.c, x0: tr.x0, y0: tr.y0 };
   }
@@ -4902,8 +5523,18 @@ export class StudioEngine {
     this.toast(`Tweened ${n + 1} frames`);
   }
 
-  private placeCharOn(f: FrameData, li: number, P: CharacterLook, po: Partial<CharacterPose>, x: number, y: number, sc: number, prop: { k: string; on: boolean; pg: number } | null): void {
-    const r = renderChar(P, po, sc);
+  private placeCharOn(
+    f: FrameData,
+    li: number,
+    P: CharacterLook,
+    po: Partial<CharacterPose>,
+    x: number,
+    y: number,
+    sc: number,
+    prop: { k: string; on: boolean; pg: number } | null,
+    charCache?: Map<string, RenderedChar>,
+  ): void {
+    const r = renderChar(P, po, sc, charCache);
     const dst = f.layers[li];
     const cx = x - r.ax + r.w / 2;
     const cy = y - r.ay + r.h / 2;
@@ -4923,10 +5554,12 @@ export class StudioEngine {
       });
     } else {
       dst.getContext('2d')!.drawImage(r.bmp, x - r.ax, y - r.ay);
+      dst._d = 1;
+      dst._blank = false;
     }
     if (prop && prop.k) {
       const pc = propCanvas(prop.k === 'radioon' ? 'radio' : prop.k, { on: prop.on, pg: prop.pg });
-      const info = charInfo(P, po);
+      const info = r.info;
       const px =
         prop.k === 'bookopen'
           ? x + ((info.wA[0] + info.wB[0]) / 2) * sc
@@ -4955,28 +5588,30 @@ export class StudioEngine {
         });
       } else {
         dst.getContext('2d')!.drawImage(pc, px - (pc.width * sc) / 2, py - (pc.height * sc) / 2, pc.width * sc, pc.height * sc);
+        dst._d = 1;
+        dst._blank = false;
       }
     }
-    dst._d = 1;
   }
 
   charPlace(P: CharacterLook, po: CharacterPose, x: number, y: number, sc: number, prop: { k: string; on: boolean; pg: number } | null): void {
     this.commitFloat();
     this.saveStructUndo();
     this.placeCharOn(this.curF(), this.li, P, po, x, y, sc, prop);
+    releaseCharScratch();
     this.render();
     this.dirty();
     this.emit();
     this.toast('Character placed');
   }
 
-  charTween(
+  async charTween(
     P: CharacterLook,
     A: { po: CharacterPose; x: number; y: number; s: number },
     B: { po: CharacterPose; x: number; y: number; s: number },
     n: number,
     ease: string,
-  ): void {
+  ): Promise<void> {
     this.commitFloat();
     this.saveStructUndo();
     const ez = CHAR_EASE[ease] || CHAR_EASE.inout;
@@ -4990,10 +5625,19 @@ export class StudioEngine {
         fx: null,
       });
     }
-    for (let i = 0; i <= n; i++) {
-      const t = ez(i / n);
-      const po = lerpPose(A.po, B.po, t);
-      this.placeCharOn(this.frames[startFi + i], this.li, P, po, lerp(A.x, B.x, t), lerp(A.y, B.y, t), lerp(A.s, B.s, t), null);
+    const charCache = new Map<string, RenderedChar>();
+    try {
+      for (let i = 0; i <= n; i++) {
+        const t = ez(i / n);
+        const po = lerpPose(A.po, B.po, t);
+        this.placeCharOn(this.frames[startFi + i], this.li, P, po, lerp(A.x, B.x, t), lerp(A.y, B.y, t), lerp(A.s, B.s, t), null, charCache);
+        if (i % 10 === 9 && i < n) {
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      }
+    } finally {
+      charCache.clear();
+      releaseCharScratch();
     }
     this.fi = startFi + n;
     this.render();
@@ -5002,7 +5646,7 @@ export class StudioEngine {
     this.toast(`Character tweened (${n + 1} frames)`);
   }
 
-  charWalk(P: CharacterLook, basePo: CharacterPose, x1: number, x2: number, y: number, sc: number, n: number, run: boolean): void {
+  async charWalk(P: CharacterLook, basePo: CharacterPose, x1: number, x2: number, y: number, sc: number, n: number, run: boolean): Promise<void> {
     this.commitFloat();
     this.saveStructUndo();
     const dir = x2 >= x1 ? 1 : -1;
@@ -5017,10 +5661,19 @@ export class StudioEngine {
         fx: null,
       });
     }
-    for (let i = 0; i <= n; i++) {
-      const u = i / n;
-      const po = Object.assign({}, POSE0, charWalkPose(u * cycles * Math.PI * 2, run, { dir, eyes: basePo.eyes, mouth: basePo.mouth }));
-      this.placeCharOn(this.frames[startFi + i], this.li, P, po, lerp(x1, x2, u), y, sc, null);
+    const charCache = new Map<string, RenderedChar>();
+    try {
+      for (let i = 0; i <= n; i++) {
+        const u = i / n;
+        const po = Object.assign({}, POSE0, charWalkPose(u * cycles * Math.PI * 2, run, { dir, eyes: basePo.eyes, mouth: basePo.mouth }));
+        this.placeCharOn(this.frames[startFi + i], this.li, P, po, lerp(x1, x2, u), y, sc, null, charCache);
+        if (i % 10 === 9 && i < n) {
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      }
+    } finally {
+      charCache.clear();
+      releaseCharScratch();
     }
     this.fi = startFi + n;
     this.render();
@@ -5031,7 +5684,6 @@ export class StudioEngine {
 
   async charBuildNightScene(P: CharacterLook, hold: number): Promise<void> {
     this.commitFloat();
-    this.saveStructUndo();
     const script = {
       fps: 12,
       background: 'nightroom',
@@ -5044,8 +5696,10 @@ export class StudioEngine {
         { do: 'read', sec: 6, pages: 2 },
       ],
     };
-    await this.buildFromScript(script, P, hold, false);
-    this.toast('Night-room scene built!');
+    const res = await this.buildFromScript(script, P, hold, false);
+    if (!res.cancelled) {
+      this.toast('Night-room scene built!');
+    }
   }
 
   async buildFromScript(
@@ -5055,8 +5709,14 @@ export class StudioEngine {
     replaceAll = true,
   ) {
     this.commitFloat();
-    this.saveStructUndo();
     const res = compileScript(script, P, { hold });
+    const total = res.shots.length;
+    if (!total) return Object.assign(res, { cancelled: false });
+
+    this.exportCancelled = false;
+    this.exportState = { label: 'Building Scene', pct: 0, detail: `Preparing backdrop…` };
+    this.emit();
+
     let bgImg: HTMLImageElement | null = null;
     if (res.bg === 'nightroom') {
       try {
@@ -5065,62 +5725,120 @@ export class StudioEngine {
         bgImg = null;
       }
     }
-    const newFrames: FrameData[] = res.shots.map((sh) => {
-      const bg = makeCanvas(this.W, this.H);
-      const ch = makeCanvas(this.W, this.H);
-      if (bgImg) {
-        bg.getContext('2d')!.drawImage(bgImg, 0, 0, this.W, this.H);
-      } else {
-        const g = bg.getContext('2d')!;
-        g.fillStyle = '#e7edf6';
-        g.fillRect(0, 0, this.W, this.H);
-      }
-      const f: FrameData = {
-        layers: [bg, ch],
-        meta: [
-          { name: 'Background', visible: true, opacity: 1 },
-          { name: 'Character', visible: true, opacity: 1 },
-        ],
-        hold: sh.hold || 1,
-        fx: null,
-      };
-      if (sh.po) {
-        this.placeCharOn(f, 1, P, sh.po, (sh.x / 960) * this.W, (sh.y / 540) * this.H, (sh.s * this.W) / 960, null);
-      }
-      if (sh.ex && sh.ex.length) {
-        sh.ex.forEach((ex) => {
-          const pc = propCanvas(ex.k);
-          const sc = ((ex.s || 1) * this.W) / 960;
-          const cx = (ex.x / 960) * this.W;
-          const cy = (ex.y / 540) * this.H;
-          if (this.objMode) {
-            objsOf(ch).push({
-              id: nextOid(),
-              name: CHAR_PROPS[ex.k] || ex.k,
-              bmp: pc,
-              w: pc.width,
-              h: pc.height,
-              cx,
-              cy,
-              sx: sc,
-              sy: sc,
-              rot: 0,
-              alpha: ex.a == null ? 1 : ex.a,
-            });
-          } else {
-            const cg = ch.getContext('2d')!;
-            cg.save();
-            cg.globalAlpha = ex.a == null ? 1 : ex.a;
-            cg.drawImage(pc, cx - (pc.width * sc) / 2, cy - (pc.height * sc) / 2, pc.width * sc, pc.height * sc);
-            cg.restore();
-          }
-        });
-      }
-      return f;
-    });
 
+    const sharedBg = document.createElement('canvas') as HTMLCanvasElement & { _shared?: boolean; _url?: string };
+    sharedBg.width = this.W;
+    sharedBg.height = this.H;
+    sharedBg._shared = true;
+    const sbg = sharedBg.getContext('2d')!;
+    if (bgImg) {
+      sbg.drawImage(bgImg, 0, 0, this.W, this.H);
+    } else {
+      sbg.fillStyle = '#e7edf6';
+      sbg.fillRect(0, 0, this.W, this.H);
+    }
+
+    const bgName = res.bg === 'nightroom' ? 'Night Room' : 'Backdrop';
+    const charCache = new Map<string, RenderedChar>();
+    const newFrames: FrameData[] = [];
+    let cancelled = false;
+
+    try {
+      const CHUNK = 8;
+      for (let i = 0; i < total; i++) {
+        if (this.exportCancelled) {
+          cancelled = true;
+          break;
+        }
+        const sh = res.shots[i];
+        const bg = makeCanvas(this.W, this.H);
+        const ch = makeCanvas(this.W, this.H);
+        bg._objs = [
+          {
+            id: nextOid(),
+            name: bgName,
+            bmp: sharedBg,
+            w: this.W,
+            h: this.H,
+            cx: this.W / 2,
+            cy: this.H / 2,
+            sx: 1,
+            sy: 1,
+            rot: 0,
+            alpha: 1,
+          },
+        ];
+        const f: FrameData = {
+          layers: [bg, ch],
+          meta: [
+            { name: 'Background', visible: true, opacity: 1 },
+            { name: 'Character', visible: true, opacity: 1 },
+          ],
+          hold: sh.hold || 1,
+          fx: null,
+        };
+        if (sh.po) {
+          this.placeCharOn(f, 1, P, sh.po, (sh.x / 960) * this.W, (sh.y / 540) * this.H, (sh.s * this.W) / 960, null, charCache);
+        }
+        if (sh.ex && sh.ex.length) {
+          sh.ex.forEach((ex) => {
+            const pc = propCanvas(ex.k);
+            const sc = ((ex.s || 1) * this.W) / 960;
+            const cx = (ex.x / 960) * this.W;
+            const cy = (ex.y / 540) * this.H;
+            if (this.objMode) {
+              objsOf(ch).push({
+                id: nextOid(),
+                name: CHAR_PROPS[ex.k] || ex.k,
+                bmp: pc,
+                w: pc.width,
+                h: pc.height,
+                cx,
+                cy,
+                sx: sc,
+                sy: sc,
+                rot: 0,
+                alpha: ex.a == null ? 1 : ex.a,
+              });
+            } else {
+              const cg = ch.getContext('2d')!;
+              cg.save();
+              cg.globalAlpha = ex.a == null ? 1 : ex.a;
+              cg.drawImage(pc, cx - (pc.width * sc) / 2, cy - (pc.height * sc) / 2, pc.width * sc, pc.height * sc);
+              cg.restore();
+              ch._d = 1;
+              ch._blank = false;
+            }
+          });
+        }
+        newFrames.push(f);
+        if ((i + 1) % CHUNK === 0 || i + 1 === total) {
+          this.exportState = {
+            label: 'Building Scene',
+            pct: Math.round(((i + 1) / total) * 100),
+            detail: `Frame ${i + 1} / ${total}`,
+          };
+          this.emit();
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      }
+    } finally {
+      charCache.clear();
+      releaseCharScratch();
+      this.exportState = null;
+    }
+
+    if (cancelled) {
+      newFrames.forEach((f) => disposeFrame(f));
+      this.emit();
+      return Object.assign(res, { cancelled: true });
+    }
+
+    this.saveStructUndo();
     if (replaceAll) {
+      const oldFrames = this.frames;
       this.frames = newFrames;
+      oldFrames.forEach((f) => disposeFrame(f));
       this.fi = 0;
       this.li = 1;
       this.fps = res.fps;
@@ -5132,7 +5850,7 @@ export class StudioEngine {
     this.render();
     this.dirty();
     this.emit();
-    return res;
+    return Object.assign(res, { cancelled: false });
   }
 
   // ---------- Import & Export ----------
@@ -5146,6 +5864,8 @@ export class StudioEngine {
       const k = Math.min((this.W * 0.8) / img.width, (this.H * 0.8) / img.height, 1);
       const c = makeCanvas(Math.max(2, Math.round(img.width * k)), Math.max(2, Math.round(img.height * k)));
       c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height);
+      c._blank = false;
+      c._d = 1;
       if (this.objMode) {
         this.makeFloat(c, this.W / 2, this.H / 2, { objectName: sorted[0].name.replace(/\.[^.]+$/, ''), _own: true });
         this.tool = 'sel';
@@ -5153,7 +5873,9 @@ export class StudioEngine {
         const L = this.curL();
         this.pushUndo({ kind: 'layer', f: this.fi, l: this.li, d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H) });
         L.getContext('2d')!.drawImage(c, (this.W - c.width) / 2, (this.H - c.height) / 2);
+        disposeCanvas(c);
         L._d = 1;
+        L._blank = false;
       }
       this.render();
       this.dirty();
@@ -5162,7 +5884,7 @@ export class StudioEngine {
       return;
     }
 
-    const { cap } = importCap(this.frames, this.W, this.H);
+    const { cap } = importCap(this.frames, this.W, this.H, this.totalUndoBytes());
     const list = sorted.slice(0, cap);
     const ref = this.curF();
     for (let i = 0; i < list.length; i++) {
@@ -5178,7 +5900,9 @@ export class StudioEngine {
       const dh = img.height * k;
       f.layers[this.li].getContext('2d')!.drawImage(img, (this.W - dw) / 2, (this.H - dh) / 2, dw, dh);
       f.layers[this.li]._d = 1;
+      f.layers[this.li]._blank = false;
       this.frames.splice(this.fi + 1 + i, 0, f);
+      if (i % 8 === 7) await new Promise((r) => setTimeout(r, 0));
     }
     this.fi++;
     this.render();
@@ -5198,7 +5922,7 @@ export class StudioEngine {
         v.onloadedmetadata = () => res();
         v.onerror = () => rej(new Error('Could not read video'));
       });
-      const ci = importCap(this.frames, this.W, this.H);
+      const ci = importCap(this.frames, this.W, this.H, this.totalUndoBytes());
       const choice = await this.onVideoDialog(
         {
           name: file.name,
@@ -5277,6 +6001,7 @@ export class StudioEngine {
     this.drawFrame(this.curF(), this.fi, c, false, this.paperExportHex(false));
     c.toBlob((b) => {
       if (b) triggerDownload(`${this.projName || 'frame'}_f${this.fi + 1}.png`, b);
+      disposeCanvas(c);
     }, 'image/png');
   }
 
@@ -5492,6 +6217,7 @@ export class StudioEngine {
       const dx = (nw - oldW) / 2;
       const dy = (nh - oldH) / 2;
       this.frames.forEach((f) => {
+        const oldLayers = f.layers;
         f.layers = f.layers.map((L) => {
           const nc = makeCanvas(nw, nh);
           const ng = nc.getContext('2d')!;
@@ -5509,8 +6235,10 @@ export class StudioEngine {
             });
           }
           nc._d = 1;
+          nc._blank = false;
           return nc;
         });
+        oldLayers.forEach((L) => disposeLayer(L));
       });
       this.W = nw;
       this.H = nh;
@@ -5588,6 +6316,10 @@ export class StudioEngine {
   private async applySerialized(d: SerializedProject, forceId?: string): Promise<void> {
     this.stop();
     this.resetTransientState();
+    this.clearHistory();
+    this.frames.forEach((f) => disposeFrame(f));
+    this.frames = [];
+    releaseCharScratch();
     this.W = d.w || 960;
     this.H = d.h || 540;
     this.paperBg = d.paperBg || 'white';
@@ -5601,11 +6333,9 @@ export class StudioEngine {
     this.audStartFrame = d.audStartFrame || 1;
     this.audVol = d.audVol == null ? 1 : d.audVol;
     this.audTrim = d.audTrim || 0;
-    this.frames = await deserializeFrames(d.frames, this.W, this.H);
+    this.frames = await deserializeFrames(d.frames, this.W, this.H, d.refs);
     this.fi = clamp(d.fi || 0, 0, this.frames.length - 1);
     this.li = clamp(d.li || 0, 0, this.curF().layers.length - 1);
-    this.undoStack.length = 0;
-    this.redoStack.length = 0;
     this.render();
     this.emit();
   }
@@ -5650,6 +6380,10 @@ export class StudioEngine {
     this.stop();
     this.clearAudioStateOnly();
     this.resetTransientState();
+    this.clearHistory();
+    this.frames.forEach((f) => disposeFrame(f));
+    this.releaseScratchCanvases();
+    releaseCharScratch();
     this.projId = makeUniqueProjId();
     this.projName = name;
     this.frames = [
@@ -5665,8 +6399,6 @@ export class StudioEngine {
     ];
     this.fi = 0;
     this.li = 1;
-    this.undoStack.length = 0;
-    this.redoStack.length = 0;
     this.render();
     this.dirty();
     this.emit();
@@ -5948,12 +6680,15 @@ export class StudioEngine {
       b.ellipse(x, y, 28 * sq, 28 / sq, 0, 0, Math.PI * 2);
       b.fill();
       b.stroke();
+      f.layers[0]._d = 1;
+      f.layers[0]._blank = false;
+      f.layers[1]._d = 1;
+      f.layers[1]._blank = false;
       this.frames.push(f);
     }
     this.fi = 0;
     this.li = 1;
-    this.undoStack.length = 0;
-    this.redoStack.length = 0;
+    this.clearHistory();
   }
 
   // ---------- On-Canvas IK Rig Overlay ----------
@@ -6128,7 +6863,8 @@ export class StudioEngine {
       return null;
     }
     const s = this.floatSel;
-    const asset = await saveObjectAssetToIDB(customName || s.objectName || 'Object', s.bmp);
+    const rb = getNodeRenderBitmap(s);
+    const asset = await saveObjectAssetToIDB(customName || s.objectName || 'Object', rb.bmp);
     this.toast(`Saved "${asset.name}" to My Assets`);
     return asset;
   }
@@ -6145,6 +6881,7 @@ export class StudioEngine {
     const c = makeCanvas(Math.max(1, img.naturalWidth || asset.w), Math.max(1, img.naturalHeight || asset.h));
     c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height);
     const tr = trimBitmap(c);
+    disposeCanvas(c);
     if (!tr) return;
     const scale = Math.min(1, (this.W * 0.55) / tr.c.width, (this.H * 0.65) / tr.c.height);
     if (this.objMode) {

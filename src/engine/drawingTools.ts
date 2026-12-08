@@ -1,4 +1,4 @@
-import type { BrushId, Point, TextSpec } from '../types/studio';
+import type { BrushId, Point, ShapeSpec, TextSpec } from '../types/studio';
 import { clamp, hexRGB } from '../utils/color';
 import { trimBitmap } from './nodeUtils';
 
@@ -57,13 +57,13 @@ export function brushSeg(
       g.arc(x, y, r, 0, Math.PI * 2);
       g.fill();
     } else if (brush === 'pencil') {
-      g.globalAlpha = baseAlpha * 0.55;
-      const k = Math.max(2, Math.round(w * 0.6));
+      g.globalAlpha = baseAlpha * 0.6;
+      const k = Math.max(4, Math.round(w * 0.85));
       for (let j = 0; j < k; j++) {
         const ang = Math.random() * Math.PI * 2;
         const rad = Math.sqrt(Math.random()) * w * 0.5;
         g.beginPath();
-        g.arc(x + Math.cos(ang) * rad, y + Math.sin(ang) * rad, Math.random() * 0.7 + 0.4, 0, Math.PI * 2);
+        g.arc(x + Math.cos(ang) * rad, y + Math.sin(ang) * rad, Math.random() * 0.75 + 0.45, 0, Math.PI * 2);
         g.fill();
       }
       g.globalAlpha = baseAlpha;
@@ -99,18 +99,25 @@ export function paintShape(
   w: number,
   color: string,
   fill: boolean,
+  fillColor?: string,
+  strokeOn = true,
 ): void {
-  g.lineWidth = w;
+  const effectiveStroke = t === 'line' ? true : strokeOn || !fill;
+  g.lineWidth = Math.max(1, w);
   g.lineCap = 'round';
   g.lineJoin = 'round';
   g.strokeStyle = color;
-  g.fillStyle = color;
+  g.fillStyle = fillColor || color;
   g.beginPath();
   if (t === 'line') {
     g.moveTo(a.x, a.y);
     g.lineTo(b.x, b.y);
   } else if (t === 'rect') {
-    g.rect(a.x, a.y, b.x - a.x, b.y - a.y);
+    const x0 = Math.min(a.x, b.x);
+    const y0 = Math.min(a.y, b.y);
+    const rw = Math.abs(b.x - a.x);
+    const rh = Math.abs(b.y - a.y);
+    g.rect(x0, y0, rw, rh);
   } else {
     g.ellipse(
       (a.x + b.x) / 2,
@@ -123,13 +130,56 @@ export function paintShape(
     );
   }
   if (fill && t !== 'line') g.fill();
-  g.stroke();
+  if (effectiveStroke) g.stroke();
+}
+
+export function renderShapeToBitmap(
+  sh: ShapeSpec,
+): { bmp: HTMLCanvasElement; w: number; h: number; cx0: number; cy0: number } | null {
+  const strokeOn = sh.t === 'line' ? true : sh.stroke !== false || !sh.fill;
+  const pad = Math.ceil((strokeOn ? Math.max(1, sh.size) : 0) / 2) + 4;
+  const minX = Math.min(sh.a.x, sh.b.x);
+  const minY = Math.min(sh.a.y, sh.b.y);
+  const maxX = Math.max(sh.a.x, sh.b.x);
+  const maxY = Math.max(sh.a.y, sh.b.y);
+  const cw = clamp(Math.ceil(maxX - minX) + pad * 2, 4, 4096);
+  const ch = clamp(Math.ceil(maxY - minY) + pad * 2, 4, 4096);
+  const c = document.createElement('canvas');
+  c.width = cw;
+  c.height = ch;
+  const g = c.getContext('2d')!;
+  const ox = minX - pad;
+  const oy = minY - pad;
+  g.save();
+  g.translate(-ox, -oy);
+  paintShape(
+    g,
+    sh.t,
+    sh.a,
+    sh.b,
+    sh.size,
+    sh.color,
+    sh.fill,
+    sh.fillColor || sh.color,
+    sh.stroke !== false,
+  );
+  g.restore();
+  const tr = trimBitmap(c);
+  if (!tr) return null;
+  return {
+    bmp: tr.c,
+    w: tr.c.width,
+    h: tr.c.height,
+    cx0: ox + tr.x0 + tr.c.width / 2,
+    cy0: oy + tr.y0 + tr.c.height / 2,
+  };
 }
 
 export function renderTextToBitmap(spec: TextSpec): { bmp: HTMLCanvasElement; w: number; h: number } | null {
   const lines = spec.text.split(/\r?\n/);
   if (!lines.some((l) => l.trim().length > 0)) return null;
-  const pad = Math.ceil(spec.fontSize * 0.5) + 12;
+  const outW = Math.max(0, spec.outlineWidth || 0);
+  const pad = Math.ceil(spec.fontSize * 0.5 + outW) + 12;
   const probe = document.createElement('canvas').getContext('2d')!;
   const fontStr = `${spec.italic ? 'italic ' : ''}${spec.bold ? 'bold ' : ''}${spec.fontSize}px ${spec.fontFamily}`;
   probe.font = fontStr;
@@ -146,10 +196,19 @@ export function renderTextToBitmap(spec: TextSpec): { bmp: HTMLCanvasElement; w:
   c.height = ch;
   const g = c.getContext('2d')!;
   g.font = fontStr;
-  g.fillStyle = spec.color;
   g.textBaseline = 'top';
   g.textAlign = spec.align;
   const tx = spec.align === 'left' ? pad : spec.align === 'right' ? cw - pad : cw / 2;
+  if (outW > 0 && spec.outlineColor) {
+    g.strokeStyle = spec.outlineColor;
+    g.lineWidth = outW * 2;
+    g.lineJoin = 'round';
+    g.lineCap = 'round';
+    lines.forEach((l, i) => {
+      g.strokeText(l, tx, pad + i * lineH);
+    });
+  }
+  g.fillStyle = spec.color;
   lines.forEach((l, i) => {
     g.fillText(l, tx, pad + i * lineH);
   });
@@ -181,8 +240,14 @@ export function floodFillCanvas(
   const tb = d[i0 + 2];
   const ta = d[i0 + 3];
   if (ta === a && tr === r && tg === gr && tb === b) return;
-  const match = (i: number) =>
-    Math.abs(d[i] - tr) + Math.abs(d[i + 1] - tg) + Math.abs(d[i + 2] - tb) + Math.abs(d[i + 3] - ta) <= 48;
+  const transparentSeed = ta < 16;
+  const match = (i: number) => {
+    if (transparentSeed) return d[i + 3] <= 24;
+    return (
+      Math.abs(d[i + 3] - ta) <= 36 &&
+      Math.abs(d[i] - tr) + Math.abs(d[i + 1] - tg) + Math.abs(d[i + 2] - tb) <= 44
+    );
+  };
   const seen = new Uint8Array(W * H);
   const st: number[] = [sx, sy];
   while (st.length) {

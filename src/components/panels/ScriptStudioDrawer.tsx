@@ -81,8 +81,12 @@ export const ScriptStudioDrawer: React.FC<ScriptStudioDrawerProps> = ({ engine, 
       const res = await engine.buildFromScript(parsed, currentLook(), hold, replaceAll);
       setWarnings(res.warn);
       setDialogue(res.dialogue);
-      setStatusMsg(`Built ${res.shots.length} frames (${res.secs.toFixed(1)}s)`);
-      engine.toast(`Script animation built (${res.shots.length} frames)`);
+      if (res.cancelled) {
+        setStatusMsg('Scene build cancelled');
+      } else {
+        setStatusMsg(`Built ${res.shots.length} frames (${res.secs.toFixed(1)}s)`);
+        engine.toast(`Script animation built (${res.shots.length} frames)`);
+      }
     } catch (e) {
       setWarnings([(e as Error).message]);
       setStatusMsg('Could not build script');

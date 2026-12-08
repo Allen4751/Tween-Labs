@@ -9,7 +9,7 @@ import type {
 } from '../types/studio';
 import { dataURLtoBlob, readText, triggerDownload } from '../utils/encoders';
 import { IDB } from '../utils/storage';
-import { cloneFx, makeCanvas } from './nodeUtils';
+import { canvasHasPixels, cloneFx, makeCanvas } from './nodeUtils';
 
 export interface SerializedNode {
   id: string;
@@ -24,6 +24,7 @@ export interface SerializedNode {
   alpha: number;
   shape?: SceneNode['shape'];
   textSpec?: SceneNode['textSpec'];
+  outline?: SceneNode['outline'];
   bx?: number;
   by?: number;
   temp?: boolean;
@@ -49,6 +50,7 @@ export interface SerializedProject {
   audTrim?: number;
   audName?: string;
   paperBg?: PaperBgMode;
+  refs?: Record<string, string>;
   frames: {
     hold: number;
     fx: FrameData['fx'];
@@ -70,7 +72,40 @@ export function loadImg(src: string): Promise<HTMLImageElement> {
   });
 }
 
-function serNode(n: SceneNode): SerializedNode {
+function isOpaqueLargeBitmap(bmp: HTMLCanvasElement): boolean {
+  if (bmp.width * bmp.height < 16384) return false;
+  const g = bmp.getContext('2d');
+  if (!g) return false;
+  const d = g.getImageData(0, 0, bmp.width, bmp.height).data;
+  for (let i = 3; i < d.length; i += 4) {
+    if (d[i] < 252) return false;
+  }
+  return true;
+}
+
+function encodeBitmapCompact(bmp: HTMLCanvasElement & { _url?: string }): string {
+  if (bmp._url) return bmp._url;
+  if (isOpaqueLargeBitmap(bmp)) {
+    const webp = bmp.toDataURL('image/webp', 0.9);
+    if (webp.startsWith('data:image/webp')) {
+      bmp._url = webp;
+      return webp;
+    }
+    const jpeg = bmp.toDataURL('image/jpeg', 0.9);
+    bmp._url = jpeg;
+    return jpeg;
+  }
+  const png = bmp.toDataURL('image/png');
+  bmp._url = png;
+  return png;
+}
+
+function serNode(n: SceneNode, bmpUrlCache: Map<HTMLCanvasElement, string>): SerializedNode {
+  let png = n.bmp._url || bmpUrlCache.get(n.bmp);
+  if (!png) {
+    png = encodeBitmapCompact(n.bmp);
+    bmpUrlCache.set(n.bmp, png);
+  }
   return {
     id: n.id,
     name: n.name,
@@ -84,25 +119,67 @@ function serNode(n: SceneNode): SerializedNode {
     alpha: n.alpha,
     shape: n.shape || null,
     textSpec: n.textSpec || null,
+    outline: n.outline || null,
     bx: n.bx || 0,
     by: n.by || 0,
     temp: n.temp || false,
-    png: n.bmp._url || (n.bmp._url = n.bmp.toDataURL('image/png')),
-    kids: n.kids ? n.kids.map(serNode) : null,
+    png,
+    kids: n.kids ? n.kids.map((k) => serNode(k, bmpUrlCache)) : null,
   };
 }
 
-async function deserNode(o: SerializedNode): Promise<SceneNode> {
-  const c = document.createElement('canvas') as HTMLCanvasElement & { _url?: string };
-  c.width = o.w;
-  c.height = o.h;
-  try {
-    const img = await loadImg(o.png);
-    c.getContext('2d')!.drawImage(img, 0, 0);
-  } catch {
-    // ignore broken node bitmap
+function resolveRefUrl(raw: string, refs?: Record<string, string>): string {
+  if (!raw) return '';
+  if (raw.startsWith('@r:') && refs) {
+    return refs[raw.slice(3)] || '';
   }
-  c._url = o.png;
+  return raw;
+}
+
+async function deserNode(
+  o: SerializedNode,
+  refs?: Record<string, string>,
+  sharedNodeBmp?: Map<string, Promise<HTMLCanvasElement & { _url?: string; _shared?: boolean }>>,
+): Promise<SceneNode> {
+  const isRef = !!refs && o.png.startsWith('@r:');
+  const url = resolveRefUrl(o.png, refs);
+  let c: HTMLCanvasElement & { _url?: string; _shared?: boolean };
+
+  if (isRef && sharedNodeBmp && url) {
+    let p = sharedNodeBmp.get(o.png);
+    if (!p) {
+      p = (async () => {
+        const sc = document.createElement('canvas') as HTMLCanvasElement & { _url?: string; _shared?: boolean };
+        sc.width = o.w;
+        sc.height = o.h;
+        sc._shared = true;
+        sc._url = url;
+        try {
+          const img = await loadImg(url);
+          sc.getContext('2d')!.drawImage(img, 0, 0);
+        } catch {
+          // ignore broken node bitmap
+        }
+        return sc;
+      })();
+      sharedNodeBmp.set(o.png, p);
+    }
+    c = await p;
+  } else {
+    c = document.createElement('canvas') as HTMLCanvasElement & { _url?: string; _shared?: boolean };
+    c.width = o.w;
+    c.height = o.h;
+    if (url) {
+      try {
+        const img = await loadImg(url);
+        c.getContext('2d')!.drawImage(img, 0, 0);
+      } catch {
+        // ignore broken node bitmap
+      }
+      c._url = url;
+    }
+  }
+
   return {
     id: o.id,
     name: o.name,
@@ -117,10 +194,11 @@ async function deserNode(o: SerializedNode): Promise<SceneNode> {
     alpha: o.alpha == null ? 1 : o.alpha,
     shape: o.shape || null,
     textSpec: o.textSpec || null,
+    outline: o.outline || null,
     bx: o.bx || 0,
     by: o.by || 0,
     temp: !!o.temp,
-    kids: o.kids ? await Promise.all(o.kids.map(deserNode)) : null,
+    kids: o.kids ? await Promise.all(o.kids.map((k) => deserNode(k, refs, sharedNodeBmp))) : null,
   };
 }
 
@@ -145,22 +223,78 @@ export function serializeProject(
   },
   withAudio?: { audData: string | null; extraAudios?: { name: string; vol: number; offset: number; trim: number; trimEnd: number; data: string }[] },
 ): SerializedProject {
-  const fSer = params.frames.map((f) => ({
-    hold: f.hold || 1,
-    fx: cloneFx(f.fx),
-    cam: f.cam ? Object.assign({}, f.cam) : null,
-    meta: f.meta.map((m) => Object.assign({}, m)),
-    layers: f.layers.map((c) => {
-      if (c._d || c._png == null) {
-        c._png = c.toDataURL('image/png');
+  const bmpUrlCache = new Map<HTMLCanvasElement, string>();
+  const urlCounts = new Map<string, number>();
+  const countUrl = (u: string) => {
+    if (!u || u.length < 128) return;
+    urlCounts.set(u, (urlCounts.get(u) || 0) + 1);
+  };
+  const countNode = (n: SerializedNode) => {
+    countUrl(n.png);
+    if (n.kids) n.kids.forEach(countNode);
+  };
+
+  const fSer = params.frames.map((f) => {
+    const layers = f.layers.map((c) => {
+      if (!canvasHasPixels(c)) {
+        c._png = '';
+        c._d = 0;
+        c._blank = true;
+        return '';
+      }
+      c._blank = false;
+      if (c._d || !c._png) {
+        c._png = encodeBitmapCompact(c);
         c._d = 0;
       }
+      countUrl(c._png);
       return c._png;
-    }),
-    objs: f.layers.map((c) => (c._objs || []).map(serNode)),
-  }));
+    });
+    const objs = f.layers.map((c) =>
+      (c._objs || []).map((node) => {
+        const sn = serNode(node, bmpUrlCache);
+        countNode(sn);
+        return sn;
+      }),
+    );
+    return {
+      hold: f.hold || 1,
+      fx: cloneFx(f.fx),
+      cam: f.cam ? Object.assign({}, f.cam) : null,
+      meta: f.meta.map((m) => Object.assign({}, m)),
+      layers,
+      objs,
+    };
+  });
+
+  const refs: Record<string, string> = {};
+  const urlToRef = new Map<string, string>();
+  let refIdx = 0;
+  urlCounts.forEach((cnt, url) => {
+    if (cnt > 1) {
+      const key = 'r' + refIdx++;
+      refs[key] = url;
+      urlToRef.set(url, '@r:' + key);
+    }
+  });
+
+  if (urlToRef.size > 0) {
+    const internNode = (n: SerializedNode) => {
+      const r = urlToRef.get(n.png);
+      if (r) n.png = r;
+      if (n.kids) n.kids.forEach(internNode);
+    };
+    fSer.forEach((f) => {
+      for (let i = 0; i < f.layers.length; i++) {
+        const r = urlToRef.get(f.layers[i]);
+        if (r) f.layers[i] = r;
+      }
+      if (f.objs) f.objs.forEach((arr) => arr.forEach(internNode));
+    });
+  }
+
   const out: SerializedProject = {
-    v: 3,
+    v: 4,
     id: params.projId,
     name: params.projName,
     w: params.W,
@@ -178,6 +312,7 @@ export function serializeProject(
     paperBg: params.paperBg,
     frames: fSer,
   };
+  if (urlToRef.size > 0) out.refs = refs;
   if (withAudio) {
     out.audio = withAudio.audData;
     if (withAudio.extraAudios) out.extraAudios = withAudio.extraAudios;
@@ -185,37 +320,66 @@ export function serializeProject(
   return out;
 }
 
-export async function deserializeFrames(rawFrames: SerializedProject['frames'], W: number, H: number): Promise<FrameData[]> {
-  return Promise.all(
-    rawFrames.map(async (f) => {
-      const layers: LayerCanvas[] = await Promise.all(
-        f.layers.map(async (u, j) => {
-          const c = makeCanvas(W, H);
-          if (u) {
-            try {
-              const img = await loadImg(u);
-              c.getContext('2d')!.drawImage(img, 0, 0);
-            } catch {
-              // ignore
+export async function deserializeFrames(
+  rawFrames: SerializedProject['frames'],
+  W: number,
+  H: number,
+  refs?: Record<string, string>,
+): Promise<FrameData[]> {
+  const sharedNodeBmp = new Map<string, Promise<HTMLCanvasElement & { _url?: string; _shared?: boolean }>>();
+  const sharedLayerImg = new Map<string, Promise<HTMLImageElement | null>>();
+  const out: FrameData[] = new Array(rawFrames.length);
+  const CHUNK = 12;
+
+  for (let start = 0; start < rawFrames.length; start += CHUNK) {
+    const end = Math.min(rawFrames.length, start + CHUNK);
+    await Promise.all(
+      rawFrames.slice(start, end).map(async (f, offset) => {
+        const layers: LayerCanvas[] = await Promise.all(
+          f.layers.map(async (rawU, j) => {
+            const c = makeCanvas(W, H);
+            const u = resolveRefUrl(rawU, refs);
+            if (u) {
+              try {
+                let imgP = refs && rawU.startsWith('@r:') ? sharedLayerImg.get(rawU) : undefined;
+                if (!imgP) {
+                  imgP = loadImg(u).catch(() => null);
+                  if (refs && rawU.startsWith('@r:')) sharedLayerImg.set(rawU, imgP);
+                }
+                const img = await imgP;
+                if (img) {
+                  c.getContext('2d')!.drawImage(img, 0, 0);
+                  c._blank = false;
+                }
+              } catch {
+                // ignore
+              }
+              c._png = u;
+            } else {
+              c._png = '';
+              c._blank = true;
             }
-          }
-          c._png = u;
-          c._d = 0;
-          if (f.objs && f.objs[j] && f.objs[j].length) {
-            c._objs = await Promise.all(f.objs[j].map(deserNode));
-          }
-          return c;
-        }),
-      );
-      return {
-        layers,
-        meta: f.meta.map((m) => Object.assign({}, m)),
-        hold: f.hold || 1,
-        fx: f.fx ? cloneFx(f.fx) : null,
-        cam: f.cam ? Object.assign({}, f.cam) : null,
-      };
-    }),
-  );
+            c._d = 0;
+            if (f.objs && f.objs[j] && f.objs[j].length) {
+              c._objs = await Promise.all(f.objs[j].map((n) => deserNode(n, refs, sharedNodeBmp)));
+            }
+            return c;
+          }),
+        );
+        out[start + offset] = {
+          layers,
+          meta: f.meta.map((m) => Object.assign({}, m)),
+          hold: f.hold || 1,
+          fx: f.fx ? cloneFx(f.fx) : null,
+          cam: f.cam ? Object.assign({}, f.cam) : null,
+        };
+      }),
+    );
+    if (end < rawFrames.length) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+  return out;
 }
 
 export async function saveProjectToIDB(

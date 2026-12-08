@@ -1,4 +1,4 @@
-import type { AudioTrackClip, FrameData, PaperBgMode } from '../types/studio';
+import type { AudioTrackClip, FrameData, PaperBgMode, SceneNode } from '../types/studio';
 import { buildGIF, buildZip, triggerDownload } from '../utils/encoders';
 
 export function isSmallScreen(): boolean {
@@ -16,17 +16,46 @@ export function estFrameMB(w: number, h: number, nLayers: number): number {
   return (w * h * 4 * Math.max(1, nLayers)) / 1048576;
 }
 
-export function projectMemMB(frames: FrameData[], w: number, h: number): number {
-  let n = 0;
-  frames.forEach((f) => {
-    n += f.layers.length + 1;
-  });
-  return (n * w * h * 4) / 1048576;
+function addNodeBytes(n: SceneNode, seen: Set<HTMLCanvasElement>): number {
+  let bytes = 0;
+  if (n.bmp && n.bmp.width > 0 && n.bmp.height > 0 && !seen.has(n.bmp)) {
+    seen.add(n.bmp);
+    bytes += n.bmp.width * n.bmp.height * 4;
+  }
+  if (n._outCache && n._outCache.bmp && n._outCache.bmp.width > 0 && !seen.has(n._outCache.bmp)) {
+    seen.add(n._outCache.bmp);
+    bytes += n._outCache.bmp.width * n._outCache.bmp.height * 4;
+  }
+  if (n.kids && n.kids.length) {
+    for (const k of n.kids) bytes += addNodeBytes(k, seen);
+  }
+  return bytes;
 }
 
-export function importCap(frames: FrameData[], w: number, h: number) {
+export function estimateFramesBytes(frames: FrameData[]): number {
+  const seen = new Set<HTMLCanvasElement>();
+  let bytes = 0;
+  for (const f of frames) {
+    for (const L of f.layers) {
+      if (L.width > 0 && L.height > 0 && !seen.has(L)) {
+        seen.add(L);
+        bytes += L.width * L.height * 4;
+      }
+      if (L._objs && L._objs.length) {
+        for (const o of L._objs) bytes += addNodeBytes(o, seen);
+      }
+    }
+  }
+  return bytes;
+}
+
+export function projectMemMB(frames: FrameData[], _w: number, _h: number, extraBytes = 0): number {
+  return (estimateFramesBytes(frames) + Math.max(0, extraBytes)) / 1048576;
+}
+
+export function importCap(frames: FrameData[], w: number, h: number, extraBytes = 0) {
   const budget = memBudget();
-  const used = projectMemMB(frames, w, h);
+  const used = projectMemMB(frames, w, h, extraBytes);
   const per = estFrameMB(w, h, 2);
   const room = Math.max(16, budget - used);
   const cap = Math.max(8, Math.floor(room / Math.max(0.1, per)));
