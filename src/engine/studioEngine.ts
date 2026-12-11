@@ -29,7 +29,18 @@ import type {
   VideoImportInfo,
 } from '../types/studio';
 import { clamp, isValidHex } from '../utils/color';
-import { dataURLtoBlob, readText, readURL, triggerDownload } from '../utils/encoders';
+import {
+  clearLinkedDiskFile,
+  detectDesktopMode,
+  getLinkedDiskFileName,
+  hasNativeFfmpeg,
+  openProjectFromDisk,
+  saveExportBlob,
+  saveProjectToDisk,
+  syncDesktopWindowTitle,
+  transcodeVideoWithNativeFfmpeg,
+} from '../utils/desktopBridge';
+import { dataURLtoBlob, readText, readURL } from '../utils/encoders';
 import { IDB } from '../utils/storage';
 import {
   type RenderedChar,
@@ -330,6 +341,7 @@ export class StudioEngine {
   onVideoDialog: (info: VideoImportInfo, file: File) => Promise<{ fps: number; audio: boolean; start: number; dur: number } | null> = async () => null;
   onCamPickSample?: (cam: CameraKey) => void;
   onLoopPickResult?: (x: number, y: number, w: number, h: number) => void;
+  onOpenFileFallback?: () => void;
 
   readonly filterSupported: boolean;
 
@@ -352,6 +364,7 @@ export class StudioEngine {
 
   private emit(): void {
     this.cachedSnap = null;
+    syncDesktopWindowTitle(this.projName, this.saveStatus);
     this.listeners.forEach((fn) => fn());
   }
 
@@ -501,6 +514,8 @@ export class StudioEngine {
       soloLayerIndex: this.soloLi,
       exportState: this.exportState ? Object.assign({}, this.exportState) : null,
       resumeSeq: this.resumeSeq,
+      diskFileName: getLinkedDiskFileName(),
+      desktopMode: detectDesktopMode(),
     };
     return this.cachedSnap;
   };
@@ -668,6 +683,7 @@ export class StudioEngine {
       this.liveC.style.opacity = '1';
       this.liveC.getContext('2d')?.clearRect(0, 0, this.W, this.H);
     }
+    if (this.viewEl) this.viewEl.style.cursor = '';
     this.drawUI();
   }
 
@@ -1873,11 +1889,13 @@ export class StudioEngine {
       };
       return;
     }
-    if (this.playing) return;
     if (e.button === 1 || this.spaceDown || this.tool === 'hand') {
+      if (e.button === 1) e.preventDefault();
       this.panStart = { sx: e.clientX, sy: e.clientY, px: this.panX, py: this.panY };
+      if (this.viewEl) this.viewEl.style.cursor = 'grabbing';
       return;
     }
+    if (this.playing) return;
     if (e.button !== 0) return;
 
     const p = this.toStage(e.clientX, e.clientY);
@@ -2209,8 +2227,16 @@ export class StudioEngine {
     }
 
     if (this.panStart) {
+      if (e.pointerType === 'mouse' && e.buttons === 0) {
+        this.panStart = null;
+        this.updateHoverCursor(this.toStage(e.clientX, e.clientY), e.pointerType);
+        return;
+      }
       this.panX = this.panStart.px + (e.clientX - this.panStart.sx);
       this.panY = this.panStart.py + (e.clientY - this.panStart.sy);
+      if (this.viewEl && this.viewEl.style.cursor !== 'grabbing') {
+        this.viewEl.style.cursor = 'grabbing';
+      }
       this.applyTx();
       return;
     }
@@ -2577,6 +2603,7 @@ export class StudioEngine {
     }
     if (this.panStart) {
       this.panStart = null;
+      this.updateHoverCursor(this.toStage(e.clientX, e.clientY), e.pointerType);
       return;
     }
     if (this.rulerDrag != null) {
@@ -2871,10 +2898,10 @@ export class StudioEngine {
   private updateHoverCursor(p: Point, pointerType?: string): void {
     if (!this.viewEl) return;
     let cursor = '';
-    if (this.playing) {
-      cursor = 'default';
-    } else if (this.panStart) {
+    if (this.panStart) {
       cursor = 'grabbing';
+    } else if (this.playing) {
+      cursor = 'default';
     } else if (this.spaceDown || this.tool === 'hand') {
       cursor = 'grab';
     } else if (this.floatSel) {
@@ -4559,11 +4586,12 @@ export class StudioEngine {
 
   // ---------- Frames & Timeline ----------
   selectFrame(i: number): void {
+    if (this.playing) this.stop();
     this.commitFloat();
     this.fi = clamp(i, 0, this.frames.length - 1);
     if (this.li >= this.curF().layers.length) this.li = this.curF().layers.length - 1;
     this.render();
-    if (!this.playing) this.scrubAudioAtFrame(this.fi);
+    this.scrubAudioAtFrame(this.fi);
     this.emit();
   }
 
@@ -6025,9 +6053,13 @@ export class StudioEngine {
     this.commitFloat();
     const c = makeCanvas(this.W, this.H);
     this.drawFrame(this.curF(), this.fi, c, false, this.paperExportHex(false));
+    const fname = `${this.projName || 'frame'}_f${this.fi + 1}.png`;
     c.toBlob((b) => {
-      if (b) triggerDownload(`${this.projName || 'frame'}_f${this.fi + 1}.png`, b);
       disposeCanvas(c);
+      if (!b) return;
+      void saveExportBlob(fname, b, 'PNG Image', 'png').then((res) => {
+        if (res === 'saved') this.toast(`Saved ${fname}`);
+      });
     }, 'image/png');
   }
 
@@ -6054,6 +6086,7 @@ export class StudioEngine {
           this.emit();
         },
         () => this.exportCancelled,
+        (filename, blob) => saveExportBlob(filename, blob, 'Animated GIF', 'gif'),
       );
       if (ok) this.toast('GIF ready!');
     } finally {
@@ -6084,6 +6117,7 @@ export class StudioEngine {
           this.emit();
         },
         () => this.exportCancelled,
+        (filename, blob) => saveExportBlob(filename, blob, 'ZIP Archive', 'zip'),
       );
       if (ok) this.toast('PNG ZIP ready!');
     } finally {
@@ -6114,6 +6148,7 @@ export class StudioEngine {
           this.emit();
         },
         () => this.exportCancelled,
+        (filename, blob) => saveExportBlob(filename, blob, 'Sprite Sheet PNG', 'png'),
       );
       if (res) this.toast(`Sprite Sheet saved (${res.cols}×${res.rows}, ${res.tileW}×${res.tileH}px cells)`);
     } finally {
@@ -6125,6 +6160,8 @@ export class StudioEngine {
   async exportVideo(fmt: 'webm' | 'mp4'): Promise<void> {
     this.commitFloat();
     this.exportCancelled = false;
+    const useNativeFfmpeg = fmt === 'mp4' && hasNativeFfmpeg();
+    const recordFmt: 'webm' | 'mp4' = useNativeFfmpeg ? 'webm' : fmt;
     this.exportState = {
       label: `Rendering ${fmt.toUpperCase()}`,
       pct: 0,
@@ -6133,7 +6170,7 @@ export class StudioEngine {
     this.emit();
     try {
       const res = await exportVideoFromFrames({
-        fmt,
+        fmt: recordFmt,
         frames: this.frames,
         renderFn: this.makeExportRenderFn(true),
         w: this.W,
@@ -6149,12 +6186,32 @@ export class StudioEngine {
           if (this.exportCancelled) return;
           this.exportState = {
             label: `Rendering ${fmt.toUpperCase()}`,
-            pct: Math.round((cur / Math.max(1, total)) * 100),
+            pct: Math.round((cur / Math.max(1, total)) * (useNativeFfmpeg ? 85 : 100)),
             detail: `Frame ${cur} / ${total}`,
           };
           this.emit();
         },
         shouldCancel: () => this.exportCancelled,
+        saveVideoFn: async (suggestedName, blob, recordedExt) => {
+          if (fmt === 'mp4' && recordedExt !== 'mp4' && useNativeFfmpeg) {
+            this.exportState = { label: 'Encoding MP4 (FFmpeg)', pct: 92, detail: 'Muxing H.264 + AAC...' };
+            this.emit();
+            const mp4Name = `${this.projName || 'animation'}.mp4`;
+            const tr = await transcodeVideoWithNativeFfmpeg(blob, mp4Name);
+            if (tr === 'saved') return { status: 'saved', ext: 'mp4' };
+            if (tr === 'cancelled') return { status: 'cancelled', ext: 'mp4' };
+            if (typeof tr === 'object' && tr.error) {
+              this.toast(`FFmpeg note: ${tr.error} — saving ${recordedExt.toUpperCase()} instead`);
+            }
+          }
+          const status = await saveExportBlob(
+            suggestedName,
+            blob,
+            recordedExt === 'mp4' ? 'MP4 Video' : 'WebM Video',
+            recordedExt,
+          );
+          return { status, ext: recordedExt };
+        },
       });
       if (res === 'cancelled') return;
       if (!res) this.toast('Video recording not supported in this browser — try GIF or PNG ZIP');
@@ -6166,7 +6223,7 @@ export class StudioEngine {
     }
   }
 
-  async exportProjectJson(): Promise<void> {
+  private async buildSerializedProjectJson(): Promise<string> {
     this.commitFloat();
     let audData: string | null = null;
     if (this.audBlob) audData = await readURL(this.audBlob);
@@ -6201,15 +6258,49 @@ export class StudioEngine {
       },
       { audData, extraAudios },
     );
-    triggerDownload(`${this.projName || 'animation'}.json`, JSON.stringify(ser));
-    this.toast('Project JSON saved');
+    return JSON.stringify(ser);
   }
 
-  async importProjectJson(file: File): Promise<void> {
-    const d = JSON.parse(await readText(file)) as SerializedProject;
+  async saveDiskProject(saveAs = false): Promise<boolean> {
+    const json = await this.buildSerializedProjectJson();
+    const res = await saveProjectToDisk(json, this.projName || 'animation', saveAs);
+    if (res.status === 'cancelled') {
+      if (res.error) this.toast(res.error);
+      return false;
+    }
+    await this.saveNow();
+    this.emit();
+    this.toast(res.direct ? `Saved to ${res.fileName}` : `Downloaded ${res.fileName}`);
+    return true;
+  }
+
+  async openDiskProject(): Promise<boolean> {
+    const picked = await openProjectFromDisk();
+    if (picked.status === 'unsupported') {
+      this.onOpenFileFallback?.();
+      return false;
+    }
+    if (picked.status === 'cancelled') return false;
+    try {
+      await this.applySerializedText(picked.text, true);
+      this.toast(`Opened ${picked.fileName}`);
+      return true;
+    } catch (err) {
+      this.toast((err as Error).message || 'Invalid project file');
+      return false;
+    }
+  }
+
+  async exportProjectJson(): Promise<void> {
+    await this.saveDiskProject(true);
+  }
+
+  private async applySerializedText(rawJson: string, keepLinkedDiskFile = false): Promise<void> {
+    const d = JSON.parse(rawJson) as SerializedProject;
     if (!d || typeof d !== 'object' || !Array.isArray(d.frames) || !d.frames.length) {
       throw new Error('Invalid project file');
     }
+    if (!keepLinkedDiskFile) clearLinkedDiskFile();
     await this.applySerialized(d, makeUniqueProjId());
     if (d.audio) {
       const b = dataURLtoBlob(d.audio);
@@ -6228,6 +6319,10 @@ export class StudioEngine {
     }
     this.fitZoom();
     await this.saveNow();
+  }
+
+  async importProjectJson(file: File): Promise<void> {
+    await this.applySerializedText(await readText(file), false);
     this.toast(`Opened "${this.projName}"`);
   }
 
@@ -6380,6 +6475,7 @@ export class StudioEngine {
   async loadProj(id: string): Promise<boolean> {
     const d = await IDB.getK<SerializedProject>('proj:' + id);
     if (!d || !d.frames || !d.frames.length) return false;
+    clearLinkedDiskFile();
     this.clearAudioStateOnly();
     await this.applySerialized(d);
     const au = await IDB.getK<{ blob: Blob; name: string }>('aud:' + id);
@@ -6413,6 +6509,7 @@ export class StudioEngine {
   }
 
   newProject(name = 'Untitled'): void {
+    clearLinkedDiskFile();
     this.stop();
     this.clearAudioStateOnly();
     this.resetTransientState();
@@ -6528,6 +6625,16 @@ export class StudioEngine {
       return;
     }
     const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      void this.saveDiskProject(e.shiftKey);
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'o') {
+      e.preventDefault();
+      void this.openDiskProject();
+      return;
+    }
     if (mod && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       if (e.shiftKey) this.redo();
@@ -6646,6 +6753,16 @@ export class StudioEngine {
     if (e.key === 'ArrowRight') {
       e.preventDefault();
       this.selectFrame(this.fi + 1);
+      return;
+    }
+    if (e.key === 'Home' && !mod) {
+      e.preventDefault();
+      this.selectFrame(0);
+      return;
+    }
+    if (e.key === 'End' && !mod) {
+      e.preventDefault();
+      this.selectFrame(this.frames.length - 1);
       return;
     }
     if (e.key === ',') {

@@ -28,6 +28,16 @@ export const PWAInstallButton: React.FC<{ compactMobile?: boolean }> = ({ compac
     }
   };
 
+  const renderLabel = () =>
+    compactMobile ? (
+      <span className="hidden sm:inline">Install App</span>
+    ) : (
+      <>
+        <span className="sm:hidden">Install</span>
+        <span className="hidden sm:inline">Install App</span>
+      </>
+    );
+
   if (isInstallable) {
     return (
       <button
@@ -38,8 +48,7 @@ export const PWAInstallButton: React.FC<{ compactMobile?: boolean }> = ({ compac
         className={`inline-flex items-center justify-center gap-1.5 h-8 ${compactMobile ? 'w-8 sm:w-auto sm:px-2.5' : 'px-2.5'} rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm cursor-pointer transition whitespace-nowrap shrink-0`}
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
-        <span className={compactMobile ? 'hidden sm:inline' : 'sm:hidden'}>Install</span>
-        <span className="hidden sm:inline">Install App</span>
+        {renderLabel()}
       </button>
     );
   }
@@ -54,17 +63,18 @@ export const PWAInstallButton: React.FC<{ compactMobile?: boolean }> = ({ compac
         className={`inline-flex items-center justify-center gap-1.5 h-8 ${compactMobile ? 'w-8 sm:w-auto sm:px-2.5' : 'px-2.5'} rounded-lg text-xs font-semibold border border-blue-500/45 bg-blue-500/12 text-blue-600 dark:text-blue-300 hover:bg-blue-500/20 cursor-pointer transition whitespace-nowrap shrink-0`}
       >
         <Smartphone className="w-3.5 h-3.5 shrink-0" />
-        <span className={compactMobile ? 'hidden sm:inline' : 'sm:hidden'}>Install</span>
-        <span className="hidden sm:inline">Install App</span>
+        {renderLabel()}
       </button>
 
       {showGuide && (
         <div
+          data-wheel-scope="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
           onClick={() => setShowGuide(false)}
         >
           <div
-            className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl space-y-3"
+            data-wheel-body="true"
+            className="w-full max-w-sm max-h-[90dvh] overflow-y-auto studio-scroll rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">

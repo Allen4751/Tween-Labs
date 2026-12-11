@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Copy, Download, FolderOpen, Trash2, Upload, X } from 'lucide-react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { AlertTriangle, CheckCircle2, Copy, Download, FolderOpen, Monitor, RefreshCw, Save, Trash2, Upload, X } from 'lucide-react';
 import type {
   EngineSnapshot,
   PaperBgMode,
@@ -11,6 +11,9 @@ import type {
 } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
 import { renderSpeechBubbleToCanvas } from '../../engine/bubbleAndAssets';
+import { usePWAInstall } from '../../hooks/usePWAInstall';
+import { checkForAppUpdates, getAppUpdateStatus, subscribeAppUpdateStatus } from '../../utils/appUpdates';
+import { hasDirectDiskSave, hasNativeFfmpeg } from '../../utils/desktopBridge';
 import { DocumentationModal } from './DocumentationModal';
 
 const ModalShell: React.FC<{ title: string; onClose: () => void; widthClass?: string; children: React.ReactNode }> = ({
@@ -28,7 +31,11 @@ const ModalShell: React.FC<{ title: string; onClose: () => void; widthClass?: st
   }, [onClose]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-2 sm:p-4 backdrop-blur-[2px]" onClick={onClose}>
+    <div
+      data-wheel-scope="true"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-2 sm:p-4 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
       <div
         className={`w-full ${widthClass} max-h-[90dvh] sm:max-h-[85vh] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden text-xs`}
         onClick={(e) => e.stopPropagation()}
@@ -44,7 +51,7 @@ const ModalShell: React.FC<{ title: string; onClose: () => void; widthClass?: st
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="flex-1 min-h-0 p-3.5 sm:p-4 overflow-y-auto overscroll-contain studio-scroll space-y-3">{children}</div>
+        <div data-wheel-body="true" className="flex-1 min-h-0 p-3.5 sm:p-4 overflow-y-auto overscroll-contain studio-scroll space-y-3">{children}</div>
       </div>
     </div>
   );
@@ -568,6 +575,8 @@ export const SpeechBubbleModal: React.FC<{
 
 export const ShortcutsModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const rows: [string, string][] = [
+    ['Ctrl/Cmd + S / Shift+S', 'Save Project to Disk / Save As'],
+    ['Ctrl/Cmd + O', 'Open Project File from Disk'],
     ['V / S / M', 'Select, Lasso, Marquee'],
     ['B / C / E', 'Pen Brush, Bezier Curve Pen, Eraser'],
     ['L / R / O / T / Q', 'Line, Rectangle, Ellipse, Text, Speech Bubble'],
@@ -582,9 +591,12 @@ export const ShortcutsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =
     ['Ctrl/Cmd + Z / Y', 'Undo / Redo'],
     ['Ctrl/Cmd + Space', 'Play / Stop Animation'],
     ['← / → or , / .', 'Previous / Next Frame (with Audio Scrub)'],
+    ['Home / End', 'Jump Directly to First / Last Frame'],
     ['N', 'Insert New Blank Frame'],
-    ['Space + Drag', 'Pan Canvas'],
-    ['Mouse Wheel / Ctrl+0', 'Zoom In/Out / Fit Canvas to Screen'],
+    ['Space + Drag / Middle-Drag', 'Pan Canvas (press scroll wheel down like Corel)'],
+    ['Mouse Wheel (Canvas)', 'Zoom In/Out · Shift+Wheel Pan Canvas'],
+    ['Mouse Wheel (Panels / Frames)', 'Scroll Menus Vertically or Horizontally'],
+    ['Ctrl + 0', 'Fit Canvas to Screen'],
   ];
   return (
     <ModalShell title="Keyboard Shortcuts" onClose={onClose} widthClass="max-w-md">
@@ -597,6 +609,204 @@ export const ShortcutsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =
             </kbd>
           </div>
         ))}
+      </div>
+    </ModalShell>
+  );
+};
+
+export const DesktopAppModal: React.FC<{
+  engine: StudioEngine;
+  snap: EngineSnapshot;
+  onClose: () => void;
+  onFallbackOpenFile: () => void;
+}> = ({ engine, snap, onClose }) => {
+  const { isInstallable, isInstalled, isInIframe, install } = usePWAInstall();
+  const updateStatus = useSyncExternalStore(subscribeAppUpdateStatus, getAppUpdateStatus);
+  const [checkedOnce, setCheckedOnce] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+  const directSaveAvailable = hasDirectDiskSave();
+  const ffmpegAvailable = hasNativeFfmpeg();
+  const buildCmd = 'cd desktop && npm install && npm run build:win';
+
+  const handleCheckUpdates = async () => {
+    setCheckedOnce(true);
+    await checkForAppUpdates();
+  };
+
+  const copyCmd = async () => {
+    try {
+      await navigator.clipboard.writeText(buildCmd);
+      setCopiedCmd(true);
+      setTimeout(() => setCopiedCmd(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  const modeLabel =
+    snap.desktopMode === 'electron'
+      ? 'Native Electron Desktop App'
+      : snap.desktopMode === 'pwa'
+        ? 'Installed Desktop Window (PWA)'
+        : isInstalled
+          ? 'App Already Installed (Browser View)'
+          : 'Browser Desktop Mode';
+
+  return (
+    <ModalShell title="Desktop App & Native Disk Workflow" onClose={onClose} widthClass="max-w-xl">
+      <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
+            <Monitor className="w-4 h-4 text-[#e8472f] shrink-0" />
+            <span>{modeLabel}</span>
+          </div>
+          <span
+            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+              snap.desktopMode === 'electron' || isInstalled
+                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+            }`}
+          >
+            {ffmpegAvailable ? 'FFmpeg H.264 Ready' : directSaveAvailable ? 'Direct Disk Save Ready' : 'Standard Browser Mode'}
+          </span>
+        </div>
+
+        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+          {snap.diskFileName ? (
+            <>
+              Linked project file: <strong className="text-slate-900 dark:text-white">{snap.diskFileName}</strong>. Press{' '}
+              <kbd className="px-1 py-0.5 rounded bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 font-mono-num">Ctrl+S</kbd>{' '}
+              to overwrite directly on disk.
+            </>
+          ) : directSaveAvailable ? (
+            'Use Save / Open below (or Ctrl+S / Ctrl+O) to link a .tween.json project file directly on your computer—no duplicate Downloads.'
+          ) : (
+            'When opened directly in Chrome/Edge on Windows or Mac (outside an embedded preview frame), Ctrl+S writes directly to your local file handle.'
+          )}
+        </p>
+
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => void engine.saveDiskProject(false)}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>{snap.diskFileName ? 'Save (Ctrl+S)' : 'Save to Disk'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void engine.saveDiskProject(true)}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] hover:bg-slate-100 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
+          >
+            <span>Save As…</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void engine.openDiskProject()}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] hover:bg-slate-100 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+            <span>Open File (Ctrl+O)</span>
+          </button>
+          {isInstallable && !isInstalled && (
+            <button
+              type="button"
+              onClick={() => void install()}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Install Desktop Window</span>
+            </button>
+          )}
+          {snap.desktopMode !== 'electron' && (isInstalled || checkedOnce) && (
+            <button
+              type="button"
+              onClick={() => void handleCheckUpdates()}
+              disabled={updateStatus === 'checking' || updateStatus === 'installing'}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] hover:bg-slate-100 dark:hover:bg-[#2a2e38] font-medium cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${updateStatus === 'checking' || updateStatus === 'installing' ? 'animate-spin text-[#e8472f]' : ''}`} />
+              <span>
+                {updateStatus === 'installing'
+                  ? 'Installing updates…'
+                  : updateStatus === 'checking'
+                    ? 'Checking…'
+                    : updateStatus === 'ready'
+                      ? 'Reload for Update'
+                      : 'Check for Updates'}
+              </span>
+            </button>
+          )}
+        </div>
+        {checkedOnce && updateStatus === 'up-to-date' && (
+          <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+            Already installed — no updates available (you are on the latest version).
+          </p>
+        )}
+        {checkedOnce && updateStatus === 'offline' && (
+          <p className="text-[11px] text-amber-600 dark:text-amber-400">
+            Offline — connect to the internet to check for updates.
+          </p>
+        )}
+        {updateStatus === 'installing' && (
+          <p className="text-[11px] font-medium text-blue-600 dark:text-blue-400">
+            Installing updates in the background…
+          </p>
+        )}
+        {updateStatus === 'ready' && (
+          <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
+            <span className="font-medium text-emerald-600 dark:text-emerald-400">New update installed — reload to apply.</span>
+            <button
+              type="button"
+              onClick={() => void engine.saveNow().finally(() => window.location.reload())}
+              className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+            >
+              Reload App
+            </button>
+          </div>
+        )}
+        {isInIframe && !isInstalled && snap.desktopMode !== 'electron' && (
+          <p className="text-[10px] text-amber-600 dark:text-amber-400">
+            Tip: Open the standalone app URL in Chrome or Edge on Windows/Mac to install the offline desktop window or use native File System Save.
+          </p>
+        )}
+      </div>
+
+      <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+        <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+          <span>Standalone Windows (.exe), macOS (.dmg) &amp; Linux Kit</span>
+        </div>
+        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+          A complete Electron packaging project with native File/Edit/Playback menus, unsaved-changes guard, and bundled{' '}
+          <strong>FFmpeg</strong> (H.264 MP4 export) is included in the repository’s <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-[#141519]">desktop/</code> folder.
+        </p>
+        <div className="flex items-center gap-2 p-2 rounded-lg bg-slate-900 text-slate-100 font-mono-num text-[11px] overflow-x-auto overflow-y-hidden studio-scroll">
+          <code className="flex-1 whitespace-nowrap">{buildCmd}</code>
+          <button
+            type="button"
+            onClick={() => void copyCmd()}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-white text-[10px] font-sans font-semibold shrink-0 cursor-pointer"
+          >
+            <Copy className="w-3 h-3" />
+            <span>{copiedCmd ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-slate-600 dark:text-slate-300 pt-0.5">
+          <div className="p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200/80 dark:border-slate-800">
+            <div className="font-semibold text-slate-800 dark:text-slate-100">Windows</div>
+            <div className="font-mono-num text-[10px]">npm run build:win</div>
+          </div>
+          <div className="p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200/80 dark:border-slate-800">
+            <div className="font-semibold text-slate-800 dark:text-slate-100">macOS</div>
+            <div className="font-mono-num text-[10px]">npm run build:mac</div>
+          </div>
+          <div className="p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200/80 dark:border-slate-800">
+            <div className="font-semibold text-slate-800 dark:text-slate-100">Linux</div>
+            <div className="font-mono-num text-[10px]">npm run build:linux</div>
+          </div>
+        </div>
       </div>
     </ModalShell>
   );

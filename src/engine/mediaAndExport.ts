@@ -369,6 +369,7 @@ export async function exportGifFromFrames(
   name: string,
   onProgress?: (cur: number, total: number, detail?: string) => void,
   shouldCancel?: () => boolean,
+  saveFn?: (filename: string, blob: Blob) => Promise<'saved' | 'cancelled'>,
 ): Promise<boolean> {
   if (!frames.length || w <= 0 || h <= 0) return false;
   const s = Math.min(1, 560 / Math.max(w, h));
@@ -443,7 +444,12 @@ export async function exportGifFromFrames(
   if (shouldCancel?.()) return false;
   const gif = buildGIF(imgs, W2, H2, pal, del);
   if (!gif.length) return false;
-  triggerDownload(`${name || 'animation'}.gif`, new Blob([new Uint8Array(gif)], { type: 'image/gif' }));
+  const outBlob = new Blob([new Uint8Array(gif)], { type: 'image/gif' });
+  const outName = `${name || 'animation'}.gif`;
+  if (saveFn) {
+    return (await saveFn(outName, outBlob)) === 'saved';
+  }
+  triggerDownload(outName, outBlob);
   return true;
 }
 
@@ -455,6 +461,7 @@ export async function exportPngZipFromFrames(
   name: string,
   onProgress?: (cur: number, total: number) => void,
   shouldCancel?: () => boolean,
+  saveFn?: (filename: string, blob: Blob) => Promise<'saved' | 'cancelled'>,
 ): Promise<boolean> {
   if (!frames.length || w <= 0 || h <= 0) return false;
   const c = document.createElement('canvas');
@@ -474,7 +481,12 @@ export async function exportPngZipFromFrames(
     if (onProgress) onProgress(i + 1, frames.length);
   }
   if (shouldCancel?.() || !files.length) return false;
-  triggerDownload(`${name || 'animation'}_pngs.zip`, buildZip(files));
+  const zipBlob = buildZip(files);
+  const zipName = `${name || 'animation'}_pngs.zip`;
+  if (saveFn) {
+    return (await saveFn(zipName, zipBlob)) === 'saved';
+  }
+  triggerDownload(zipName, zipBlob);
   return true;
 }
 
@@ -486,6 +498,7 @@ export async function exportSpriteSheetFromFrames(
   name: string,
   onProgress?: (cur: number, total: number) => void,
   shouldCancel?: () => boolean,
+  saveFn?: (filename: string, blob: Blob) => Promise<'saved' | 'cancelled'>,
 ): Promise<{ cols: number; rows: number; tileW: number; tileH: number } | null> {
   if (!frames.length || w <= 0 || h <= 0) return null;
   const n = Math.max(1, frames.length);
@@ -517,7 +530,13 @@ export async function exportSpriteSheetFromFrames(
   if (shouldCancel?.()) return null;
   const blob = await new Promise<Blob | null>((res) => sheet.toBlob(res, 'image/png'));
   if (!blob) return null;
-  triggerDownload(`${name || 'animation'}_sheet_${cols}x${rows}_${tileW}x${tileH}.png`, blob);
+  const sheetName = `${name || 'animation'}_sheet_${cols}x${rows}_${tileW}x${tileH}.png`;
+  if (saveFn) {
+    const res = await saveFn(sheetName, blob);
+    if (res !== 'saved') return null;
+  } else {
+    triggerDownload(sheetName, blob);
+  }
   return { cols, rows, tileW, tileH };
 }
 
@@ -541,8 +560,13 @@ export async function exportVideoFromFrames(opts: {
   extraTracks: AudioTrackClip[];
   onProgress?: (cur: number, total: number) => void;
   shouldCancel?: () => boolean;
+  saveVideoFn?: (
+    suggestedName: string,
+    blob: Blob,
+    recordedExt: 'mp4' | 'webm',
+  ) => Promise<{ status: 'saved' | 'cancelled'; ext: 'mp4' | 'webm' }>;
 }): Promise<VideoExportResult> {
-  const { fmt, frames, renderFn, w, h, fps, name, audBlob, audVol, audStartFrame, audTrim, extraTracks, onProgress, shouldCancel } = opts;
+  const { fmt, frames, renderFn, w, h, fps, name, audBlob, audVol, audStartFrame, audTrim, extraTracks, onProgress, shouldCancel, saveVideoFn } = opts;
   if (!frames.length || w <= 0 || h <= 0) return null;
   const mp4 = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/mp4'];
   const webm = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
@@ -631,9 +655,16 @@ export async function exportVideoFromFrames(opts: {
   const out = await done;
   stream.getTracks().forEach((t) => t.stop());
   if (cancelled || shouldCancel?.() || out.size === 0) return cancelled || shouldCancel?.() ? 'cancelled' : null;
-  const ext: 'mp4' | 'webm' = mime.includes('mp4') ? 'mp4' : 'webm';
-  triggerDownload(`${name || 'animation'}.${ext}`, out);
-  return { ext, fellBackFromMp4: fmt === 'mp4' && ext !== 'mp4' };
+  const recordedExt: 'mp4' | 'webm' = mime.includes('mp4') ? 'mp4' : 'webm';
+  let finalExt: 'mp4' | 'webm' = recordedExt;
+  if (saveVideoFn) {
+    const saved = await saveVideoFn(`${name || 'animation'}.${recordedExt}`, out, recordedExt);
+    if (saved.status === 'cancelled') return 'cancelled';
+    finalExt = saved.ext;
+  } else {
+    triggerDownload(`${name || 'animation'}.${recordedExt}`, out);
+  }
+  return { ext: finalExt, fellBackFromMp4: fmt === 'mp4' && finalExt !== 'mp4' };
 }
 
 export function makeFrameThumb(

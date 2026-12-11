@@ -92,7 +92,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
   const hasAnyGroup = !!curLayerMeta?.groupId || snap.multiLayerIndices.length >= 2;
 
   return (
-    <aside className="w-[min(86vw,18rem)] md:w-64 lg:w-72 xl:w-80 h-full flex flex-col bg-white dark:bg-[#1c1e24] border-l border-slate-200 dark:border-slate-800 shrink-0 overflow-hidden select-none">
+    <aside
+      data-wheel-scope="true"
+      className="w-[min(86vw,18rem)] md:w-64 lg:w-72 xl:w-80 h-full flex flex-col bg-white dark:bg-[#1c1e24] border-l border-slate-200 dark:border-slate-800 shrink-0 overflow-hidden select-none"
+    >
       {onClose && (
         <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0 md:hidden">
           <span className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-white">
@@ -110,7 +113,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
       )}
       {/* Selection Object Properties */}
       {snap.hasSelection && sel && (
-        <div className={`border-b border-slate-200 dark:border-slate-800 ${objPropsOpen ? 'p-3 space-y-2.5 overflow-y-auto max-h-[54%] studio-scroll' : 'px-3 py-2 shrink-0'}`}>
+        <div
+          data-wheel-scope="true"
+          className={`border-b border-slate-200 dark:border-slate-800 ${objPropsOpen ? 'p-3 space-y-2.5 overflow-y-auto max-h-[54%] studio-scroll' : 'px-3 py-2 shrink-0'}`}
+        >
           <button
             type="button"
             onClick={() => setObjPropsOpen((v) => !v)}
@@ -634,7 +640,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
       </div>
 
       {/* Layer Stack (Top-most layer rendered first) */}
-      <div className="flex-1 min-h-[120px] overflow-y-auto p-2 space-y-1 studio-scroll">
+      <div data-wheel-body="true" className="flex-1 min-h-[120px] overflow-y-auto p-2 space-y-1 studio-scroll">
         {[...snap.layers]
           .map((m, i) => ({ m, i }))
           .reverse()

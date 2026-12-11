@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   AudioWaveform,
   Bookmark,
   Bot,
@@ -17,6 +19,8 @@ import {
   Plus,
   RefreshCw,
   Repeat,
+  SkipBack,
+  SkipForward,
   Sliders,
   Sparkles,
   Square,
@@ -103,12 +107,21 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   useEffect(() => {
     const strip = stripRef.current;
     if (!strip) return;
+    const behavior: ScrollBehavior = snap.playing ? 'auto' : 'smooth';
+    if (snap.frameIndex <= 0) {
+      strip.scrollTo({ left: 0, behavior });
+      return;
+    }
+    if (snap.frameIndex >= snap.frameCount - 1) {
+      strip.scrollTo({ left: strip.scrollWidth, behavior });
+      return;
+    }
     const el = strip.querySelector<HTMLElement>(`[data-frame-idx="${snap.frameIndex}"]`);
     if (el) {
       el.scrollIntoView({
         block: 'nearest',
         inline: 'nearest',
-        behavior: snap.playing ? 'auto' : 'smooth',
+        behavior,
       });
     }
   }, [snap.frameIndex, snap.frameCount, snap.playing]);
@@ -131,7 +144,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   }, [ctxMenu]);
 
   const btnCls =
-    'inline-flex items-center justify-center gap-1 h-7 px-2 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer transition shrink-0';
+    'inline-flex items-center justify-center gap-1 h-7 px-2 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#2a2e38] disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition shrink-0';
 
   const studioBtn = (id: ActiveDrawer, label: string, icon: React.ReactNode) => {
     const on = activeDrawer === id;
@@ -160,7 +173,25 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     <footer className="bg-white dark:bg-[#1c1e24] border-t border-slate-200 dark:border-slate-800 shrink-0 select-none">
       {/* Row 1: Transport & Frame Controls */}
       <div className="px-2 sm:px-2.5 py-1 sm:py-1.5 flex flex-wrap items-center gap-1 sm:gap-1.5 border-b border-slate-200 dark:border-slate-800 text-xs">
-        <button type="button" onClick={() => engine.selectFrame(snap.frameIndex - 1)} className={btnCls} title="Previous frame (,)">
+        <button
+          type="button"
+          disabled={snap.frameIndex <= 0}
+          onClick={() => engine.selectFrame(0)}
+          className={btnCls}
+          title="First frame (Home)"
+          aria-label="Jump to first frame"
+        >
+          <SkipBack className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          disabled={snap.frameIndex <= 0}
+          onClick={() => engine.selectFrame(snap.frameIndex - 1)}
+          className={btnCls}
+          title="Previous frame (,)"
+          aria-label="Previous frame"
+        >
           <ChevronLeft className="w-3.5 h-3.5" />
         </button>
 
@@ -188,8 +219,26 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           <span className="hidden sm:inline">{snap.sessionPaused ? 'Resume' : 'Pause'}</span>
         </button>
 
-        <button type="button" onClick={() => engine.selectFrame(snap.frameIndex + 1)} className={btnCls} title="Next frame (.)">
+        <button
+          type="button"
+          disabled={snap.frameIndex >= snap.frameCount - 1}
+          onClick={() => engine.selectFrame(snap.frameIndex + 1)}
+          className={btnCls}
+          title="Next frame (.)"
+          aria-label="Next frame"
+        >
           <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          disabled={snap.frameIndex >= snap.frameCount - 1}
+          onClick={() => engine.selectFrame(snap.frameCount - 1)}
+          className={btnCls}
+          title="Last frame (End)"
+          aria-label="Jump to last frame"
+        >
+          <SkipForward className="w-3.5 h-3.5" />
         </button>
 
         <button
@@ -273,11 +322,25 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           <CopyPlus className="w-3.5 h-3.5" />
           <span className="hidden md:inline">Dup</span>
         </button>
-        <button type="button" onClick={() => engine.moveFrame(-1)} className={btnCls} title="Move frame left">
-          ←
+        <button
+          type="button"
+          disabled={snap.frameIndex <= 0}
+          onClick={() => engine.moveFrame(-1)}
+          className={btnCls}
+          title="Reorder: swap current frame one slot left"
+          aria-label="Move frame left"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
         </button>
-        <button type="button" onClick={() => engine.moveFrame(1)} className={btnCls} title="Move frame right">
-          →
+        <button
+          type="button"
+          disabled={snap.frameIndex >= snap.frameCount - 1}
+          onClick={() => engine.moveFrame(1)}
+          className={btnCls}
+          title="Reorder: swap current frame one slot right"
+          aria-label="Move frame right"
+        >
+          <ArrowRight className="w-3.5 h-3.5" />
         </button>
         <button type="button" onClick={() => engine.deleteFrame()} className={btnCls} title="Delete current frame">
           <Trash2 className="w-3.5 h-3.5 text-rose-500" />
@@ -414,7 +477,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
       )}
 
       {/* Row 2: Frame Strip */}
-      <div ref={stripRef} className="px-2 sm:px-2.5 py-1.5 sm:py-2 flex items-center gap-1.5 overflow-x-auto studio-scroll bg-slate-50/60 dark:bg-[#141519]/60 border-b border-slate-200 dark:border-slate-800 min-h-[64px] sm:min-h-[78px]">
+      <div ref={stripRef} className="px-2 sm:px-2.5 py-1.5 sm:py-2 flex items-center gap-1.5 overflow-x-auto overflow-y-hidden studio-scroll bg-slate-50/60 dark:bg-[#141519]/60 border-b border-slate-200 dark:border-slate-800 min-h-[64px] sm:min-h-[78px]">
         {engine.frames.map((frame, i) => {
           const active = i === snap.frameIndex;
           const sel = snap.selectedFrameIndices.includes(i);
@@ -579,7 +642,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
       )}
 
       {/* Row 3: Audio & Studio Tools Bar */}
-      <div className="px-2.5 py-1.5 flex items-center gap-1.5 overflow-x-auto studio-scroll">
+      <div className="px-2.5 py-1.5 flex items-center gap-1.5 overflow-x-auto overflow-y-hidden studio-scroll">
         <input
           ref={audInputRef}
           type="file"

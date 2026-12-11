@@ -278,6 +278,7 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
 
   return (
     <div
+      data-wheel-scope="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-2 sm:p-5 backdrop-blur-[2px]"
       onClick={onClose}
     >
@@ -321,7 +322,7 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
         </div>
 
         {/* Scrollable Modal Body */}
-        <div className="flex-1 min-h-0 p-3.5 sm:p-5 overflow-y-auto overscroll-contain studio-scroll space-y-3.5">
+        <div data-wheel-body="true" className="flex-1 min-h-0 p-3.5 sm:p-5 overflow-y-auto overscroll-contain studio-scroll space-y-3.5">
           {sceneStrip}
 
           {tab === 'prompt' && (

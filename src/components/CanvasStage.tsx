@@ -782,6 +782,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
         {/* Stage Viewport */}
         <div
           ref={viewRef}
+          data-canvas-stage="true"
+          onMouseDown={(e) => {
+            if (e.button === 1) e.preventDefault();
+          }}
+          onAuxClick={(e) => {
+            if (e.button === 1) e.preventDefault();
+          }}
           onPointerDown={(e) => engine.onStagePointerDown(e.nativeEvent)}
           onPointerMove={(e) => engine.onStagePointerMove(e.nativeEvent)}
           onPointerUp={(e) => engine.onStagePointerUp(e.nativeEvent)}

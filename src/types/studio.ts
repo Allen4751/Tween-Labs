@@ -423,4 +423,6 @@ export interface EngineSnapshot {
   soloLayerIndex: number | null;
   exportState: ExportProgressState | null;
   resumeSeq: number;
+  diskFileName: string | null;
+  desktopMode: 'electron' | 'pwa' | 'web';
 }

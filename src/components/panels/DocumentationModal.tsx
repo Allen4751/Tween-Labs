@@ -227,6 +227,7 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({ onClose 
 
   return (
     <div
+      data-wheel-scope="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-2 sm:p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
@@ -350,7 +351,7 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({ onClose 
             </nav>
           )}
 
-          <div ref={contentRef} className="flex-1 min-w-0 overflow-y-auto overscroll-y-contain touch-pan-y p-3.5 sm:p-5 space-y-4 studio-scroll">
+          <div ref={contentRef} data-wheel-body="true" className="flex-1 min-w-0 overflow-y-auto overscroll-y-contain touch-pan-y p-3.5 sm:p-5 space-y-4 studio-scroll">
             {trimmed ? (
               matchedSections.length === 0 ? (
                 <div className="p-8 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2">

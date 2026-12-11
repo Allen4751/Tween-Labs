@@ -1,0 +1,80 @@
+{
+  "name": "tween-studio-desktop",
+  "productName": "Tween Studio",
+  "version": "2.0.0",
+  "description": "Tween Studio Desktop 2D Animation Suite for Windows, macOS, and Linux",
+  "main": "main.cjs",
+  "author": "Tween Studio",
+  "license": "MIT",
+  "scripts": {
+    "dev": "electron . --dev",
+    "start": "cross-env ELECTRON_BUILD=true npm --prefix .. run build && electron .",
+    "prepare-web": "cross-env ELECTRON_BUILD=true npm --prefix .. run build",
+    "pack:dir": "cross-env ELECTRON_BUILD=true npm --prefix .. run build && electron-builder --dir",
+    "build:win": "cross-env ELECTRON_BUILD=true npm --prefix .. run build && electron-builder --win nsis portable",
+    "build:mac": "cross-env ELECTRON_BUILD=true npm --prefix .. run build && electron-builder --mac dmg zip",
+    "build:linux": "cross-env ELECTRON_BUILD=true npm --prefix .. run build && electron-builder --linux AppImage deb"
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.2.0"
+  },
+  "devDependencies": {
+    "cross-env": "^7.0.3",
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "app.tweenstudio.desktop",
+    "productName": "Tween Studio",
+    "directories": {
+      "output": "../release",
+      "buildResources": "../public"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json",
+      {
+        "from": "../dist",
+        "to": "app-dist",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "../public",
+        "to": "app-public",
+        "filter": ["*.png", "*.svg"]
+      }
+    ],
+    "extraMetadata": {
+      "main": "main.cjs"
+    },
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64", "arm64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ],
+      "icon": "../public/pwa-512x512.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "mac": {
+      "category": "public.app-category.graphics-design",
+      "icon": "../public/pwa-512x512.png"
+    },
+    "linux": {
+      "category": "Graphics;2DGraphics;",
+      "icon": "../public/pwa-512x512.png"
+    },
+    "fileAssociations": [
+      {
+        "ext": "tween.json",
+        "name": "Tween Studio Project",
+        "role": "Editor"
+      }
+    ]
+  }
+}

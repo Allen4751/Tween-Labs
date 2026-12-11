@@ -118,7 +118,7 @@ export const FxDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
         </span>
       </div>
 
-      <div className="flex items-center gap-1 overflow-x-auto pb-0.5 studio-scroll">
+      <div className="flex items-center gap-1 overflow-x-auto overflow-y-hidden pb-0.5 studio-scroll">
         {FX_PRESETS.map((p) => {
           const isMatch =
             fx.op === p.patch.op &&

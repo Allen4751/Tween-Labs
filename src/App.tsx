@@ -1,8 +1,15 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Layers, WifiOff } from 'lucide-react';
+import { Layers, Loader2, WifiOff } from 'lucide-react';
 import { StudioEngine } from './engine/studioEngine';
 import type { Point, ThemeMode, VideoImportInfo } from './types/studio';
 import { useOnlineStatus } from './hooks/usePWAInstall';
+import {
+  dismissAppUpdateBanner,
+  getAppUpdateStatus,
+  subscribeAppUpdateStatus,
+} from './utils/appUpdates';
+import { subscribeDesktopMenuActions } from './utils/desktopBridge';
+import { installGlobalWheelScroll } from './utils/wheelScroll';
 import { TopBar } from './components/TopBar';
 import { ToolRail } from './components/ToolRail';
 import { CanvasStage } from './components/CanvasStage';
@@ -17,6 +24,7 @@ import { AssetsDrawer, SfxDrawer } from './components/panels/LibraryAndSfxDrawer
 import {
   CanvasSizeModal,
   ClearAllProjectsModal,
+  DesktopAppModal,
   HelpModal,
   ProjectsModal,
   ShortcutsModal,
@@ -47,6 +55,7 @@ export default function App() {
   const [canvasSizeOpen, setCanvasSizeOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [desktopModalOpen, setDesktopModalOpen] = useState(false);
   const [clearAllOpen, setClearAllOpen] = useState(false);
   const [mobileInspector, setMobileInspector] = useState(false);
   const [textModalPos, setTextModalPos] = useState<Point | null>(null);
@@ -59,6 +68,7 @@ export default function App() {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isOnline = useOnlineStatus();
   const [offlineDismissed, setOfflineDismissed] = useState(false);
+  const updateStatus = useSyncExternalStore(subscribeAppUpdateStatus, getAppUpdateStatus);
 
   useEffect(() => {
     if (isOnline) setOfflineDismissed(false);
@@ -163,9 +173,63 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (engine.saveStatus !== 'saved') {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    const unsubDesktopMenu = subscribeDesktopMenuActions((action) => {
+      switch (action) {
+        case 'new':
+          engine.newProject('Untitled');
+          break;
+        case 'open':
+          void engine.openDiskProject();
+          break;
+        case 'save':
+          void engine.saveDiskProject(false);
+          break;
+        case 'save-as':
+          void engine.saveDiskProject(true);
+          break;
+        case 'export-png':
+          engine.exportPng();
+          break;
+        case 'export-gif':
+          void engine.exportGif();
+          break;
+        case 'export-mp4':
+          void engine.exportVideo('mp4');
+          break;
+        case 'export-zip':
+          void engine.exportPngZip();
+          break;
+        case 'undo':
+          engine.undo();
+          break;
+        case 'redo':
+          engine.redo();
+          break;
+        case 'play-toggle':
+          engine.togglePlay();
+          break;
+        case 'shortcuts':
+          setShortcutsOpen(true);
+          break;
+        case 'help':
+          setHelpOpen(true);
+          break;
+      }
+    });
+    const unsubWheel = installGlobalWheelScroll();
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      unsubDesktopMenu();
+      unsubWheel();
       if (toastTimer.current) clearTimeout(toastTimer.current);
     };
   }, [engine]);
@@ -190,6 +254,7 @@ export default function App() {
         onOpenCanvasSize={() => setCanvasSizeOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenHelp={() => setHelpOpen(true)}
+        onOpenDesktopApp={() => setDesktopModalOpen(true)}
         onRequestClearAll={() => setClearAllOpen(true)}
       />
 
@@ -261,6 +326,14 @@ export default function App() {
       {canvasSizeOpen && <CanvasSizeModal engine={engine} snap={snap} onClose={() => setCanvasSizeOpen(false)} />}
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
       {helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}
+      {desktopModalOpen && (
+        <DesktopAppModal
+          engine={engine}
+          snap={snap}
+          onClose={() => setDesktopModalOpen(false)}
+          onFallbackOpenFile={() => engine.onOpenFileFallback?.()}
+        />
+      )}
       {clearAllOpen && <ClearAllProjectsModal engine={engine} onClose={() => setClearAllOpen(false)} />}
       {textModalPos && (
         <TextToolModal
@@ -316,6 +389,39 @@ export default function App() {
               style={{ width: `${snap.exportState.pct}%` }}
             />
           </div>
+        </div>
+      )}
+
+      {/* App Update Banner: shows "Installing updates..." while downloading, then "Reload" when ready */}
+      {(updateStatus === 'installing' || updateStatus === 'ready') && (
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold shadow-xl border border-slate-700 dark:border-slate-200 max-w-[calc(100vw-1.5rem)]">
+          {updateStatus === 'installing' ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#e8472f] shrink-0" />
+              <span className="truncate">Installing updates…</span>
+            </>
+          ) : (
+            <>
+              <span className="truncate">Updates installed — reload to apply</span>
+              <button
+                type="button"
+                onClick={() => {
+                  void engine.saveNow().finally(() => window.location.reload());
+                }}
+                className="px-2.5 py-0.5 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white text-[11px] font-bold cursor-pointer shrink-0"
+              >
+                Reload
+              </button>
+              <button
+                type="button"
+                onClick={() => dismissAppUpdateBanner()}
+                aria-label="Dismiss update notice"
+                className="px-1 hover:opacity-75 cursor-pointer font-bold"
+              >
+                ×
+              </button>
+            </>
+          )}
         </div>
       )}
 

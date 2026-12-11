@@ -10,8 +10,10 @@ import {
   Loader2,
   Maximize2,
   Menu,
+  Monitor,
   Moon,
   Redo2,
+  Save,
   Sun,
   Trash2,
   Undo2,
@@ -30,6 +32,7 @@ interface TopBarProps {
   onOpenCanvasSize: () => void;
   onOpenShortcuts: () => void;
   onOpenHelp: () => void;
+  onOpenDesktopApp: () => void;
   onRequestClearAll: () => void;
 }
 
@@ -42,6 +45,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenCanvasSize,
   onOpenShortcuts,
   onOpenHelp,
+  onOpenDesktopApp,
   onRequestClearAll,
 }) => {
   const [nameDraft, setNameDraft] = useState(snap.projectName);
@@ -63,6 +67,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   useEffect(() => {
     setNameDraft(snap.projectName);
   }, [snap.projectName]);
+
+  useEffect(() => {
+    engine.onOpenFileFallback = () => jsonInputRef.current?.click();
+    return () => {
+      engine.onOpenFileFallback = undefined;
+    };
+  }, [engine]);
 
   useEffect(() => {
     if (!exportOpen) return;
@@ -115,12 +126,13 @@ export const TopBar: React.FC<TopBarProps> = ({
     return () => document.removeEventListener('keydown', onKey);
   }, [newOpen]);
 
-  const statusTitle =
+  const baseStatus =
     snap.saveStatus === 'saved'
       ? 'Saved offline in browser'
       : snap.saveStatus === 'saving'
         ? 'Saving changes…'
         : 'Unsaved changes';
+  const statusTitle = snap.diskFileName ? `${baseStatus} · Disk file: ${snap.diskFileName}` : baseStatus;
 
   const btnCls =
     'inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] active:scale-[0.98] transition cursor-pointer disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0';
@@ -300,6 +312,15 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
           <button
             type="button"
+            onClick={onOpenDesktopApp}
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer transition"
+            title="Desktop App (Windows / Mac / Linux) & Direct File Save"
+            aria-label="Desktop App"
+          >
+            <Monitor className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
             onClick={onRequestClearAll}
             className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer transition"
             title="Clear all saved projects in browser"
@@ -434,6 +455,17 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <Keyboard className="w-3.5 h-3.5 text-slate-500" />
                 <span>Keyboard Shortcuts</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onOpenDesktopApp();
+                }}
+                className={menuItemCls}
+              >
+                <Monitor className="w-3.5 h-3.5 text-slate-500" />
+                <span>Desktop App &amp; Disk Save</span>
+              </button>
               <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
               <button
                 type="button"
@@ -543,21 +575,49 @@ export const TopBar: React.FC<TopBarProps> = ({
                 type="button"
                 onClick={() => {
                   setExportOpen(false);
-                  void engine.exportProjectJson();
+                  void engine.saveDiskProject(false);
                 }}
-                className="text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
+                className="flex items-center justify-between gap-2 text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
               >
-                Save Project File (.json)
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <Save className="w-3.5 h-3.5 text-[#e8472f] shrink-0" />
+                  <span className="truncate">{snap.diskFileName ? `Save (${snap.diskFileName})` : 'Save Project File'}</span>
+                </span>
+                <span className="text-[10px] font-mono-num text-slate-400 shrink-0">Ctrl+S</span>
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setExportOpen(false);
-                  jsonInputRef.current?.click();
+                  void engine.saveDiskProject(true);
                 }}
-                className="text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
+                className="flex items-center justify-between gap-2 text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
               >
-                Open Project File (.json)
+                <span>Save Project As…</span>
+                <span className="text-[10px] font-mono-num text-slate-400 shrink-0">Ctrl+Shift+S</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExportOpen(false);
+                  void engine.openDiskProject();
+                }}
+                className="flex items-center justify-between gap-2 text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
+              >
+                <span>Open Project File…</span>
+                <span className="text-[10px] font-mono-num text-slate-400 shrink-0">Ctrl+O</span>
+              </button>
+              <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+              <button
+                type="button"
+                onClick={() => {
+                  setExportOpen(false);
+                  onOpenDesktopApp();
+                }}
+                className="flex items-center gap-2 text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
+              >
+                <Monitor className="w-3.5 h-3.5 text-slate-500" />
+                <span>Desktop App (Win / Mac / Linux)</span>
               </button>
             </div>
           )}
@@ -566,9 +626,14 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* New Project Modal */}
       {newOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]" onClick={() => setNewOpen(false)}>
+        <div
+          data-wheel-scope="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+          onClick={() => setNewOpen(false)}
+        >
           <div
-            className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl"
+            data-wheel-body="true"
+            className="w-full max-w-xs max-h-[90dvh] overflow-y-auto studio-scroll rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-2">New Project</h3>
