@@ -130,6 +130,7 @@ export type AiCommand =
       fillColor?: string;
       strokeColor?: string;
       textColor?: string;
+      alpha?: number;
       name?: string;
     }
   | {
@@ -311,10 +312,15 @@ const OP_ALIASES: Record<string, string> = {
   circle: 'draw_shape',
   line: 'draw_shape',
   stroke: 'draw_stroke',
+  add_stroke: 'draw_stroke',
   path: 'draw_stroke',
   polygon: 'draw_stroke',
+  add_shape: 'draw_shape',
   text: 'add_text',
+  draw_text: 'add_text',
+  add_text_node: 'add_text',
   bubble: 'add_bubble',
+  add_speech_bubble: 'add_bubble',
   speech_bubble: 'add_bubble',
   transform: 'edit_object',
   move_object: 'edit_object',
@@ -441,6 +447,12 @@ function normalizeHexOpt(v: unknown, fallback?: string): string | undefined {
   return fallback;
 }
 
+function numOpt(v: unknown): number | undefined {
+  if (v == null || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
 function normalizePoints(raw: unknown): [number, number][] | null {
   if (!Array.isArray(raw)) return null;
   const pts: [number, number][] = [];
@@ -462,7 +474,7 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
     return null;
   }
   const obj = Object.assign({}, raw as Record<string, unknown>);
-  const rawOp = String(obj.op ?? obj.cmd ?? obj.type ?? obj.command ?? '').trim().toLowerCase();
+  const rawOp = String(obj.op ?? obj.cmd ?? obj.type ?? obj.command ?? obj.action ?? '').trim().toLowerCase();
   if (!rawOp) {
     errors.push(`Step #${index + 1}: Missing "op" field.`);
     return null;
@@ -494,23 +506,23 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
     return {
       op: 'draw_shape',
       shape,
-      x: obj.x != null ? Number(obj.x) : undefined,
-      y: obj.y != null ? Number(obj.y) : undefined,
-      w: obj.w != null ? Number(obj.w) : undefined,
-      h: obj.h != null ? Number(obj.h) : undefined,
-      x1: obj.x1 != null ? Number(obj.x1) : undefined,
-      y1: obj.y1 != null ? Number(obj.y1) : undefined,
-      x2: obj.x2 != null ? Number(obj.x2) : undefined,
-      y2: obj.y2 != null ? Number(obj.y2) : undefined,
+      x: numOpt(obj.x),
+      y: numOpt(obj.y),
+      w: numOpt(obj.w),
+      h: numOpt(obj.h),
+      x1: numOpt(obj.x1),
+      y1: numOpt(obj.y1),
+      x2: numOpt(obj.x2),
+      y2: numOpt(obj.y2),
       color,
       fill: typeof obj.fill === 'boolean' ? obj.fill : fillColor != null ? true : undefined,
       fillColor,
       stroke: typeof obj.stroke === 'boolean' ? obj.stroke : undefined,
-      strokeWidth: obj.strokeWidth != null ? Number(obj.strokeWidth) : obj.size != null ? Number(obj.size) : undefined,
-      alpha: obj.alpha != null ? Number(obj.alpha) : undefined,
-      rotDeg: obj.rotDeg != null ? Number(obj.rotDeg) : undefined,
+      strokeWidth: numOpt(obj.strokeWidth) ?? numOpt(obj.size),
+      alpha: numOpt(obj.alpha),
+      rotDeg: numOpt(obj.rotDeg),
       outlineColor,
-      outlineWidth: obj.outlineWidth != null ? Number(obj.outlineWidth) : undefined,
+      outlineWidth: numOpt(obj.outlineWidth),
       name: typeof obj.name === 'string' ? obj.name : undefined,
     };
   }
@@ -525,15 +537,15 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
       op: 'draw_stroke',
       points: pts,
       color: normalizeHexOpt(obj.color),
-      size: obj.size != null ? Number(obj.size) : undefined,
+      size: numOpt(obj.size) ?? numOpt(obj.strokeWidth),
       brush: typeof obj.brush === 'string' ? (obj.brush as BrushId) : undefined,
-      alpha: obj.alpha != null ? Number(obj.alpha) : undefined,
+      alpha: numOpt(obj.alpha),
       closed: typeof obj.closed === 'boolean' ? obj.closed : undefined,
       fill: typeof obj.fill === 'boolean' ? obj.fill : undefined,
       fillColor: normalizeHexOpt(obj.fillColor),
       stroke: typeof obj.stroke === 'boolean' ? obj.stroke : undefined,
       outlineColor: normalizeHexOpt(obj.outlineColor),
-      outlineWidth: obj.outlineWidth != null ? Number(obj.outlineWidth) : undefined,
+      outlineWidth: numOpt(obj.outlineWidth),
       name: typeof obj.name === 'string' ? obj.name : undefined,
     };
   }
@@ -547,18 +559,18 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
     return {
       op: 'add_text',
       text,
-      x: obj.x != null ? Number(obj.x) : undefined,
-      y: obj.y != null ? Number(obj.y) : undefined,
-      fontSize: obj.fontSize != null ? Number(obj.fontSize) : undefined,
+      x: numOpt(obj.x),
+      y: numOpt(obj.y),
+      fontSize: numOpt(obj.fontSize),
       fontFamily: typeof obj.fontFamily === 'string' ? obj.fontFamily : undefined,
       bold: typeof obj.bold === 'boolean' ? obj.bold : undefined,
       italic: typeof obj.italic === 'boolean' ? obj.italic : undefined,
       align: obj.align === 'left' || obj.align === 'right' || obj.align === 'center' ? obj.align : undefined,
       color: normalizeHexOpt(obj.color),
       outlineColor: normalizeHexOpt(obj.outlineColor),
-      outlineWidth: obj.outlineWidth != null ? Number(obj.outlineWidth) : undefined,
-      alpha: obj.alpha != null ? Number(obj.alpha) : undefined,
-      rotDeg: obj.rotDeg != null ? Number(obj.rotDeg) : undefined,
+      outlineWidth: numOpt(obj.outlineWidth),
+      alpha: numOpt(obj.alpha),
+      rotDeg: numOpt(obj.rotDeg),
       name: typeof obj.name === 'string' ? obj.name : undefined,
     };
   }
@@ -580,12 +592,13 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
         obj.tail === 'bottom-left' || obj.tail === 'bottom-right' || obj.tail === 'top-left' || obj.tail === 'top-right'
           ? obj.tail
           : undefined,
-      x: obj.x != null ? Number(obj.x) : undefined,
-      y: obj.y != null ? Number(obj.y) : undefined,
-      fontSize: obj.fontSize != null ? Number(obj.fontSize) : undefined,
+      x: numOpt(obj.x),
+      y: numOpt(obj.y),
+      fontSize: numOpt(obj.fontSize),
       fillColor: normalizeHexOpt(obj.fillColor),
       strokeColor: normalizeHexOpt(obj.strokeColor),
       textColor: normalizeHexOpt(obj.textColor),
+      alpha: numOpt(obj.alpha),
       name: typeof obj.name === 'string' ? obj.name : undefined,
     };
   }
@@ -600,23 +613,23 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
       op: 'edit_object',
       target,
       layer: typeof obj.layer === 'string' || typeof obj.layer === 'number' ? obj.layer : undefined,
-      x: obj.x != null ? Number(obj.x) : undefined,
-      y: obj.y != null ? Number(obj.y) : undefined,
-      dx: obj.dx != null ? Number(obj.dx) : undefined,
-      dy: obj.dy != null ? Number(obj.dy) : undefined,
-      w: obj.w != null ? Number(obj.w) : undefined,
-      h: obj.h != null ? Number(obj.h) : undefined,
-      sx: obj.sx != null ? Number(obj.sx) : undefined,
-      sy: obj.sy != null ? Number(obj.sy) : undefined,
-      rotDeg: obj.rotDeg != null ? Number(obj.rotDeg) : undefined,
-      alpha: obj.alpha != null ? Number(obj.alpha) : undefined,
+      x: numOpt(obj.x),
+      y: numOpt(obj.y),
+      dx: numOpt(obj.dx),
+      dy: numOpt(obj.dy),
+      w: numOpt(obj.w),
+      h: numOpt(obj.h),
+      sx: numOpt(obj.sx),
+      sy: numOpt(obj.sy),
+      rotDeg: numOpt(obj.rotDeg),
+      alpha: numOpt(obj.alpha),
       color: normalizeHexOpt(obj.color),
       fillColor: normalizeHexOpt(obj.fillColor),
       fill: typeof obj.fill === 'boolean' ? obj.fill : undefined,
       stroke: typeof obj.stroke === 'boolean' ? obj.stroke : undefined,
-      strokeWidth: obj.strokeWidth != null ? Number(obj.strokeWidth) : undefined,
+      strokeWidth: numOpt(obj.strokeWidth),
       outlineColor: normalizeHexOpt(obj.outlineColor),
-      outlineWidth: obj.outlineWidth != null ? Number(obj.outlineWidth) : undefined,
+      outlineWidth: numOpt(obj.outlineWidth),
       zOrder:
         obj.zOrder === 'front' || obj.zOrder === 'forward' || obj.zOrder === 'backward' || obj.zOrder === 'back'
           ? obj.zOrder
@@ -656,23 +669,31 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
       layer: typeof obj.layer === 'string' || typeof obj.layer === 'number' ? obj.layer : undefined,
       frames,
       to: {
-        x: toObj.x != null ? Number(toObj.x) : undefined,
-        y: toObj.y != null ? Number(toObj.y) : undefined,
-        dx: toObj.dx != null ? Number(toObj.dx) : undefined,
-        dy: toObj.dy != null ? Number(toObj.dy) : undefined,
-        w: toObj.w != null ? Number(toObj.w) : undefined,
-        h: toObj.h != null ? Number(toObj.h) : undefined,
-        sx: toObj.sx != null ? Number(toObj.sx) : undefined,
-        sy: toObj.sy != null ? Number(toObj.sy) : undefined,
-        rotDeg: toObj.rotDeg != null ? Number(toObj.rotDeg) : undefined,
-        alpha: toObj.alpha != null ? Number(toObj.alpha) : undefined,
+        x: numOpt(toObj.x),
+        y: numOpt(toObj.y),
+        dx: numOpt(toObj.dx),
+        dy: numOpt(toObj.dy),
+        w: numOpt(toObj.w),
+        h: numOpt(toObj.h),
+        sx: numOpt(toObj.sx),
+        sy: numOpt(toObj.sy),
+        rotDeg: numOpt(toObj.rotDeg),
+        alpha: numOpt(toObj.alpha),
       },
       ease: typeof obj.ease === 'string' ? (obj.ease as EasingId) : undefined,
       arc:
         typeof obj.arc === 'boolean'
           ? obj.arc
-          : obj.arc && typeof obj.arc === 'object' && 'x' in obj.arc && 'y' in obj.arc
-            ? { x: Number((obj.arc as { x: unknown }).x), y: Number((obj.arc as { y: unknown }).y) }
+          : obj.arc &&
+              typeof obj.arc === 'object' &&
+              'x' in obj.arc &&
+              'y' in obj.arc &&
+              numOpt((obj.arc as { x: unknown }).x) != null &&
+              numOpt((obj.arc as { y: unknown }).y) != null
+            ? {
+                x: numOpt((obj.arc as { x: unknown }).x)!,
+                y: numOpt((obj.arc as { y: unknown }).y)!,
+              }
             : undefined,
     };
   }
@@ -961,7 +982,7 @@ Reply with ONLY a single \`\`\`json ... \`\`\` block using the Tween Studio AI C
 
   const sfxList = SFX_CATALOG.map((s) => s.id).join(', ');
   const charList = CHAR_PRESETS.map((c) => c.name).join(', ');
-  const poseList = Object.keys(CHAR_POSES).slice(0, 14).join(', ');
+  const poseList = Object.keys(CHAR_POSES).join(', ');
   const propList = Object.keys(CHAR_PROPS).filter((k) => k !== 'none').join(', ');
 
   const scopeNote =
@@ -986,18 +1007,20 @@ Top level:
 }
 \`\`\`
 
-Conventions:
+Conventions & Critical Rules:
 - Coordinates: \`x\` in \`0..${engine.W}\`, \`y\` in \`0..${engine.H}\` (center is \`${Math.round(engine.W / 2)}, ${Math.round(engine.H / 2)}\`).
 - Frame numbers and layer indices are **1-based** (\`frame: 1\` is the first frame).
-- Give created shapes/strokes/text a clear \`"name"\` so later \`tween_object\` / \`edit_object\` steps can target them by name (or omit \`target\` in \`tween_object\` to animate the most recently created object).
+- **Multi-layer rule (important!)**: Put static scenery/backgrounds on Layer 1 (\`Ground\`), then call \`add_layer\` (\`"allFrames": true\`) for characters or foreground moving elements so backgrounds remain visible during walks/tweens.
+- **Timeline rule (important!)**: \`tween_object\` and \`walk_character\` **automatically create and advance frames** (\`frames\` steps forward from the current frame). Do NOT pre-create empty frames with \`add_frame\` before calling \`tween_object\` or \`walk_character\`. Use \`set_hold\` for pauses instead of adding lots of empty frames.
+- Give created shapes/strokes/text a clear \`"name"\` so later \`tween_object\` / \`edit_object\` steps can target them by name (always pass \`"target"\` in \`tween_object\`!).
 - \`alpha\` is \`0..1\`. Colors are 6-digit hex like \`"#e8472f"\`.
 
 Available \`op\` commands:
 1. \`{ "op": "set_canvas", "fps": 12, "paperBg": "white|cream|slate|checker", "loop": true }\`
 2. \`{ "op": "select_frame", "frame": 1 }\`
-3. \`{ "op": "add_frame", "count": 1, "duplicate": false, "hold": 1 }\`
-4. \`{ "op": "delete_frame", "frame": 1 }\` | \`{ "op": "clear_frame", "frame": 1 }\` | \`{ "op": "set_hold", "frame": 1, "hold": 3 }\`
-5. \`{ "op": "add_layer", "name": "FG", "allFrames": true }\` | \`{ "op": "select_layer", "layer": 2 }\` (or layer name) | \`{ "op": "set_layer", "name": "Sky", "opacity": 80, "blendMode": "source-over|multiply|screen|overlay|darken|lighten", "visible": true }\`
+3. \`{ "op": "add_frame", "count": 1, "duplicate": false, "hold": 1 }\` (use \`duplicate: true\` when continuing a scene into the next beat, or \`duplicate: false\` when cutting to a brand-new setting)
+4. \`{ "op": "delete_frame", "frame": 1 }\` | \`{ "op": "clear_frame", "frame": 1 }\` | \`{ "op": "set_hold", "frame": 1, "hold": 6 }\`
+5. \`{ "op": "add_layer", "name": "Character", "allFrames": true }\` | \`{ "op": "select_layer", "layer": 2 }\` (or layer name) | \`{ "op": "set_layer", "name": "Sky", "opacity": 80, "blendMode": "source-over|multiply|screen|overlay|darken|lighten", "visible": true }\`
 6. \`{ "op": "draw_shape", "shape": "rect|ellipse|line", "x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H / 2)}, "w": 120, "h": 120, "color": "#1b1f2a", "fill": true, "fillColor": "#e8472f", "stroke": true, "strokeWidth": 4, "rotDeg": 0, "alpha": 1, "name": "Ball" }\` (or \`x1,y1,x2,y2\` for lines)
 7. \`{ "op": "draw_stroke", "points": [[100,${Math.round(engine.H * 0.74)}],[${Math.round(engine.W * 0.31)},${Math.round(engine.H * 0.6)}],[${Math.round(engine.W * 0.52)},${Math.round(engine.H * 0.74)}]], "color": "#2d6cdf", "size": 6, "brush": "round|pencil|soft|chalk|chisel|calli", "closed": false, "fill": false, "fillColor": "#ffffff", "outlineColor": "#1b1f2a", "outlineWidth": 3, "name": "Hill" }\`
 8. \`{ "op": "add_text", "text": "HELLO", "x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H * 0.28)}, "fontSize": 52, "bold": true, "italic": false, "align": "center", "color": "#ffffff", "outlineColor": "#1b1f2a", "outlineWidth": 5, "name": "Title" }\`
@@ -1005,10 +1028,10 @@ Available \`op\` commands:
 10. \`{ "op": "edit_object", "target": "Ball", "dx": 20, "dy": -10, "w": 140, "h": 140, "rotDeg": 15, "alpha": 0.9, "color": "#...", "fillColor": "#...", "zOrder": "front|forward|backward|back" }\`
 11. \`{ "op": "delete_object", "target": "Ball" }\`
 12. \`{ "op": "tween_object", "target": "Ball", "frames": 12, "to": { "x": ${Math.round(engine.W * 0.8)}, "y": ${Math.round(engine.H * 0.78)}, "rotDeg": 360, "sx": 1.15, "sy": 0.85, "alpha": 1 }, "ease": "linear|inout|in|out|back|bounce|elastic", "arc": true }\` (or \`arc: {"x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H * 0.16)}}\`)
-13. \`{ "op": "place_character", "preset": "${charList}", "pose": "${poseList}", "x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H * 0.85)}, "scale": 0.95, "prop": "${propList}" }\`
-14. \`{ "op": "walk_character", "preset": "Alex", "x1": ${Math.round(engine.W * 0.16)}, "x2": ${Math.round(engine.W * 0.82)}, "y": ${Math.round(engine.H * 0.85)}, "scale": 0.95, "frames": 18, "run": false }\`
+13. \`{ "op": "place_character", "preset": "${charList}", "pose": "${poseList}", "x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H * 0.85)}, "scale": 0.95, "prop": "${propList}" }\` (Note: \`place_character\` places on the CURRENT frame only; if cutting to a new frame, call \`add_frame\` with \`duplicate: false\` or \`duplicate: true\` without extra characters)
+14. \`{ "op": "walk_character", "preset": "Alex", "x1": ${Math.round(engine.W * 0.16)}, "x2": ${Math.round(engine.W * 0.82)}, "y": ${Math.round(engine.H * 0.85)}, "scale": 0.95, "frames": 18, "run": false }\` (automatically draws each walk frame onto the active layer)
 15. \`{ "op": "run_script", "fps": 12, "background": "nightroom|blank", "replaceAll": false, "preset": "Maya", "actions": [{"do":"enter","to":"table"},{"do":"say","text":"Hi!","emotion":"happy","gesture":"hands"}] }\`
-16. \`{ "op": "set_camera", "frame": 1, "x": 0, "y": 0, "z": 1.25, "ease": "inout" }\` (\`x,y\` pan offset in px, \`z\` zoom \`0.5..3\`)
+16. \`{ "op": "set_camera", "frame": 1, "x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H / 2)}, "z": 1.25, "ease": "inout" }\` (\`x,y\` is the camera focal center; canvas center is \`${Math.round(engine.W / 2)}, ${Math.round(engine.H / 2)}\`, \`z\` zoom \`0.5..3\`. Set a neutral key \`z: 1\` on an earlier frame before zooming!)
 17. \`{ "op": "set_fx", "frame": 1, "bri": 100, "con": 105, "sat": 120, "hue": 0, "blur": 0, "fxOpacity": 100, "zoom": 100, "inv": false }\` (neutral defaults: bri/con/sat/fxOpacity/zoom = 100)
 18. \`{ "op": "add_sfx", "frame": 1, "sfxId": "${sfxList}" }\`
 
@@ -1059,8 +1082,8 @@ export function getAiBridgeDemos(W = 960, H = 540): { name: string; badge: strin
           { op: 'select_frame', frame: 1 },
           { op: 'add_text', text: 'TWEEN STUDIO', x: px(480), y: py(245), fontSize: sz(58), bold: true, color: '#ffffff', outlineColor: '#e8472f', outlineWidth: 4, alpha: 0.25, name: 'HeroTitle' },
           { op: 'tween_object', target: 'HeroTitle', frames: 10, to: { y: py(255), sx: 1.08, sy: 1.08, alpha: 1 }, ease: 'back' },
-          { op: 'set_camera', frame: 1, x: 0, y: 0, z: 1.0, ease: 'inout' },
-          { op: 'set_camera', frame: 11, x: 0, y: 0, z: 1.18, ease: 'inout' },
+          { op: 'set_camera', frame: 1, x: px(480), y: py(270), z: 1.0, ease: 'inout' },
+          { op: 'set_camera', frame: 11, x: px(480), y: py(270), z: 1.18, ease: 'inout' },
           { op: 'set_hold', frame: 11, hold: 8 },
           { op: 'add_sfx', frame: 1, sfxId: 'chime' },
         ],

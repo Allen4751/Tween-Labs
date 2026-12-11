@@ -100,11 +100,12 @@ class TweenIDB {
     }
   }
 
-  async delK(k: string): Promise<void> {
+  async delK(k: string): Promise<boolean> {
     try {
       await this.tx('readwrite', (s) => s.delete(k));
+      return true;
     } catch {
-      // ignore storage errors
+      return false;
     }
   }
 

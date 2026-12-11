@@ -195,8 +195,9 @@ export function computeVisemes(
       r += rms[t];
       z += zc[t];
     }
-    r /= b - a;
-    z /= b - a;
+    const span = Math.max(1, b - a);
+    r /= span;
+    z /= span;
     const lv = (r / mx) * sens;
     let k = 'A';
     if (lv >= 0.08) {
@@ -209,6 +210,156 @@ export function computeVisemes(
   return out;
 }
 
+interface ColorBin {
+  r: number;
+  g: number;
+  b: number;
+  count: number;
+}
+
+export function buildAdaptiveGifPalette(hist: Uint32Array): {
+  pal: Uint8Array;
+  palCount: number;
+  mapRgb555: (idx15: number) => number;
+} {
+  const bins: ColorBin[] = [];
+  for (let k = 0; k < hist.length; k++) {
+    const count = hist[k];
+    if (!count) continue;
+    const r = Math.round((((k >> 10) & 31) * 255) / 31);
+    const g = Math.round((((k >> 5) & 31) * 255) / 31);
+    const b = Math.round(((k & 31) * 255) / 31);
+    bins.push({ r, g, b, count });
+  }
+  if (!bins.length) bins.push({ r: 255, g: 255, b: 255, count: 1 });
+
+  interface ColorBox {
+    bins: ColorBin[];
+    totalCount: number;
+    axis: 'r' | 'g' | 'b';
+    range: number;
+  }
+
+  const makeBox = (list: ColorBin[]): ColorBox => {
+    let rMin = 255;
+    let rMax = 0;
+    let gMin = 255;
+    let gMax = 0;
+    let bMin = 255;
+    let bMax = 0;
+    let totalCount = 0;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      totalCount += c.count;
+      if (c.r < rMin) rMin = c.r;
+      if (c.r > rMax) rMax = c.r;
+      if (c.g < gMin) gMin = c.g;
+      if (c.g > gMax) gMax = c.g;
+      if (c.b < bMin) bMin = c.b;
+      if (c.b > bMax) bMax = c.b;
+    }
+    const rr = rMax - rMin;
+    const gr = gMax - gMin;
+    const br = bMax - bMin;
+    let axis: 'r' | 'g' | 'b' = 'r';
+    let range = rr;
+    if (gr > range) {
+      axis = 'g';
+      range = gr;
+    }
+    if (br > range) {
+      axis = 'b';
+      range = br;
+    }
+    return { bins: list, totalCount, axis, range };
+  };
+
+  const boxes: ColorBox[] = [makeBox(bins)];
+  while (boxes.length < 256) {
+    let bestIdx = -1;
+    let bestScore = 0;
+    for (let i = 0; i < boxes.length; i++) {
+      const bx = boxes[i];
+      if (bx.bins.length <= 1 || bx.range <= 0) continue;
+      const score = bx.range * Math.log2(bx.totalCount + 1);
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) break;
+    const target = boxes[bestIdx];
+    const axis = target.axis;
+    target.bins.sort((a, b) => a[axis] - b[axis]);
+    const half = target.totalCount / 2;
+    let acc = 0;
+    let split = 1;
+    for (let i = 0; i < target.bins.length - 1; i++) {
+      acc += target.bins[i].count;
+      if (acc >= half) {
+        split = Math.max(1, i + 1);
+        break;
+      }
+    }
+    const left = makeBox(target.bins.slice(0, split));
+    const right = makeBox(target.bins.slice(split));
+    boxes.splice(bestIdx, 1, left, right);
+  }
+
+  const pal = new Uint8Array(768);
+  const palCount = Math.min(256, boxes.length);
+  for (let i = 0; i < palCount; i++) {
+    const list = boxes[i].bins;
+    let sr = 0;
+    let sg = 0;
+    let sb = 0;
+    let sc = 0;
+    for (let j = 0; j < list.length; j++) {
+      const c = list[j];
+      sr += c.r * c.count;
+      sg += c.g * c.count;
+      sb += c.b * c.count;
+      sc += c.count;
+    }
+    const d = Math.max(1, sc);
+    pal[i * 3] = Math.round(sr / d);
+    pal[i * 3 + 1] = Math.round(sg / d);
+    pal[i * 3 + 2] = Math.round(sb / d);
+  }
+  for (let i = palCount; i < 256; i++) {
+    pal[i * 3] = 255;
+    pal[i * 3 + 1] = 255;
+    pal[i * 3 + 2] = 255;
+  }
+
+  const lut = new Int16Array(32768);
+  lut.fill(-1);
+  const mapRgb555 = (idx15: number): number => {
+    const hit = lut[idx15];
+    if (hit >= 0) return hit;
+    const r = Math.round((((idx15 >> 10) & 31) * 255) / 31);
+    const g = Math.round((((idx15 >> 5) & 31) * 255) / 31);
+    const b = Math.round(((idx15 & 31) * 255) / 31);
+    let best = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < palCount; i++) {
+      const dr = r - pal[i * 3];
+      const dg = g - pal[i * 3 + 1];
+      const db = b - pal[i * 3 + 2];
+      const d = dr * dr + dg * dg + db * db;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+        if (d === 0) break;
+      }
+    }
+    lut[idx15] = best;
+    return best;
+  };
+
+  return { pal, palCount, mapRgb555 };
+}
+
 export async function exportGifFromFrames(
   frames: FrameData[],
   renderFn: (f: FrameData, i: number, cv: HTMLCanvasElement, edit: boolean) => void,
@@ -216,9 +367,10 @@ export async function exportGifFromFrames(
   h: number,
   fps: number,
   name: string,
-  onProgress?: (cur: number, total: number) => void,
+  onProgress?: (cur: number, total: number, detail?: string) => void,
   shouldCancel?: () => boolean,
 ): Promise<boolean> {
+  if (!frames.length || w <= 0 || h <= 0) return false;
   const s = Math.min(1, 560 / Math.max(w, h));
   const W2 = Math.max(2, (Math.round(w * s) + 1) & ~1);
   const H2 = Math.max(2, (Math.round(h * s) + 1) & ~1);
@@ -229,30 +381,13 @@ export async function exportGifFromFrames(
   const tmp = document.createElement('canvas');
   tmp.width = w;
   tmp.height = h;
-  const pal = new Uint8Array(768);
-  for (let i = 0; i < 216; i++) {
-    pal[i * 3] = Math.round(((i / 36) | 0) * 51);
-    pal[i * 3 + 1] = Math.round((((i / 6) | 0) % 6) * 51);
-    pal[i * 3 + 2] = Math.round((i % 6) * 51);
-  }
-  const grays = 39;
-  for (let j = 0; j < grays; j++) {
-    const v = Math.round((j * 255) / (grays - 1));
-    pal[(216 + j) * 3] = v;
-    pal[(216 + j) * 3 + 1] = v;
-    pal[(216 + j) * 3 + 2] = v;
-  }
-  pal[255 * 3] = pal[255 * 3 + 1] = pal[255 * 3 + 2] = 255;
 
-  const qCol = (r: number, gr: number, b: number) => {
-    if (Math.abs(r - gr) < 12 && Math.abs(gr - b) < 12) {
-      return 216 + Math.min(grays - 1, Math.round((((r + gr + b) / 3) * (grays - 1)) / 255));
-    }
-    return Math.round((r * 5) / 255) * 36 + Math.round((gr * 5) / 255) * 6 + Math.round((b * 5) / 255);
-  };
-
-  const imgs: Uint8Array[] = [];
+  const pixelCount = W2 * H2;
+  const cacheFrames = frames.length * pixelCount <= 18_000_000;
+  const rgb15Frames: Uint16Array[] = [];
+  const hist = new Uint32Array(32768);
   const del: number[] = [];
+
   for (let i = 0; i < frames.length; i++) {
     if (shouldCancel?.()) return false;
     const f = frames[i];
@@ -261,17 +396,53 @@ export async function exportGifFromFrames(
     g.fillRect(0, 0, W2, H2);
     g.drawImage(tmp, 0, 0, W2, H2);
     const d = g.getImageData(0, 0, W2, H2).data;
-    const idx = new Uint8Array(W2 * H2);
-    for (let p = 0; p < idx.length; p++) {
-      idx[p] = qCol(d[p * 4], d[p * 4 + 1], d[p * 4 + 2]);
+    const q15 = cacheFrames ? new Uint16Array(pixelCount) : null;
+    for (let p = 0; p < pixelCount; p++) {
+      const k = ((d[p * 4] >> 3) << 10) | ((d[p * 4 + 1] >> 3) << 5) | (d[p * 4 + 2] >> 3);
+      hist[k]++;
+      if (q15) q15[p] = k;
     }
-    imgs.push(idx);
-    del.push(Math.max(2, Math.round(((f.hold || 1) * 100) / fps)));
-    if (onProgress) onProgress(i + 1, frames.length);
+    if (q15) rgb15Frames.push(q15);
+    del.push(Math.max(2, Math.round(((f.hold || 1) * 100) / Math.max(1, fps))));
+    if (onProgress) {
+      const pct = Math.max(1, Math.round(((i + 1) / frames.length) * (cacheFrames ? 75 : 50)));
+      onProgress(pct, 100, `Rendering ${i + 1} / ${frames.length}`);
+    }
     if (i % 2 === 1) await new Promise((r) => setTimeout(r, 0));
   }
   if (shouldCancel?.()) return false;
+
+  const { pal, mapRgb555 } = buildAdaptiveGifPalette(hist);
+  const imgs: Uint8Array[] = [];
+  for (let i = 0; i < frames.length; i++) {
+    if (shouldCancel?.()) return false;
+    const idx = new Uint8Array(pixelCount);
+    if (cacheFrames) {
+      const q15 = rgb15Frames[i];
+      for (let p = 0; p < pixelCount; p++) idx[p] = mapRgb555(q15[p]);
+    } else {
+      renderFn(frames[i], i, tmp, false);
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, W2, H2);
+      g.drawImage(tmp, 0, 0, W2, H2);
+      const d = g.getImageData(0, 0, W2, H2).data;
+      for (let p = 0; p < pixelCount; p++) {
+        const k = ((d[p * 4] >> 3) << 10) | ((d[p * 4 + 1] >> 3) << 5) | (d[p * 4 + 2] >> 3);
+        idx[p] = mapRgb555(k);
+      }
+    }
+    imgs.push(idx);
+    if (onProgress) {
+      const base = cacheFrames ? 75 : 50;
+      const pct = base + Math.round(((i + 1) / frames.length) * (100 - base));
+      onProgress(pct, 100, `Encoding ${i + 1} / ${frames.length}`);
+    }
+    if (i % 3 === 2) await new Promise((r) => setTimeout(r, 0));
+  }
+
+  if (shouldCancel?.()) return false;
   const gif = buildGIF(imgs, W2, H2, pal, del);
+  if (!gif.length) return false;
   triggerDownload(`${name || 'animation'}.gif`, new Blob([new Uint8Array(gif)], { type: 'image/gif' }));
   return true;
 }
@@ -285,6 +456,7 @@ export async function exportPngZipFromFrames(
   onProgress?: (cur: number, total: number) => void,
   shouldCancel?: () => boolean,
 ): Promise<boolean> {
+  if (!frames.length || w <= 0 || h <= 0) return false;
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
@@ -301,7 +473,7 @@ export async function exportPngZipFromFrames(
     }
     if (onProgress) onProgress(i + 1, frames.length);
   }
-  if (shouldCancel?.()) return false;
+  if (shouldCancel?.() || !files.length) return false;
   triggerDownload(`${name || 'animation'}_pngs.zip`, buildZip(files));
   return true;
 }
@@ -315,6 +487,7 @@ export async function exportSpriteSheetFromFrames(
   onProgress?: (cur: number, total: number) => void,
   shouldCancel?: () => boolean,
 ): Promise<{ cols: number; rows: number; tileW: number; tileH: number } | null> {
+  if (!frames.length || w <= 0 || h <= 0) return null;
   const n = Math.max(1, frames.length);
   const cols = Math.min(8, Math.max(1, Math.ceil(Math.sqrt(n))));
   const rows = Math.ceil(n / cols);
@@ -348,6 +521,11 @@ export async function exportSpriteSheetFromFrames(
   return { cols, rows, tileW, tileH };
 }
 
+export type VideoExportResult =
+  | { ext: 'mp4' | 'webm'; fellBackFromMp4: boolean }
+  | 'cancelled'
+  | null;
+
 export async function exportVideoFromFrames(opts: {
   fmt: 'webm' | 'mp4';
   frames: FrameData[];
@@ -363,8 +541,9 @@ export async function exportVideoFromFrames(opts: {
   extraTracks: AudioTrackClip[];
   onProgress?: (cur: number, total: number) => void;
   shouldCancel?: () => boolean;
-}): Promise<string | null> {
+}): Promise<VideoExportResult> {
   const { fmt, frames, renderFn, w, h, fps, name, audBlob, audVol, audStartFrame, audTrim, extraTracks, onProgress, shouldCancel } = opts;
+  if (!frames.length || w <= 0 || h <= 0) return null;
   const mp4 = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/mp4'];
   const webm = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
   const list = fmt === 'mp4' ? [...mp4, ...webm] : [...webm, ...mp4];
@@ -374,8 +553,13 @@ export async function exportVideoFromFrames(opts: {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
-  const stream = c.captureStream(fps);
-  const track = stream.getVideoTracks()[0] as MediaStreamTrack & { requestFrame?: () => void };
+  let stream = c.captureStream(0);
+  let track = stream.getVideoTracks()[0] as MediaStreamTrack & { requestFrame?: () => void };
+  if (!track || typeof track.requestFrame !== 'function') {
+    stream.getTracks().forEach((t) => t.stop());
+    stream = c.captureStream(fps);
+    track = stream.getVideoTracks()[0] as MediaStreamTrack & { requestFrame?: () => void };
+  }
 
   let ac: AudioContext | null = null;
   const cleanups: (() => void)[] = [];
@@ -385,6 +569,7 @@ export async function exportVideoFromFrames(opts: {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       ac = new AC();
+      if (ac.state === 'suspended') await ac.resume().catch(() => {});
       const dst = ac.createMediaStreamDestination();
       const addClip = async (blob: Blob, off: number, trim: number, trimEnd: number, vol: number) => {
         if (!ac) return;
@@ -406,7 +591,7 @@ export async function exportVideoFromFrames(opts: {
           }
         });
       };
-      if (audBlob) await addClip(audBlob, (audStartFrame - 1) / fps, audTrim, 0, audVol);
+      if (audBlob) await addClip(audBlob, (audStartFrame - 1) / Math.max(1, fps), audTrim, 0, audVol);
       for (const tr of extraTracks) await addClip(tr.blob, tr.offset, tr.trim || 0, tr.trimEnd || 0, tr.vol);
       dst.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
     } catch {
@@ -421,28 +606,34 @@ export async function exportVideoFromFrames(opts: {
   };
   const done = new Promise<Blob>((res) => {
     rec.onstop = () => res(new Blob(chunks, { type: mime.split(';')[0] }));
+    rec.onerror = () => res(new Blob(chunks, { type: mime.split(';')[0] }));
   });
-  rec.start();
+  rec.start(250);
   let cancelled = false;
+  const tStart = performance.now();
+  let targetMs = 0;
   for (let i = 0; i < frames.length; i++) {
     if (shouldCancel?.()) {
       cancelled = true;
       break;
     }
     renderFn(frames[i], i, c, false);
-    if (track.requestFrame) track.requestFrame();
+    if (track?.requestFrame) track.requestFrame();
     if (onProgress) onProgress(i + 1, frames.length);
-    await new Promise((r) => setTimeout(r, ((frames[i].hold || 1) * 1000) / fps));
+    targetMs += ((frames[i].hold || 1) * 1000) / Math.max(1, fps);
+    const waitMs = targetMs - (performance.now() - tStart);
+    if (waitMs > 1) await new Promise((r) => setTimeout(r, waitMs));
+    else await new Promise((r) => setTimeout(r, 0));
   }
-  rec.stop();
+  if (rec.state !== 'inactive') rec.stop();
   cleanups.forEach((fn) => fn());
   if (ac) ac.close().catch(() => {});
-  await done;
-  if (cancelled || shouldCancel?.()) return 'cancelled';
-  const out = new Blob(chunks, { type: mime.split(';')[0] });
-  const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+  const out = await done;
+  stream.getTracks().forEach((t) => t.stop());
+  if (cancelled || shouldCancel?.() || out.size === 0) return cancelled || shouldCancel?.() ? 'cancelled' : null;
+  const ext: 'mp4' | 'webm' = mime.includes('mp4') ? 'mp4' : 'webm';
   triggerDownload(`${name || 'animation'}.${ext}`, out);
-  return ext;
+  return { ext, fellBackFromMp4: fmt === 'mp4' && ext !== 'mp4' };
 }
 
 export function makeFrameThumb(

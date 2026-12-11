@@ -171,7 +171,7 @@ interface DragState {
   ruled?: boolean;
   cx0?: number;
   cy0?: number;
-  start?: { cx: number; cy: number; sx: number; sy: number; rot: number; w?: number; h?: number };
+  start?: { cx: number; cy: number; sx: number; sy: number; rot: number; alpha?: number; w?: number; h?: number };
   startShape?: ShapeSpec | null;
   preObjs?: SceneNode[] | null;
   s?: Point;
@@ -319,6 +319,7 @@ export class StudioEngine {
   private pointers = new Map<number, Point>();
   private pinchStart: { d: number; z: number; cx: number; cy: number; px: number; py: number } | null = null;
   private resumeSeq = 0;
+  private saveFailWarned = false;
 
   // Subscribers & Callbacks
   private listeners = new Set<() => void>();
@@ -1572,7 +1573,7 @@ export class StudioEngine {
         li: this.li,
         objectId: nextOid(),
         objectName: 'Selection',
-        start: { cx, cy, sx: 1, sy: 1, rot: 0, w: bmp.width, h: bmp.height },
+        start: { cx, cy, sx: 1, sy: 1, rot: 0, alpha: 1, w: bmp.width, h: bmp.height },
       },
       extra,
     );
@@ -1583,6 +1584,7 @@ export class StudioEngine {
         sx: this.floatSel.sx,
         sy: this.floatSel.sy,
         rot: this.floatSel.rot,
+        alpha: this.floatSel.alpha,
         w: this.floatSel.w,
         h: this.floatSel.h,
       };
@@ -1945,7 +1947,7 @@ export class StudioEngine {
           pts: [],
           s: this.fPt(s, 0, 0),
           a0: Math.atan2(p.y - s.cy, p.x - s.cx),
-          start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, w: s.w, h: s.h },
+          start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, alpha: s.alpha, w: s.w, h: s.h },
           startShape: s.shape ? Object.assign({}, s.shape, { a: Object.assign({}, s.shape.a), b: Object.assign({}, s.shape.b) }) : null,
           preObjs,
         };
@@ -2058,7 +2060,7 @@ export class StudioEngine {
           last: p,
           pts: [],
           a0: 0,
-          start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, w: s.w, h: s.h },
+          start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, alpha: s.alpha, w: s.w, h: s.h },
           startShape: s.shape ? Object.assign({}, s.shape, { a: Object.assign({}, s.shape.a), b: Object.assign({}, s.shape.b) }) : null,
           preObjs,
         };
@@ -2080,7 +2082,7 @@ export class StudioEngine {
               last: p,
               pts: [],
               a0: 0,
-              start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, w: s.w, h: s.h },
+              start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, alpha: s.alpha, w: s.w, h: s.h },
             };
           }
           return;
@@ -4214,8 +4216,8 @@ export class StudioEngine {
   applyObjTween(n: number, easeId: EasingId, customBezier: [number, number, number, number] = [0.25, 0.1, 0.25, 1]): void {
     const s = this.floatSel;
     if (!s || n < 1) return;
-    const a = Object.assign({}, s.start);
-    const b = { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot };
+    const a = Object.assign({ alpha: 1 }, s.start);
+    const b = { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, alpha: s.alpha ?? 1 };
     const useArc = this.motionArcOn;
     const ctrl = useArc ? Object.assign({}, this.getTweenCurveCtrl()) : null;
     const ez =
@@ -4243,6 +4245,7 @@ export class StudioEngine {
     const baseNode = (L._objs || []).find((o) => o.id === objId) || node;
     const sx0 = a.w && baseNode.w ? (a.w * a.sx) / baseNode.w : a.sx;
     const sy0 = a.h && baseNode.h ? (a.h * a.sy) / baseNode.h : a.sy;
+    const alpha0 = a.alpha == null ? 1 : a.alpha;
     for (let k = 0; k <= n; k++) {
       const u = ez(k / n);
       let cx = a.cx + (b.cx - a.cx) * u;
@@ -4258,6 +4261,7 @@ export class StudioEngine {
         sx: sx0 + (b.sx - sx0) * u,
         sy: sy0 + (b.sy - sy0) * u,
         rot: a.rot + (b.rot - a.rot) * u,
+        alpha: clamp(alpha0 + (b.alpha - alpha0) * u, 0, 1),
       };
       const f = this.frames[fromFi + k];
       const dst = f.layers[li];
@@ -4954,10 +4958,17 @@ export class StudioEngine {
     const rh = clamp(Math.round(p.h), 1, this.H - ry);
 
     const L = this.curL();
+    const insideObjs: SceneNode[] = [];
+    const outsideObjs: SceneNode[] = [];
+    for (const o of objsOf(L)) {
+      const b = nodeBounds(o);
+      if (b.x1 >= rx && b.x0 <= rx + rw && b.y1 >= ry && b.y0 <= ry + rh) insideObjs.push(o);
+      else outsideObjs.push(o);
+    }
     const composite = makeCanvas(this.W, this.H);
     const cg = composite.getContext('2d')!;
     cg.drawImage(L, 0, 0);
-    objsOf(L).forEach((o) => paintNode(cg, o, 1));
+    insideObjs.forEach((o) => paintNode(cg, o, 1));
     const tmp = makeCanvas(rw, rh);
     tmp.getContext('2d')!.drawImage(composite, rx, ry, rw, rh, 0, 0, rw, rh);
     const t = trimBitmap(tmp);
@@ -4988,7 +4999,7 @@ export class StudioEngine {
     for (let k = 0; k <= nFrames; k++) {
       const u = ez(k / nFrames);
       const dst = this.frames[fromFi + k].layers[this.li];
-      dst._objs = [];
+      dst._objs = outsideObjs.map(cloneNode);
       const g = dst.getContext('2d')!;
       g.clearRect(0, 0, this.W, this.H);
       g.drawImage(base, 0, 0);
@@ -5131,15 +5142,15 @@ export class StudioEngine {
     this.scrubAudioAtSec(sec);
   }
 
-  async addExtraAudio(file: File): Promise<void> {
-    const blob = await shrinkAudioBlob(file);
+  private async addExtraAudioBlob(rawBlob: Blob, name: string, shrink = true, silent = false): Promise<AudioTrackClip> {
+    const blob = shrink ? await shrinkAudioBlob(rawBlob) : rawBlob;
     const url = URL.createObjectURL(blob);
     const el = new Audio(url);
     el.preload = 'auto';
     el.volume = 1;
     const clip: AudioTrackClip = {
       id: 'tr' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
-      name: file.name,
+      name,
       blob,
       url,
       el,
@@ -5150,9 +5161,16 @@ export class StudioEngine {
     };
     el.onloadedmetadata = () => this.emit();
     this.extraTracks.push(clip);
-    this.dirty();
-    this.emit();
-    this.toast(`Track added: ${file.name}`);
+    if (!silent) {
+      this.dirty();
+      this.emit();
+      this.toast(`Track added: ${name}`);
+    }
+    return clip;
+  }
+
+  async addExtraAudio(file: File): Promise<void> {
+    await this.addExtraAudioBlob(file, file.name, true, false);
   }
 
   updateExtraAudio(id: string, patch: Partial<Pick<AudioTrackClip, 'vol' | 'offset' | 'trim' | 'trimEnd'>>): void {
@@ -5625,10 +5643,11 @@ export class StudioEngine {
     while (this.frames.length <= startFi + n) {
       const f = this.curF();
       this.frames.push({
-        layers: f.layers.map(() => makeCanvas(this.W, this.H)),
+        layers: f.layers.map((_l, k) => (k === this.li ? makeCanvas(this.W, this.H) : cloneLayer(f.layers[k], this.W, this.H))),
         meta: cloneMetaList(f.meta),
         hold: 1,
-        fx: null,
+        fx: cloneFx(f.fx),
+        cam: f.cam ? Object.assign({}, f.cam) : null,
       });
     }
     const charCache = new Map<string, RenderedChar>();
@@ -5661,10 +5680,11 @@ export class StudioEngine {
     while (this.frames.length <= startFi + n) {
       const f = this.curF();
       this.frames.push({
-        layers: f.layers.map(() => makeCanvas(this.W, this.H)),
+        layers: f.layers.map((_l, k) => (k === this.li ? makeCanvas(this.W, this.H) : cloneLayer(f.layers[k], this.W, this.H))),
         meta: cloneMetaList(f.meta),
         hold: 1,
-        fx: null,
+        fx: cloneFx(f.fx),
+        cam: f.cam ? Object.assign({}, f.cam) : null,
       });
     }
     const charCache = new Map<string, RenderedChar>();
@@ -6024,12 +6044,12 @@ export class StudioEngine {
         this.H,
         this.fps,
         this.projName,
-        (cur, total) => {
+        (cur, total, detail) => {
           if (this.exportCancelled) return;
           this.exportState = {
             label: 'Building GIF',
             pct: Math.round((cur / Math.max(1, total)) * 100),
-            detail: `Frame ${cur} / ${total}`,
+            detail: detail || `Frame ${cur} / ${total}`,
           };
           this.emit();
         },
@@ -6112,7 +6132,7 @@ export class StudioEngine {
     };
     this.emit();
     try {
-      const ext = await exportVideoFromFrames({
+      const res = await exportVideoFromFrames({
         fmt,
         frames: this.frames,
         renderFn: this.makeExportRenderFn(true),
@@ -6136,9 +6156,10 @@ export class StudioEngine {
         },
         shouldCancel: () => this.exportCancelled,
       });
-      if (ext === 'cancelled') return;
-      if (!ext) this.toast('Video recording not supported in this browser — try GIF or PNG ZIP');
-      else this.toast(`Saved ${ext.toUpperCase()}!`);
+      if (res === 'cancelled') return;
+      if (!res) this.toast('Video recording not supported in this browser — try GIF or PNG ZIP');
+      else if (res.fellBackFromMp4) this.toast('Browser lacks MP4 encoder — saved WebM instead');
+      else this.toast(`Saved ${res.ext.toUpperCase()}!`);
     } finally {
       this.exportState = null;
       this.emit();
@@ -6186,7 +6207,9 @@ export class StudioEngine {
 
   async importProjectJson(file: File): Promise<void> {
     const d = JSON.parse(await readText(file)) as SerializedProject;
-    if (!d.frames || !d.frames.length) throw new Error('Invalid project file');
+    if (!d || typeof d !== 'object' || !Array.isArray(d.frames) || !d.frames.length) {
+      throw new Error('Invalid project file');
+    }
     await this.applySerialized(d, makeUniqueProjId());
     if (d.audio) {
       const b = dataURLtoBlob(d.audio);
@@ -6297,6 +6320,12 @@ export class StudioEngine {
     const thumb = makeFrameThumb(this.frames[0], this.drawFrame, this.W, this.H, this.paperBg);
     const ok = await saveProjectToIDB(ser, thumb, this.audBlob, this.audName, this.extraTracks);
     this.saveStatus = ok ? 'saved' : 'unsaved';
+    if (ok) {
+      this.saveFailWarned = false;
+    } else if (!this.saveFailWarned) {
+      this.saveFailWarned = true;
+      this.toast('Auto-save failed (browser storage full) — export a .json backup!');
+    }
     this.emit();
     return ok;
   }
@@ -6339,7 +6368,9 @@ export class StudioEngine {
     this.audStartFrame = d.audStartFrame || 1;
     this.audVol = d.audVol == null ? 1 : d.audVol;
     this.audTrim = d.audTrim || 0;
-    this.frames = await deserializeFrames(d.frames, this.W, this.H, d.refs);
+    this.frames = await deserializeFrames(d.frames, this.W, this.H, d.refs, (broken) => {
+      this.toast(`Warning: ${broken} bitmap${broken > 1 ? 's' : ''} failed to decode while loading`);
+    });
     this.fi = clamp(d.fi || 0, 0, this.frames.length - 1);
     this.li = clamp(d.li || 0, 0, this.curF().layers.length - 1);
     this.render();
@@ -6356,11 +6387,10 @@ export class StudioEngine {
     const ma = await IDB.getK<{ name: string; blob: Blob; vol: number; offset: number; trim: number; trimEnd: number }[]>('multiAud:' + id);
     if (ma && ma.length) {
       for (const item of ma) {
-        const f = new File([item.blob], item.name);
-        await this.addExtraAudio(f);
-        const tr = this.extraTracks[this.extraTracks.length - 1];
-        if (tr) this.updateExtraAudio(tr.id, { vol: item.vol, offset: item.offset, trim: item.trim, trimEnd: item.trimEnd });
+        const clip = await this.addExtraAudioBlob(item.blob, item.name, false, true);
+        this.updateExtraAudio(clip.id, { vol: item.vol, offset: item.offset, trim: item.trim, trimEnd: item.trimEnd });
       }
+      this.emit();
     }
     this.fitZoom();
     return true;
@@ -6456,10 +6486,16 @@ export class StudioEngine {
     this.toast('Backup exported');
   }
 
-  async importBackup(file: File): Promise<void> {
-    const firstId = await importFullBackupJson(file);
-    if (firstId) await this.loadProj(firstId);
-    this.toast('Backup restored!');
+  async importBackup(file: File): Promise<boolean> {
+    try {
+      const firstId = await importFullBackupJson(file);
+      if (firstId) await this.loadProj(firstId);
+      this.toast('Backup restored!');
+      return true;
+    } catch (err) {
+      this.toast((err as Error).message || 'Invalid backup file');
+      return false;
+    }
   }
 
   async clearAllSaved(): Promise<void> {
@@ -6949,29 +6985,39 @@ export class StudioEngine {
     this.toast('Speech bubble placed');
   }
 
-  async addSfxAtCurrentFrame(sfxId: string): Promise<void> {
-    const { blob, label } = await synthesizeSfxBlob(sfxId);
-    const url = URL.createObjectURL(blob);
-    const el = new Audio(url);
-    el.preload = 'auto';
-    el.volume = 1;
-    const offset = Math.round((this.ticksAt(this.fi) / Math.max(1, this.fps)) * 100) / 100;
-    const clip: AudioTrackClip = {
-      id: 'sfx' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
-      name: `${label} @F${this.fi + 1}`,
-      blob,
-      url,
-      el,
-      vol: 1,
-      offset,
-      trim: 0,
-      trimEnd: 0,
-    };
-    el.onloadedmetadata = () => this.emit();
-    this.extraTracks.push(clip);
-    this.dirty();
-    this.emit();
-    this.toast(`Added ${label} at Frame ${this.fi + 1}`);
+  async addSfxAtCurrentFrame(sfxId: string): Promise<boolean> {
+    if (typeof OfflineAudioContext === 'undefined') {
+      this.toast('Audio synthesis unavailable in this browser');
+      return false;
+    }
+    try {
+      const { blob, label } = await synthesizeSfxBlob(sfxId);
+      const url = URL.createObjectURL(blob);
+      const el = typeof Audio !== 'undefined' ? new Audio(url) : ({} as HTMLAudioElement);
+      el.preload = 'auto';
+      el.volume = 1;
+      const offset = Math.round((this.ticksAt(this.fi) / Math.max(1, this.fps)) * 100) / 100;
+      const clip: AudioTrackClip = {
+        id: 'sfx' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+        name: `${label} @F${this.fi + 1}`,
+        blob,
+        url,
+        el,
+        vol: 1,
+        offset,
+        trim: 0,
+        trimEnd: 0,
+      };
+      if (typeof Audio !== 'undefined') el.onloadedmetadata = () => this.emit();
+      this.extraTracks.push(clip);
+      this.dirty();
+      this.emit();
+      this.toast(`Added ${label} at Frame ${this.fi + 1}`);
+      return true;
+    } catch {
+      this.toast('Could not synthesize SFX');
+      return false;
+    }
   }
 
   // Utilities exposed for React UI
@@ -6980,7 +7026,10 @@ export class StudioEngine {
   }
 
   // ---------- Universal AI Command Bridge Executor ----------
-  async executeAiBundle(bundleOrRaw: AiCommandBundle | string): Promise<{
+  async executeAiBundle(
+    bundleOrRaw: AiCommandBundle | string,
+    opts?: { resetTimeline?: boolean },
+  ): Promise<{
     ok: boolean;
     appliedCount: number;
     framesCount: number;
@@ -7026,7 +7075,30 @@ export class StudioEngine {
     this.commitFloat();
     this.saveStructUndo();
 
+    if (opts?.resetTimeline) {
+      this.frames.forEach((fr) => disposeFrame(fr));
+      this.frames = [
+        {
+          layers: [makeCanvas(this.W, this.H)],
+          meta: [{ name: 'Ground', visible: true, opacity: 1 }],
+          hold: 1,
+          fx: null,
+          cam: null,
+        },
+      ];
+      this.fi = 0;
+      this.li = 0;
+      this.loopIn = 0;
+      this.loopOut = 0;
+      this.frameSel.clear();
+    }
+
     const prevObjMode = this.objMode;
+    const prevW = this.W;
+    const prevH = this.H;
+    const prevPaperBg = this.paperBg;
+    const prevFps = this.fps;
+    const prevLoop = this.loop;
     this.objMode = true;
     this.suppressUndo = true;
 
@@ -7088,8 +7160,8 @@ export class StudioEngine {
 
     const normalizeAlpha = (val: number | undefined, fallback = 1): number => {
       if (val == null || !Number.isFinite(val)) return fallback;
-      if (val > 1) return clamp(val / 100, 0.02, 1);
-      return clamp(val, 0.02, 1);
+      if (val > 1) return clamp(val / 100, 0, 1);
+      return clamp(val, 0, 1);
     };
 
     const cloneFrameWithoutNode = (f: FrameData, layerIdx: number, excludeObjId: string): FrameData => ({
@@ -7390,10 +7462,12 @@ export class StudioEngine {
               textColor: cmd.textColor || '#1b1f2a',
             };
             const bmp = renderSpeechBubbleToCanvas(spec);
-            const cx = cmd.x != null ? clamp(cmd.x, bmp.width / 2 + 4, this.W - bmp.width / 2 - 4) : this.W / 2;
-            const cy = cmd.y != null ? clamp(cmd.y, bmp.height / 2 + 4, this.H - bmp.height / 2 - 4) : this.H * 0.32;
+            const padX = Math.min(bmp.width / 2 + 4, this.W / 2);
+            const padY = Math.min(bmp.height / 2 + 4, this.H / 2);
+            const cx = cmd.x != null ? clamp(cmd.x, padX, Math.max(padX, this.W - padX)) : this.W / 2;
+            const cy = cmd.y != null ? clamp(cmd.y, padY, Math.max(padY, this.H - padY)) : this.H * 0.32;
             const node = this.addObject(cmd.name?.trim() || `Bubble: ${spec.text.slice(0, 16)}`, bmp, cx, cy, {
-              alpha: 1,
+              alpha: normalizeAlpha((cmd as { alpha?: number }).alpha, 1),
             });
             lastObjectId = node.id;
             appliedCount++;
@@ -7561,7 +7635,7 @@ export class StudioEngine {
                 sx: a.sx + (targetSx - a.sx) * u,
                 sy: a.sy + (targetSy - a.sy) * u,
                 rot: a.rot + (targetRot - a.rot) * u,
-                alpha: clamp(a.alpha + (targetAlpha - a.alpha) * u, 0.02, 1),
+                alpha: clamp(a.alpha + (targetAlpha - a.alpha) * u, 0, 1),
               });
               const dst = this.frames[startFi + k].layers[layerIdx];
               const arr = objsOf(dst);
@@ -7590,7 +7664,8 @@ export class StudioEngine {
             const x = cmd.x ?? this.W / 2;
             const y = cmd.y ?? this.H * 0.85;
             const sc = clamp(cmd.scale ?? 0.95, 0.2, 3);
-            const propArg = cmd.prop && cmd.prop !== 'none' ? { k: cmd.prop, on: cmd.prop === 'radioon', pg: 0 } : null;
+            const effectiveProp = cmd.prop !== undefined ? cmd.prop : typeof pose.prop === 'string' ? pose.prop : undefined;
+            const propArg = effectiveProp && effectiveProp !== 'none' ? { k: effectiveProp, on: effectiveProp === 'radioon', pg: 0 } : null;
             const L = this.curL();
             const beforeCount = (L._objs || []).length;
             this.placeCharOn(this.curF(), this.li, look, pose, x, y, sc, propArg);
@@ -7629,14 +7704,14 @@ export class StudioEngine {
               f: 1,
               lean: 0,
               hd: 0,
-              thN: -0.2,
-              knN: 0.25,
-              thF: 0.2,
-              knF: 0.25,
-              uaN: 0.3,
-              elN: -0.4,
-              uaF: -0.2,
-              elF: -0.3,
+              thN: 0.08,
+              knN: -0.1,
+              thF: -0.08,
+              knF: -0.1,
+              uaN: 0.2,
+              elN: 0.25,
+              uaF: -0.15,
+              elF: 0.25,
               lift: 0,
               legLen: 64,
               armLen: 52,
@@ -7675,8 +7750,8 @@ export class StudioEngine {
               f.cam = cmd.clear
                 ? null
                 : {
-                    x: Number(cmd.x ?? 0),
-                    y: Number(cmd.y ?? 0),
+                    x: Number(cmd.x ?? this.W / 2),
+                    y: Number(cmd.y ?? this.H / 2),
                     z: clamp(Number(cmd.z ?? 1), 0.25, 4),
                     e: cmd.ease || 'inout',
                   };
@@ -7686,6 +7761,7 @@ export class StudioEngine {
           }
 
           case 'set_fx': {
+            const prevFi = this.fi;
             const idx = cmd.frame != null ? clamp(Math.round(cmd.frame) - 1, 0, this.frames.length - 1) : this.fi;
             this.fi = idx;
             if (cmd.reset) {
@@ -7711,6 +7787,7 @@ export class StudioEngine {
                 });
               }
             }
+            if (cmd.frame != null) this.fi = prevFi;
             appliedCount++;
             break;
           }
@@ -7720,7 +7797,8 @@ export class StudioEngine {
             if (cmd.frame != null) {
               this.fi = clamp(Math.round(cmd.frame) - 1, 0, this.frames.length - 1);
             }
-            await this.addSfxAtCurrentFrame(cmd.sfxId);
+            const ok = await this.addSfxAtCurrentFrame(cmd.sfxId);
+            if (!ok) warnings.push(`Skipped SFX "${cmd.sfxId}": audio synthesis unavailable.`);
             if (cmd.frame != null) this.fi = prevFi;
             appliedCount++;
             break;
@@ -7730,12 +7808,20 @@ export class StudioEngine {
     } catch (err) {
       // Restore pre-batch snapshot so broken execution never corrupts the project
       const saved = this.undoStack.pop();
-      if (saved && saved.kind === 'struct') {
+      if (saved && saved.kind === 'struct' && saved.frames.length > 0) {
         this.frames.forEach((f) => disposeFrame(f));
         this.frames = saved.frames;
-        this.fi = Math.min(saved.fi, this.frames.length - 1);
-        this.li = Math.min(saved.li, this.curF().layers.length - 1);
+        this.fi = clamp(saved.fi, 0, this.frames.length - 1);
+        this.li = clamp(saved.li, 0, this.curF().layers.length - 1);
       }
+      const sizeChanged = this.W !== prevW || this.H !== prevH;
+      this.W = prevW;
+      this.H = prevH;
+      this.paperBg = prevPaperBg;
+      this.fps = prevFps;
+      this.loop = prevLoop;
+      if (sizeChanged) this.resizeCanvasStack();
+      else this.drawPaper();
       this.render();
       this.emit();
       return {

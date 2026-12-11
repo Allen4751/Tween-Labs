@@ -200,7 +200,7 @@ export interface FloatingSelection {
   rasterLift?: boolean;
   _own?: boolean;
   pivot?: { u: number; v: number } | null;
-  start: { cx: number; cy: number; sx: number; sy: number; rot: number; w?: number; h?: number };
+  start: { cx: number; cy: number; sx: number; sy: number; rot: number; alpha?: number; w?: number; h?: number };
 }
 
 export interface AudioTrackClip {

@@ -85,6 +85,7 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
     errors: string[];
   } | null>(null);
   const [running, setRunning] = useState(false);
+  const [replaceTimeline, setReplaceTimeline] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -199,7 +200,7 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
         });
         return;
       }
-      const res = await engine.executeAiBundle(rawOrText);
+      const res = await engine.executeAiBundle(rawOrText, { resetTimeline: replaceTimeline });
       if (res.ok) {
         setExecResult({
           ok: true,
@@ -495,6 +496,16 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
             placeholder='{ "summary": "...", "commands": [ ... ] }'
             className="w-full min-h-[160px] sm:min-h-[210px] p-2.5 sm:p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] font-mono-num text-[11px] leading-relaxed text-slate-900 dark:text-slate-100 outline-none focus:border-[#e8472f]"
           />
+
+          <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={replaceTimeline}
+              onChange={(e) => setReplaceTimeline(e.target.checked)}
+              className="rounded border-slate-300 dark:border-slate-600 accent-[#e8472f] cursor-pointer"
+            />
+            <span>Replace existing timeline (start fresh on 1 blank frame before running)</span>
+          </label>
 
           <div className="flex flex-wrap items-center gap-2">
             <button

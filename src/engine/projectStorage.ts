@@ -140,6 +140,7 @@ async function deserNode(
   o: SerializedNode,
   refs?: Record<string, string>,
   sharedNodeBmp?: Map<string, Promise<HTMLCanvasElement & { _url?: string; _shared?: boolean }>>,
+  onBroken?: () => void,
 ): Promise<SceneNode> {
   const isRef = !!refs && o.png.startsWith('@r:');
   const url = resolveRefUrl(o.png, refs);
@@ -150,15 +151,15 @@ async function deserNode(
     if (!p) {
       p = (async () => {
         const sc = document.createElement('canvas') as HTMLCanvasElement & { _url?: string; _shared?: boolean };
-        sc.width = o.w;
-        sc.height = o.h;
+        sc.width = Math.max(1, o.w || 1);
+        sc.height = Math.max(1, o.h || 1);
         sc._shared = true;
         sc._url = url;
         try {
           const img = await loadImg(url);
           sc.getContext('2d')!.drawImage(img, 0, 0);
         } catch {
-          // ignore broken node bitmap
+          onBroken?.();
         }
         return sc;
       })();
@@ -167,14 +168,14 @@ async function deserNode(
     c = await p;
   } else {
     c = document.createElement('canvas') as HTMLCanvasElement & { _url?: string; _shared?: boolean };
-    c.width = o.w;
-    c.height = o.h;
+    c.width = Math.max(1, o.w || 1);
+    c.height = Math.max(1, o.h || 1);
     if (url) {
       try {
         const img = await loadImg(url);
         c.getContext('2d')!.drawImage(img, 0, 0);
       } catch {
-        // ignore broken node bitmap
+        onBroken?.();
       }
       c._url = url;
     }
@@ -198,7 +199,7 @@ async function deserNode(
     bx: o.bx || 0,
     by: o.by || 0,
     temp: !!o.temp,
-    kids: o.kids ? await Promise.all(o.kids.map((k) => deserNode(k, refs, sharedNodeBmp))) : null,
+    kids: o.kids ? await Promise.all(o.kids.map((k) => deserNode(k, refs, sharedNodeBmp, onBroken))) : null,
   };
 }
 
@@ -325,11 +326,13 @@ export async function deserializeFrames(
   W: number,
   H: number,
   refs?: Record<string, string>,
+  onWarn?: (brokenCount: number) => void,
 ): Promise<FrameData[]> {
   const sharedNodeBmp = new Map<string, Promise<HTMLCanvasElement & { _url?: string; _shared?: boolean }>>();
   const sharedLayerImg = new Map<string, Promise<HTMLImageElement | null>>();
   const out: FrameData[] = new Array(rawFrames.length);
   const CHUNK = 12;
+  let brokenCount = 0;
 
   for (let start = 0; start < rawFrames.length; start += CHUNK) {
     const end = Math.min(rawFrames.length, start + CHUNK);
@@ -350,9 +353,11 @@ export async function deserializeFrames(
                 if (img) {
                   c.getContext('2d')!.drawImage(img, 0, 0);
                   c._blank = false;
+                } else {
+                  brokenCount++;
                 }
               } catch {
-                // ignore
+                brokenCount++;
               }
               c._png = u;
             } else {
@@ -361,7 +366,9 @@ export async function deserializeFrames(
             }
             c._d = 0;
             if (f.objs && f.objs[j] && f.objs[j].length) {
-              c._objs = await Promise.all(f.objs[j].map((n) => deserNode(n, refs, sharedNodeBmp)));
+              c._objs = await Promise.all(
+                f.objs[j].map((n) => deserNode(n, refs, sharedNodeBmp, () => brokenCount++)),
+              );
             }
             return c;
           }),
@@ -379,6 +386,7 @@ export async function deserializeFrames(
       await new Promise((r) => setTimeout(r, 0));
     }
   }
+  if (brokenCount > 0) onWarn?.(brokenCount);
   return out;
 }
 
@@ -401,25 +409,24 @@ export async function saveProjectToIDB(
   };
   const ok1 = await IDB.putK('proj:' + ser.id, ser);
   const ok2 = await IDB.putK('meta:' + ser.id, meta);
-  if (audBlob) await IDB.putK('aud:' + ser.id, { blob: audBlob, name: audName });
-  else await IDB.delK('aud:' + ser.id);
-  if (extraTracks.length) {
-    await IDB.putK(
-      'multiAud:' + ser.id,
-      extraTracks.map((t) => ({
-        name: t.name,
-        blob: t.blob,
-        vol: t.vol,
-        offset: t.offset,
-        trim: t.trim,
-        trimEnd: t.trimEnd,
-      })),
-    );
-  } else {
-    await IDB.delK('multiAud:' + ser.id);
-  }
+  const okAud = audBlob
+    ? await IDB.putK('aud:' + ser.id, { blob: audBlob, name: audName })
+    : await IDB.delK('aud:' + ser.id);
+  const okMulti = extraTracks.length
+    ? await IDB.putK(
+        'multiAud:' + ser.id,
+        extraTracks.map((t) => ({
+          name: t.name,
+          blob: t.blob,
+          vol: t.vol,
+          offset: t.offset,
+          trim: t.trim,
+          trimEnd: t.trimEnd,
+        })),
+      )
+    : await IDB.delK('multiAud:' + ser.id);
   await IDB.putK('last', ser.id);
-  return ok1 && ok2;
+  return ok1 && ok2 && okAud && okMulti;
 }
 
 interface BackupExtraTrack {
@@ -472,24 +479,45 @@ export async function exportFullBackupJson(): Promise<void> {
   triggerDownload('tween_studio_backup.json', JSON.stringify({ backup: 1, items }));
 }
 
+export interface BackupItem {
+  meta: ProjectMeta;
+  proj: SerializedProject;
+  aud?: { name: string; data: string } | null;
+  multiAud?: BackupExtraTrack[];
+}
+
+export function validateFullBackupPayload(d: unknown): BackupItem[] {
+  if (!d || typeof d !== 'object') throw new Error('Invalid backup');
+  const payload = d as { backup?: unknown; items?: unknown };
+  if (!payload.backup || !Array.isArray(payload.items)) throw new Error('Invalid backup');
+  for (let i = 0; i < payload.items.length; i++) {
+    const it = payload.items[i] as Partial<BackupItem> | null | undefined;
+    if (!it || typeof it !== 'object' || !it.meta || typeof it.meta.id !== 'string' || !it.meta.id.trim()) {
+      throw new Error(`Invalid backup item #${i + 1}: missing project metadata ID`);
+    }
+    if (!it.proj || typeof it.proj !== 'object' || !Array.isArray(it.proj.frames) || !it.proj.frames.length) {
+      throw new Error(`Invalid backup item #${i + 1}: missing frames`);
+    }
+  }
+  return payload.items as BackupItem[];
+}
+
 export async function importFullBackupJson(file: File): Promise<string | null> {
   const txt = await readText(file);
-  const d = JSON.parse(txt) as {
-    backup?: number;
-    items?: {
-      meta: ProjectMeta;
-      proj: SerializedProject;
-      aud?: { name: string; data: string } | null;
-      multiAud?: BackupExtraTrack[];
-    }[];
-  };
-  if (!d.backup || !Array.isArray(d.items)) throw new Error('Invalid backup');
-  for (const it of d.items) {
-    await IDB.putK('proj:' + it.meta.id, it.proj);
-    await IDB.putK('meta:' + it.meta.id, it.meta);
+  const parsed = JSON.parse(txt) as unknown;
+  const items = validateFullBackupPayload(parsed);
+  for (const it of items) {
+    const okProj = await IDB.putK('proj:' + it.meta.id, it.proj);
+    const okMeta = await IDB.putK('meta:' + it.meta.id, it.meta);
+    if (!okProj || !okMeta) {
+      throw new Error(`Failed to write project "${it.meta.name || it.meta.id}" (storage full)`);
+    }
     if (it.aud && it.aud.data) {
       const b = dataURLtoBlob(it.aud.data);
-      if (b) await IDB.putK('aud:' + it.meta.id, { blob: b, name: it.aud.name });
+      if (b) {
+        const okAud = await IDB.putK('aud:' + it.meta.id, { blob: b, name: it.aud.name });
+        if (!okAud) throw new Error(`Failed to store audio for "${it.meta.name || it.meta.id}"`);
+      }
     }
     if (it.multiAud && it.multiAud.length) {
       const restored: { name: string; blob: Blob; vol: number; offset: number; trim: number; trimEnd: number }[] = [];
@@ -506,10 +534,13 @@ export async function importFullBackupJson(file: File): Promise<string | null> {
           });
         }
       }
-      if (restored.length) await IDB.putK('multiAud:' + it.meta.id, restored);
+      if (restored.length) {
+        const okMulti = await IDB.putK('multiAud:' + it.meta.id, restored);
+        if (!okMulti) throw new Error(`Failed to store extra audio tracks for "${it.meta.name || it.meta.id}"`);
+      }
     }
   }
-  return d.items.length ? d.items[0].meta.id : null;
+  return items.length ? items[0].meta.id : null;
 }
 
 export function makeUniqueProjId(): string {

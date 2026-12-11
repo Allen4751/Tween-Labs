@@ -1,4 +1,5 @@
 function lzw(idx: Uint8Array): number[] {
+  if (!idx.length) return [];
   const out: number[] = [];
   let cur = 0;
   let nb = 0;
@@ -49,6 +50,9 @@ export function buildGIF(
   pal: Uint8Array,
   delay: number[],
 ): Uint8Array {
+  if (!imgs.length || w <= 0 || h <= 0 || pal.length < 768) {
+    return new Uint8Array(0);
+  }
   const o: number[] = [];
   const b = (v: number) => o.push(v & 255);
   const s = (v: number) => {
@@ -74,12 +78,21 @@ export function buildGIF(
   s(0);
   b(0);
   let fk = 0;
-  for (const idx of imgs) {
+  const expectedPixels = w * h;
+  for (const rawIdx of imgs) {
+    const idx =
+      rawIdx.length === expectedPixels
+        ? rawIdx
+        : (() => {
+            const fitted = new Uint8Array(expectedPixels);
+            fitted.set(rawIdx.subarray(0, expectedPixels));
+            return fitted;
+          })();
     b(0x21);
     b(0xf9);
     b(4);
     b(0);
-    s(delay[fk++]);
+    s(delay[fk++] ?? 8);
     b(0);
     b(0);
     b(0x2c);
@@ -129,6 +142,7 @@ export function buildZip(files: { name: string; data: Uint8Array }[]): Blob {
     const lh = new DataView(new ArrayBuffer(30));
     lh.setUint32(0, 0x04034b50, true);
     lh.setUint16(4, 20, true);
+    lh.setUint16(6, 0x0800, true);
     lh.setUint16(12, 0x21, true);
     lh.setUint32(14, crc, true);
     lh.setUint32(18, sz, true);
@@ -139,6 +153,7 @@ export function buildZip(files: { name: string; data: Uint8Array }[]): Blob {
     ch.setUint32(0, 0x02014b50, true);
     ch.setUint16(4, 20, true);
     ch.setUint16(6, 20, true);
+    ch.setUint16(8, 0x0800, true);
     ch.setUint16(14, 0x21, true);
     ch.setUint32(16, crc, true);
     ch.setUint32(20, sz, true);

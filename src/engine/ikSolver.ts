@@ -119,25 +119,49 @@ export function applyStickJointDrag(rig: RigState, joint: JointId, pt: Point): R
     const sn = Math.sin(next.lean);
     const cs = Math.cos(next.lean);
     const sho = { x: hip.x + f * sn * (TO - 8), y: hip.y - cs * (TO - 8) };
-    const solved = solveArmAngles(sho.x, sho.y, pt.x, pt.y, UA, FA, f, -1);
+    const evalArm = (bend: number) => {
+      const s = solveArmAngles(sho.x, sho.y, pt.x, pt.y, UA, FA, f, bend);
+      const ua = clamp(Math.round(s.a1 * 100) / 100, -2.8, 2.8);
+      const el = clamp(Math.round(s.a2 * 100) / 100, -0.2, 2.2);
+      const px = sho.x + f * (Math.sin(ua) * UA + Math.sin(ua + el) * FA);
+      const py = sho.y + Math.cos(ua) * UA + Math.cos(ua + el) * FA;
+      return { ua, el, rawA1: s.a1, rawA2: s.a2, err: Math.hypot(px - pt.x, py - pt.y) };
+    };
+    let best = evalArm(1);
+    if (best.rawA1 < -2.8 || best.rawA1 > 2.8 || best.rawA2 < -0.2 || best.rawA2 > 2.2) {
+      const alt = evalArm(-1);
+      if (alt.err + 1 < best.err) best = alt;
+    }
     if (joint === 'handN') {
-      next.uaN = clamp(Math.round(solved.a1 * 100) / 100, -2.8, 2.8);
-      next.elN = clamp(Math.round(solved.a2 * 100) / 100, -0.2, 2.2);
+      next.uaN = best.ua;
+      next.elN = best.el;
     } else {
-      next.uaF = clamp(Math.round(solved.a1 * 100) / 100, -2.8, 2.8);
-      next.elF = clamp(Math.round(solved.a2 * 100) / 100, -0.2, 2.2);
+      next.uaF = best.ua;
+      next.elF = best.el;
     }
     return next;
   }
 
   if (joint === 'footN' || joint === 'footF') {
-    const solved = solveArmAngles(hip.x, hip.y, pt.x, pt.y, T, T, f, 1);
+    const evalLeg = (bend: number) => {
+      const s = solveArmAngles(hip.x, hip.y, pt.x, pt.y, T, T, f, bend);
+      const thV = clamp(Math.round(s.a1 * 100) / 100, -1.8, 1.8);
+      const knV = clamp(Math.round(s.a2 * 100) / 100, -2.2, 0.2);
+      const px = hip.x + f * (Math.sin(thV) * T + Math.sin(thV + knV) * T);
+      const py = hip.y + Math.cos(thV) * T + Math.cos(thV + knV) * T;
+      return { thV, knV, rawA1: s.a1, rawA2: s.a2, err: Math.hypot(px - pt.x, py - pt.y) };
+    };
+    let best = evalLeg(-1);
+    if (best.rawA1 < -1.8 || best.rawA1 > 1.8 || best.rawA2 < -2.2 || best.rawA2 > 0.2) {
+      const alt = evalLeg(1);
+      if (alt.err + 1 < best.err) best = alt;
+    }
     if (joint === 'footN') {
-      next.thN = clamp(Math.round(solved.a1 * 100) / 100, -1.8, 1.8);
-      next.knN = clamp(Math.round(solved.a2 * 100) / 100, -2.2, 0.2);
+      next.thN = best.thV;
+      next.knN = best.knV;
     } else {
-      next.thF = clamp(Math.round(solved.a1 * 100) / 100, -1.8, 1.8);
-      next.knF = clamp(Math.round(solved.a2 * 100) / 100, -2.2, 0.2);
+      next.thF = best.thV;
+      next.knF = best.knV;
     }
     return next;
   }
@@ -214,6 +238,7 @@ export function applyCharJointDrag(
 
   const lx = (pt.x - x) / Math.max(0.15, sc);
   const ly = (pt.y - y) / Math.max(0.15, sc);
+  const r = Math.PI / 180;
 
   if (joint === 'head') {
     const dx = (lx - info.hip[0]) * (next.view === 'front' ? 1 : dir);
@@ -225,34 +250,67 @@ export function applyCharJointDrag(
   }
 
   if (joint === 'handN' || joint === 'handF') {
+    const isFront = next.view === 'front';
     const ua = 50 * look.al;
-    const fa = 46 * look.al;
-    const sw = 34 * look.bw + 3;
+    const fa = 46 * look.al + (!isFront && joint === 'handN' ? 5 : 0);
     const sg = joint === 'handN' ? -1 : 1;
-    const shoX = next.view === 'front' ? info.sho[0] + sg * sw : info.sho[0];
-    const shoY = info.sho[1];
-    const effDir = next.view === 'front' ? sg : dir;
-    const solved = solveArmAngles(shoX, shoY, lx, ly, ua, fa, effDir, -1);
-    const deg1 = clamp(Math.round((solved.a1 * 180) / Math.PI), -90, 165);
-    const deg2Raw = Math.round(((next.view === 'front' ? -solved.a2 : solved.a2) * 180) / Math.PI);
-    const deg2 = clamp(deg2Raw, -30, 140);
-    if (joint === 'handN') next.aA = [deg1, deg2];
-    else next.aB = [deg1, deg2];
+    const shO = 30 * look.bw + 3;
+    const tr = next.t * r;
+    const shoX = isFront ? info.sho[0] - 2 * Math.sin(tr) + sg * shO * Math.cos(tr) : info.sho[0];
+    const shoY = isFront ? info.sho[1] + 2 * Math.cos(tr) + sg * shO * Math.sin(tr) : info.sho[1];
+    const tx = isFront || Math.abs(next.tv) < 0.1 ? lx : lx / next.tv;
+    const effDir = isFront ? sg : dir;
+    const prefBend = isFront ? -1 : 1;
+    const evalArm = (bend: number) => {
+      const s = solveArmAngles(shoX, shoY, tx, ly, ua, fa, effDir, bend);
+      const rawDeg1 = (s.a1 * 180) / Math.PI;
+      const rawDeg2 = ((isFront ? -s.a2 : s.a2) * 180) / Math.PI;
+      const deg1 = clamp(Math.round(rawDeg1), -90, 165);
+      const deg2 = clamp(Math.round(rawDeg2), -30, 140);
+      const a1r = deg1 * r;
+      const a2r = (isFront ? deg1 - deg2 : deg1 + deg2) * r;
+      const px = shoX + (Math.sin(a1r) * ua + Math.sin(a2r) * fa) * effDir;
+      const py = shoY + Math.cos(a1r) * ua + Math.cos(a2r) * fa;
+      return { deg1, deg2, rawDeg1, rawDeg2, err: Math.hypot(px - tx, py - ly) };
+    };
+    let best = evalArm(prefBend);
+    if (best.rawDeg1 < -90 || best.rawDeg1 > 165 || best.rawDeg2 < -30 || best.rawDeg2 > 140) {
+      const alt = evalArm(-prefBend);
+      if (alt.err + 1 < best.err) best = alt;
+    }
+    if (joint === 'handN') next.aA = [best.deg1, best.deg2];
+    else next.aB = [best.deg1, best.deg2];
     return { pose: next, x, y };
   }
 
   if (joint === 'footN' || joint === 'footF') {
-    const thL = 62 * look.ll;
+    const isFront = next.view === 'front';
+    const thL = 62 * look.ll * (isFront ? 1 - 0.62 * next.fs : 1);
     const shL = 60 * look.ll;
     const sg = joint === 'footN' ? -1 : 1;
-    const hipX = next.view === 'front' ? info.hip[0] + sg * (14 * look.bw + 6) : info.hip[0];
+    const hipX = isFront ? info.hip[0] + sg * (14 * look.bw + 6) : info.hip[0];
     const hipY = info.hip[1];
-    const effDir = next.view === 'front' ? sg : dir;
-    const solved = solveArmAngles(hipX, hipY, lx, ly, thL, shL, effDir, 1);
-    const thDeg = clamp(Math.round((solved.a1 * 180) / Math.PI), -85, 85);
-    const knDeg = clamp(Math.round((-solved.a2 * 180) / Math.PI), -5, 130);
-    if (joint === 'footN') next.lA = [thDeg, knDeg];
-    else next.lB = [thDeg, knDeg];
+    const tx = isFront || Math.abs(next.tv) < 0.1 ? lx : lx / next.tv;
+    const effDir = isFront ? sg : dir;
+    const evalLeg = (bend: number) => {
+      const s = solveArmAngles(hipX, hipY, tx, ly, thL, shL, effDir, bend);
+      const rawTh = (s.a1 * 180) / Math.PI;
+      const rawKn = (-s.a2 * 180) / Math.PI;
+      const thDeg = clamp(Math.round(rawTh), -85, 85);
+      const knDeg = clamp(Math.round(rawKn), -5, 130);
+      const h1 = thDeg * r;
+      const h2 = (thDeg - knDeg) * r;
+      const px = hipX + (Math.sin(h1) * thL + Math.sin(h2) * shL) * effDir;
+      const py = hipY + Math.cos(h1) * thL + Math.cos(h2) * shL;
+      return { thDeg, knDeg, rawTh, rawKn, err: Math.hypot(px - tx, py - ly) };
+    };
+    let best = evalLeg(-1);
+    if (best.rawTh < -85 || best.rawTh > 85 || best.rawKn < -5 || best.rawKn > 130) {
+      const alt = evalLeg(1);
+      if (alt.err + 1 < best.err) best = alt;
+    }
+    if (joint === 'footN') next.lA = [best.thDeg, best.knDeg];
+    else next.lB = [best.thDeg, best.knDeg];
     return { pose: next, x, y };
   }
 

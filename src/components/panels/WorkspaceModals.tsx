@@ -44,7 +44,7 @@ const ModalShell: React.FC<{ title: string; onClose: () => void; widthClass?: st
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-3.5 sm:p-4 overflow-y-auto studio-scroll space-y-3">{children}</div>
+        <div className="flex-1 min-h-0 p-3.5 sm:p-4 overflow-y-auto overscroll-contain studio-scroll space-y-3">{children}</div>
       </div>
     </div>
   );
@@ -79,7 +79,7 @@ export const ProjectsModal: React.FC<{ engine: StudioEngine; snap: EngineSnapsho
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
-              if (f) void engine.importBackup(f).then(refresh);
+              if (f) void engine.importBackup(f).then((ok) => { if (ok) refresh(); });
               e.target.value = '';
             }}
           />
