@@ -135,13 +135,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   const statusTitle = snap.diskFileName ? `${baseStatus} · Disk file: ${snap.diskFileName}` : baseStatus;
 
   const btnCls =
-    'inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] active:scale-[0.98] transition cursor-pointer disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0';
+    'inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium border border-transparent bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] active:scale-[0.98] transition cursor-pointer disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0';
 
   const menuItemCls =
     'w-full flex items-center gap-2.5 text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer transition';
 
   return (
-    <header className="h-12 px-2 sm:px-3.5 flex items-center justify-between gap-1.5 sm:gap-2 bg-white/95 dark:bg-[#1a1c22]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shrink-0 select-none z-20">
+    <header className="safe-top min-h-12 px-2 sm:px-3.5 flex items-center justify-between gap-1.5 sm:gap-2 bg-white/95 dark:bg-[#1a1c22]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 shrink-0 select-none z-20">
       {/* Left Zone: Brand, Project Title & Primary History (Always visible) */}
       <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
         {/* Brand */}
@@ -186,7 +186,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Always-visible Undo / Redo Segmented Control */}
         <div
-          className="inline-flex items-center h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] overflow-hidden shrink-0"
+          className="inline-flex items-center h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] overflow-hidden shrink-0"
           role="group"
           aria-label="History controls"
         >
@@ -194,18 +194,18 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             disabled={!snap.canUndo}
             onClick={() => engine.undo()}
-            className="inline-flex items-center justify-center w-7 sm:w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
+            className="inline-flex items-center justify-center w-7 sm:w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
             title="Undo (Ctrl+Z)"
             aria-label="Undo"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
-          <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 shrink-0" />
+          <div className="w-px h-4 bg-slate-200/80 dark:bg-white/10 shrink-0" />
           <button
             type="button"
             disabled={!snap.canRedo}
             onClick={() => engine.redo()}
-            className="inline-flex items-center justify-center w-7 sm:w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
+            className="inline-flex items-center justify-center w-7 sm:w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
             title="Redo (Ctrl+Y)"
             aria-label="Redo"
           >
@@ -291,11 +291,11 @@ export const TopBar: React.FC<TopBarProps> = ({
       {/* Right Zone: Always-visible Help, Utilities, Install & Export */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
         {/* Desktop Utility Buttons */}
-        <div className="hidden lg:flex items-center gap-1.5">
+        <div className="hidden lg:flex items-center gap-1">
           <button
             type="button"
             onClick={onToggleTheme}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer transition"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition"
             title="Switch dark / light theme"
             aria-label="Switch theme"
           >
@@ -304,7 +304,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onOpenShortcuts}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer transition"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition"
             title="Keyboard shortcuts (?)"
             aria-label="Keyboard shortcuts"
           >
@@ -313,16 +313,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onOpenDesktopApp}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer transition"
-            title="Desktop App (Windows / Mac / Linux) & Direct File Save"
-            aria-label="Desktop App"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition"
+            title="Desktop, Mobile & Live Git Updates"
+            aria-label="Desktop & Mobile App"
           >
             <Monitor className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={onRequestClearAll}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer transition"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/35 cursor-pointer transition"
             title="Clear all saved projects in browser"
             aria-label="Clear all saved projects"
           >
@@ -336,7 +336,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onOpenHelp}
           title="Documentation & Studio Guide"
           aria-label="Help & Documentation"
-          className="inline-flex items-center justify-center gap-1 h-8 px-2 sm:px-2.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-800 dark:text-slate-100 hover:border-[#e8472f]/60 hover:text-[#e8472f] dark:hover:text-[#ff7a61] cursor-pointer transition whitespace-nowrap shrink-0"
+          className="inline-flex items-center justify-center gap-1 h-8 px-2 sm:px-2.5 rounded-lg text-xs font-semibold bg-slate-100/80 dark:bg-white/[0.06] text-slate-800 dark:text-slate-100 hover:bg-[#e8472f]/10 hover:text-[#e8472f] dark:hover:text-[#ff7a61] cursor-pointer transition whitespace-nowrap shrink-0"
         >
           <HelpCircle className="w-3.5 h-3.5 shrink-0 text-[#e8472f]" />
           <span>Help</span>
@@ -359,7 +359,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             }}
             aria-label="Workspace menu"
             title="Projects, Import, Canvas Size & Settings"
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer transition"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition"
           >
             <Menu className="w-4 h-4" />
           </button>
@@ -464,7 +464,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 className={menuItemCls}
               >
                 <Monitor className="w-3.5 h-3.5 text-slate-500" />
-                <span>Desktop App &amp; Disk Save</span>
+                <span>Desktop, Mobile &amp; Live Updates</span>
               </button>
               <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
               <button
@@ -617,7 +617,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 className="flex items-center gap-2 text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
               >
                 <Monitor className="w-3.5 h-3.5 text-slate-500" />
-                <span>Desktop App (Win / Mac / Linux)</span>
+                <span>Desktop, Mobile &amp; Live Updates</span>
               </button>
             </div>
           )}

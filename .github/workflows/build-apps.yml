@@ -1,0 +1,63 @@
+name: Build Web, Desktop & Android Apps
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-web:
+    name: Web Build + Version Manifest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tween-studio-web-dist
+          path: dist/
+
+  build-android:
+    name: Android APK (Capacitor)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - run: cd mobile && npm install
+      - run: cd mobile && npm run prepare-web
+      - run: cd mobile && (test -d android || npx cap add android) && npx cap sync android
+      - run: cd mobile/android && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tween-studio-android-debug-apk
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+
+  build-desktop-win:
+    name: Windows Installer (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: cd desktop && npm install && npm run build:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tween-studio-windows-installer
+          path: release/*.exe

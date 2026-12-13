@@ -37,6 +37,9 @@ export interface TweenDesktopElectronApi {
     suggestedName: string,
   ) => Promise<{ canceled?: boolean; ok?: boolean; filePath?: string; error?: string }>;
   setTitle: (title: string, dirty: boolean) => void;
+  getLiveSyncUrl?: () => Promise<string>;
+  setLiveSyncUrl?: (url: string) => Promise<{ ok: boolean; url?: string; error?: string }>;
+  reloadApp?: () => Promise<void>;
   onMenuAction: (cb: (action: DesktopMenuAction) => void) => () => void;
 }
 
@@ -61,6 +64,10 @@ interface FsaPickerOptions {
 declare global {
   interface Window {
     tweenDesktop?: TweenDesktopElectronApi;
+    Capacitor?: {
+      isNativePlatform?: () => boolean;
+      getPlatform?: () => string;
+    };
     showOpenFilePicker?: (opts?: FsaPickerOptions) => Promise<FsaFileHandle[]>;
     showSaveFilePicker?: (opts?: FsaPickerOptions) => Promise<FsaFileHandle>;
   }
@@ -82,12 +89,17 @@ export function isElectronApp(): boolean {
   return typeof window !== 'undefined' && Boolean(window.tweenDesktop?.isElectron);
 }
 
+export function isCapacitorApp(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.());
+}
+
 export function hasNativeFfmpeg(): boolean {
   return typeof window !== 'undefined' && Boolean(window.tweenDesktop?.hasFfmpeg && window.tweenDesktop?.transcodeMp4);
 }
 
 export function detectDesktopMode(): DesktopRuntimeMode {
   if (isElectronApp()) return 'electron';
+  if (isCapacitorApp()) return 'pwa';
   if (typeof window !== 'undefined') {
     const standalone =
       window.matchMedia?.('(display-mode: standalone)').matches ||
@@ -262,6 +274,19 @@ export async function saveExportBlob(
     } catch (err) {
       if ((err as DOMException)?.name === 'AbortError') return 'cancelled';
       // Fall through to browser download on SecurityError or unsupported MIME
+    }
+  }
+
+  if (isCapacitorApp() && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      const file = new File([blob], suggestedName, { type: blob.type || 'application/octet-stream' });
+      if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: suggestedName });
+        return 'saved';
+      }
+    } catch (err) {
+      if ((err as DOMException)?.name === 'AbortError') return 'cancelled';
+      // Fall through to standard blob download
     }
   }
 

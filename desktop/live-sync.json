@@ -1,0 +1,6 @@
+{
+  "liveUrl": "",
+  "autoCheckOnLaunch": true,
+  "channel": "production",
+  "notes": "Set liveUrl to your Git-deployed web URL (e.g. https://your-app.vercel.app or GitHub Pages URL) so compiled desktop installers load every Git push automatically while falling back offline."
+}

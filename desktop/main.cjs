@@ -24,6 +24,59 @@ function resolveIconPath() {
   return candidates.find((p) => fs.existsSync(p));
 }
 
+function getLocalDistHtml() {
+  const packagedHtml = path.join(__dirname, 'app-dist', 'index.html');
+  const localDistHtml = path.join(__dirname, '..', 'dist', 'index.html');
+  return fs.existsSync(packagedHtml) ? packagedHtml : localDistHtml;
+}
+
+function getUserSyncConfigPath() {
+  return path.join(app.getPath('userData'), 'live-sync.json');
+}
+
+function getConfiguredLiveUrl() {
+  const envUrl = (process.env.TWEEN_DESKTOP_URL || process.env.TWEEN_LIVE_URL || '').trim();
+  if (/^https?:\/\//i.test(envUrl)) return envUrl;
+  const candidates = [getUserSyncConfigPath(), path.join(__dirname, 'live-sync.json')];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+        if (parsed && typeof parsed.liveUrl === 'string' && /^https?:\/\//i.test(parsed.liveUrl.trim())) {
+          return parsed.liveUrl.trim();
+        }
+      }
+    } catch {
+      // ignore malformed sync config
+    }
+  }
+  return '';
+}
+
+function loadAppContent() {
+  if (!mainWin || mainWin.isDestroyed()) return;
+  const liveUrl = getConfiguredLiveUrl();
+  const localHtml = getLocalDistHtml();
+  void mainWin.webContents.session.clearCache().finally(() => {
+    if (!mainWin || mainWin.isDestroyed()) return;
+    if (isDev) {
+      void mainWin.loadURL('http://localhost:3000');
+    } else if (liveUrl) {
+      const onFail = (_event, _errCode, _errDesc, _url, isMainFrame) => {
+        if (!isMainFrame || !mainWin || mainWin.isDestroyed()) return;
+        mainWin.webContents.removeListener('did-fail-load', onFail);
+        void mainWin.loadFile(localHtml);
+      };
+      mainWin.webContents.once('did-fail-load', onFail);
+      void mainWin.loadURL(liveUrl).catch(() => {
+        if (mainWin && !mainWin.isDestroyed()) void mainWin.loadFile(localHtml);
+      });
+    } else {
+      void mainWin.loadFile(localHtml);
+    }
+  });
+}
+
 function sendMenuAction(action) {
   if (mainWin && !mainWin.isDestroyed()) {
     mainWin.webContents.send('desktop:menu-action', action);
@@ -160,20 +213,31 @@ function createWindow() {
     }
   });
 
-  const liveUrl = process.env.TWEEN_DESKTOP_URL;
-  void mainWin.webContents.session.clearCache().finally(() => {
-    if (isDev) {
-      void mainWin.loadURL('http://localhost:3000');
-    } else if (liveUrl && /^https?:\/\//i.test(liveUrl)) {
-      void mainWin.loadURL(liveUrl);
-    } else {
-      const packagedHtml = path.join(__dirname, 'app-dist', 'index.html');
-      const localDistHtml = path.join(__dirname, '..', 'dist', 'index.html');
-      const target = fs.existsSync(packagedHtml) ? packagedHtml : localDistHtml;
-      void mainWin.loadFile(target);
-    }
-  });
+  loadAppContent();
 }
+
+ipcMain.handle('desktop:get-live-sync', () => {
+  return getConfiguredLiveUrl();
+});
+
+ipcMain.handle('desktop:set-live-sync', async (_event, rawUrl) => {
+  try {
+    const cleaned = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+    if (cleaned && !/^https?:\/\//i.test(cleaned)) {
+      return { ok: false, error: 'URL must start with https:// or http://' };
+    }
+    const cfgPath = getUserSyncConfigPath();
+    await fs.promises.mkdir(path.dirname(cfgPath), { recursive: true });
+    await fs.promises.writeFile(cfgPath, JSON.stringify({ liveUrl: cleaned }, null, 2), 'utf8');
+    return { ok: true, url: cleaned };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to save live sync URL' };
+  }
+});
+
+ipcMain.handle('desktop:reload-app', async () => {
+  loadAppContent();
+});
 
 ipcMain.on('desktop:has-ffmpeg', (event) => {
   event.returnValue = Boolean(ffmpegPath && fs.existsSync(ffmpegPath));

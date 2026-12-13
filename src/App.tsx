@@ -4,6 +4,7 @@ import { StudioEngine } from './engine/studioEngine';
 import type { Point, ThemeMode, VideoImportInfo } from './types/studio';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
+  applyLiveAppUpdate,
   dismissAppUpdateBanner,
   getAppUpdateStatus,
   subscribeAppUpdateStatus,
@@ -406,7 +407,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  void engine.saveNow().finally(() => window.location.reload());
+                  void engine.saveNow().finally(() => applyLiveAppUpdate());
                 }}
                 className="px-2.5 py-0.5 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white text-[11px] font-bold cursor-pointer shrink-0"
               >

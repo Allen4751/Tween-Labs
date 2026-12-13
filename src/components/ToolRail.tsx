@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BoxSelect,
   Circle,
@@ -6,6 +6,7 @@ import {
   FlipHorizontal,
   Hand,
   Lasso,
+  LayoutGrid,
   MessageCircle,
   Minus,
   MousePointer2,
@@ -25,27 +26,237 @@ interface ToolRailProps {
   snap: EngineSnapshot;
 }
 
-const TOOLS: { id: ToolId; label: string; key: string; icon: React.ReactNode }[] = [
-  { id: 'sel', label: 'Select / Transform', key: 'V', icon: <MousePointer2 className="w-4 h-4" /> },
+const TOOLS: { id: ToolId; label: string; key: string; primary?: boolean; icon: React.ReactNode }[] = [
+  { id: 'sel', label: 'Select / Transform', key: 'V', primary: true, icon: <MousePointer2 className="w-4 h-4" /> },
+  { id: 'pen', label: 'Pen / Brush', key: 'B', primary: true, icon: <PenTool className="w-4 h-4" /> },
+  { id: 'eraser', label: 'Eraser', key: 'E', primary: true, icon: <Eraser className="w-4 h-4" /> },
+  { id: 'fill', label: 'Paint Bucket', key: 'G', primary: true, icon: <PaintBucket className="w-4 h-4" /> },
   { id: 'lasso', label: 'Lasso Select', key: 'S', icon: <Lasso className="w-4 h-4" /> },
   { id: 'marq', label: 'Marquee Box', key: 'M', icon: <BoxSelect className="w-4 h-4" /> },
-  { id: 'pen', label: 'Pen / Brush', key: 'B', icon: <PenTool className="w-4 h-4" /> },
   { id: 'curve', label: 'Bezier Curve Pen', key: 'C', icon: <Spline className="w-4 h-4" /> },
-  { id: 'eraser', label: 'Eraser', key: 'E', icon: <Eraser className="w-4 h-4" /> },
   { id: 'line', label: 'Line', key: 'L', icon: <Minus className="w-4 h-4" /> },
-  { id: 'rect', label: 'Rectangle', key: 'R', icon: <Square className="w-4 h-4" /> },
+  { id: 'rect', label: 'Rectangle', key: 'R', primary: true, icon: <Square className="w-4 h-4" /> },
   { id: 'ellipse', label: 'Ellipse', key: 'O', icon: <Circle className="w-4 h-4" /> },
-  { id: 'text', label: 'Text Tool', key: 'T', icon: <Type className="w-4 h-4" /> },
+  { id: 'text', label: 'Text Tool', key: 'T', primary: true, icon: <Type className="w-4 h-4" /> },
   { id: 'bubble', label: 'Speech / Thought Bubble', key: 'Q', icon: <MessageCircle className="w-4 h-4" /> },
-  { id: 'fill', label: 'Paint Bucket', key: 'G', icon: <PaintBucket className="w-4 h-4" /> },
   { id: 'pick', label: 'Eyedropper', key: 'I', icon: <Pipette className="w-4 h-4" /> },
-  { id: 'hand', label: 'Pan Canvas', key: 'H', icon: <Hand className="w-4 h-4" /> },
+  { id: 'hand', label: 'Pan Canvas', key: 'H', primary: true, icon: <Hand className="w-4 h-4" /> },
 ];
 
 export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [colorOpen, setColorOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+  const colorRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!moreOpen && !colorOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (moreOpen && moreRef.current && !moreRef.current.contains(t)) setMoreOpen(false);
+      if (colorOpen && colorRef.current && !colorRef.current.contains(t)) setColorOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMoreOpen(false);
+        setColorOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [moreOpen, colorOpen]);
+
+  const primaryTools = TOOLS.filter((t) => t.primary);
+  const secondaryTools = TOOLS.filter((t) => !t.primary);
+  const activeIsSecondary = secondaryTools.some((t) => t.id === snap.tool);
+  const activeToolObj = TOOLS.find((t) => t.id === snap.tool);
+
   return (
-    <aside className="w-11 sm:w-12 md:w-[76px] py-1.5 sm:py-2 px-1 sm:px-1.5 flex flex-col items-center gap-1.5 bg-white dark:bg-[#1c1e24] border-r border-slate-200 dark:border-slate-800 shrink-0 overflow-y-auto studio-scroll select-none">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-1 w-full place-items-center">
+    <aside className="w-12 md:w-[74px] py-2 px-1.5 flex flex-col items-center gap-1.5 bg-white dark:bg-[#1c1e24] border-r border-slate-200/80 dark:border-slate-800/80 shrink-0 overflow-y-auto studio-scroll select-none relative z-20">
+      {/* Compact Phone (< sm): Clean FlipaClip-style Primary Tools + More Tools Popover */}
+      <div className="sm:hidden flex flex-col items-center gap-1.5 w-full">
+        {primaryTools.map((t) => {
+          const active = snap.tool === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => engine.setTool(t.id)}
+              title={`${t.label} (${t.key})`}
+              aria-label={t.label}
+              className={`w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer shrink-0 ${
+                active
+                  ? 'bg-[#e8472f] text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
+              }`}
+            >
+              {t.icon}
+            </button>
+          );
+        })}
+
+        {/* Active secondary tool indicator or More Tools launcher */}
+        <div ref={moreRef} className="relative">
+          <button
+            type="button"
+            onClick={() => setMoreOpen((v) => !v)}
+            title="More drawing tools, shapes, ruler & symmetry"
+            aria-label="More tools"
+            className={`w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer shrink-0 ${
+              activeIsSecondary || snap.rulerOn || snap.symmetryOn
+                ? 'bg-[#e8472f]/15 text-[#e8472f] ring-1 ring-[#e8472f]/40'
+                : 'text-slate-600 dark:text-slate-300 bg-slate-100/80 dark:bg-white/[0.05] hover:bg-slate-200/80 dark:hover:bg-white/[0.1]'
+            }`}
+          >
+            {activeIsSecondary && activeToolObj ? activeToolObj.icon : <LayoutGrid className="w-4 h-4" />}
+          </button>
+
+          {moreOpen && (
+            <div
+              data-wheel-scope="true"
+              className="fixed left-14 top-16 z-50 w-56 max-h-[calc(100dvh-140px)] overflow-y-auto studio-scroll p-2.5 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2"
+            >
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1">
+                More Tools &amp; Guides
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {secondaryTools.map((t) => {
+                  const active = snap.tool === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        engine.setTool(t.id);
+                        setMoreOpen(false);
+                      }}
+                      className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl text-[10px] font-medium cursor-pointer transition ${
+                        active
+                          ? 'bg-[#e8472f] text-white shadow-sm'
+                          : 'bg-slate-100/80 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200 hover:bg-slate-200/80'
+                      }`}
+                    >
+                      {t.icon}
+                      <span className="truncate max-w-full">{t.label.split(' ')[0]}</span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.toggleRuler();
+                    setMoreOpen(false);
+                  }}
+                  className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl text-[10px] font-medium cursor-pointer transition ${
+                    snap.rulerOn
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100/80 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Ruler className="w-4 h-4" />
+                  <span>Ruler</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.toggleSymmetry();
+                    setMoreOpen(false);
+                  }}
+                  className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl text-[10px] font-medium cursor-pointer transition ${
+                    snap.symmetryOn
+                      ? 'bg-violet-600 text-white'
+                      : 'bg-slate-100/80 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <FlipHorizontal className="w-4 h-4" />
+                  <span>Mirror</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="w-7 h-px bg-slate-200 dark:bg-slate-800 my-0.5 shrink-0" />
+
+        {/* Mobile Color Circle Popover */}
+        <div ref={colorRef} className="relative">
+          <button
+            type="button"
+            onClick={() => setColorOpen((v) => !v)}
+            title={`Color & Swatches (${snap.color})`}
+            aria-label="Color & swatches"
+            className="w-8 h-8 rounded-full border-2 border-white dark:border-slate-700 ring-2 ring-slate-300 dark:ring-slate-600 cursor-pointer shadow-sm transition active:scale-95"
+            style={{ backgroundColor: snap.color }}
+          />
+          {colorOpen && (
+            <div
+              data-wheel-scope="true"
+              className="fixed left-14 bottom-36 z-50 w-52 max-h-[calc(100dvh-160px)] overflow-y-auto studio-scroll p-3 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">Color</span>
+                <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-100 dark:bg-white/[0.06] cursor-pointer text-[11px] font-mono-num">
+                  <span
+                    className="w-4 h-4 rounded-full border border-slate-300 dark:border-slate-600"
+                    style={{ backgroundColor: snap.color }}
+                  />
+                  <span>{snap.color}</span>
+                  <input
+                    type="color"
+                    value={snap.color}
+                    onChange={(e) => engine.setColor(e.target.value)}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-6 gap-1.5">
+                {BASE_SWATCHES.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => {
+                      engine.setColor(hex);
+                      setColorOpen(false);
+                    }}
+                    className={`w-6 h-6 rounded-full border cursor-pointer transition ${
+                      snap.color === hex ? 'ring-2 ring-[#e8472f] scale-110' : 'border-slate-300 dark:border-slate-700'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </div>
+              {snap.recentColors.length > 0 && (
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1">
+                  <div className="text-[10px] font-semibold uppercase text-slate-400">Recent</div>
+                  <div className="grid grid-cols-6 gap-1.5">
+                    {snap.recentColors.slice(0, 6).map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => {
+                          engine.setColor(hex);
+                          setColorOpen(false);
+                        }}
+                        className={`w-6 h-6 rounded-full border cursor-pointer ${
+                          snap.color === hex ? 'ring-2 ring-[#e8472f]' : 'border-slate-300 dark:border-slate-700'
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Tablet & Desktop (sm+): Full Direct-Access Tool Rail */}
+      <div className="hidden sm:grid grid-cols-1 md:grid-cols-2 gap-1 w-full place-items-center">
         {TOOLS.map((t) => {
           const active = snap.tool === t.id;
           return (
@@ -55,10 +266,10 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
               onClick={() => engine.setTool(t.id)}
               title={`${t.label} (${t.key})`}
               aria-label={t.label}
-              className={`w-8 h-8 sm:w-9 sm:h-9 md:w-[30px] md:h-[30px] rounded-lg flex items-center justify-center transition cursor-pointer relative shrink-0 ${
+              className={`w-8 h-8 md:w-[30px] md:h-[30px] rounded-xl flex items-center justify-center transition cursor-pointer relative shrink-0 ${
                 active
                   ? 'bg-[#e8472f] text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#2a2e38]'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
               }`}
             >
               {t.icon}
@@ -72,10 +283,10 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
           onClick={() => engine.toggleRuler()}
           title="Straight Ruler Guide (U)"
           aria-label="Ruler Guide"
-          className={`w-8 h-8 sm:w-9 sm:h-9 md:w-[30px] md:h-[30px] rounded-lg flex items-center justify-center transition cursor-pointer shrink-0 ${
+          className={`w-8 h-8 md:w-[30px] md:h-[30px] rounded-xl flex items-center justify-center transition cursor-pointer shrink-0 ${
             snap.rulerOn
               ? 'bg-blue-600 text-white shadow-sm'
-              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#2a2e38]'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
           }`}
         >
           <Ruler className="w-4 h-4" />
@@ -87,21 +298,21 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
           onClick={() => engine.toggleSymmetry()}
           title="Mirror Symmetry Drawing (Y)"
           aria-label="Mirror Symmetry"
-          className={`w-8 h-8 sm:w-9 sm:h-9 md:w-[30px] md:h-[30px] rounded-lg flex items-center justify-center transition cursor-pointer shrink-0 ${
+          className={`w-8 h-8 md:w-[30px] md:h-[30px] rounded-xl flex items-center justify-center transition cursor-pointer shrink-0 ${
             snap.symmetryOn
               ? 'bg-violet-600 text-white shadow-sm'
-              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#2a2e38]'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
           }`}
         >
           <FlipHorizontal className="w-4 h-4" />
         </button>
       </div>
 
-      <div className="w-8 md:w-12 h-px bg-slate-200 dark:bg-slate-800 my-0.5 shrink-0" />
+      <div className="hidden sm:block w-8 md:w-12 h-px bg-slate-200/80 dark:bg-slate-800/80 my-0.5 shrink-0" />
 
-      {/* Color Picker */}
+      {/* Desktop/Tablet Color Picker */}
       <label
-        className="w-8 h-8 md:w-10 md:h-8 rounded-lg border-2 border-slate-300 dark:border-slate-600 cursor-pointer overflow-hidden shrink-0 shadow-inner"
+        className="hidden sm:block w-8 h-8 rounded-full border-2 border-white dark:border-slate-700 ring-2 ring-slate-300 dark:ring-slate-600 cursor-pointer overflow-hidden shrink-0 shadow-sm"
         style={{ backgroundColor: snap.color }}
         title={`Color: ${snap.color}`}
       >
@@ -113,8 +324,8 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
         />
       </label>
 
-      {/* Base Swatches */}
-      <div className="grid grid-cols-2 md:grid-cols-3 gap-1 pt-0.5">
+      {/* Desktop/Tablet Base Swatches */}
+      <div className="hidden sm:grid grid-cols-2 md:grid-cols-3 gap-1 pt-0.5">
         {BASE_SWATCHES.map((hex) => (
           <button
             key={hex}
@@ -129,9 +340,9 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
         ))}
       </div>
 
-      {/* Recent Colors */}
+      {/* Desktop/Tablet Recent Colors */}
       {snap.recentColors.length > 0 && (
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-1 pt-1 border-t border-slate-200 dark:border-slate-800 mt-0.5">
+        <div className="hidden sm:grid grid-cols-2 md:grid-cols-3 gap-1 pt-1 border-t border-slate-200/80 dark:border-slate-800/80 mt-0.5">
           {snap.recentColors.slice(0, 6).map((hex) => (
             <button
               key={hex}

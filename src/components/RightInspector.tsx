@@ -86,7 +86,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
 
   const sel = snap.selection;
   const smBtn =
-    'inline-flex items-center justify-center gap-1 h-7 px-2 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#2a2e38] cursor-pointer transition';
+    'inline-flex items-center justify-center gap-1 h-7 px-2 rounded-lg text-xs font-medium border border-transparent bg-slate-100/85 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition';
 
   const curLayerMeta = snap.layers[snap.layerIndex];
   const hasAnyGroup = !!curLayerMeta?.groupId || snap.multiLayerIndices.length >= 2;
@@ -94,7 +94,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
   return (
     <aside
       data-wheel-scope="true"
-      className="w-[min(86vw,18rem)] md:w-64 lg:w-72 xl:w-80 h-full flex flex-col bg-white dark:bg-[#1c1e24] border-l border-slate-200 dark:border-slate-800 shrink-0 overflow-hidden select-none"
+      className="w-[min(86vw,18rem)] md:w-64 lg:w-72 xl:w-80 h-full flex flex-col bg-white/95 dark:bg-[#191b22]/95 border-l border-slate-200/70 dark:border-white/[0.06] shrink-0 overflow-hidden select-none"
     >
       {onClose && (
         <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0 md:hidden">

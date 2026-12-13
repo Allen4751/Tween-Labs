@@ -1,5 +1,19 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { AlertTriangle, CheckCircle2, Copy, Download, FolderOpen, Monitor, RefreshCw, Save, Trash2, Upload, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  Download,
+  FolderOpen,
+  GitBranch,
+  Monitor,
+  RefreshCw,
+  Save,
+  Smartphone,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import type {
   EngineSnapshot,
   PaperBgMode,
@@ -12,8 +26,17 @@ import type {
 import type { StudioEngine } from '../../engine/studioEngine';
 import { renderSpeechBubbleToCanvas } from '../../engine/bubbleAndAssets';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
-import { checkForAppUpdates, getAppUpdateStatus, subscribeAppUpdateStatus } from '../../utils/appUpdates';
-import { hasDirectDiskSave, hasNativeFfmpeg } from '../../utils/desktopBridge';
+import {
+  applyLiveAppUpdate,
+  checkForAppUpdates,
+  getAppBuildInfo,
+  getAppUpdateStatus,
+  getRemoteUpdateInfo,
+  getStoredLiveSyncUrl,
+  saveLiveSyncUrl,
+  subscribeAppUpdateStatus,
+} from '../../utils/appUpdates';
+import { hasDirectDiskSave, hasNativeFfmpeg, isCapacitorApp } from '../../utils/desktopBridge';
 import { DocumentationModal } from './DocumentationModal';
 
 const ModalShell: React.FC<{ title: string; onClose: () => void; widthClass?: string; children: React.ReactNode }> = ({
@@ -623,21 +646,58 @@ export const DesktopAppModal: React.FC<{
   const { isInstallable, isInstalled, isInIframe, install } = usePWAInstall();
   const updateStatus = useSyncExternalStore(subscribeAppUpdateStatus, getAppUpdateStatus);
   const [checkedOnce, setCheckedOnce] = useState(false);
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<'win' | 'mob' | null>(null);
+  const [liveUrlDraft, setLiveUrlDraft] = useState(() => getStoredLiveSyncUrl());
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const directSaveAvailable = hasDirectDiskSave();
   const ffmpegAvailable = hasNativeFfmpeg();
-  const buildCmd = 'cd desktop && npm install && npm run build:win';
+  const isMobileNative = isCapacitorApp();
+  const buildInfo = getAppBuildInfo();
+  const remoteInfo = getRemoteUpdateInfo();
+  const desktopBuildCmd = 'cd desktop && npm install && npm run build:win';
+  const mobileBuildCmd = 'cd mobile && npm install && npm run add:android && npm run sync';
+
+  useEffect(() => {
+    let active = true;
+    if (window.tweenDesktop?.getLiveSyncUrl) {
+      void window.tweenDesktop.getLiveSyncUrl().then((u) => {
+        if (active && u && !liveUrlDraft) setLiveUrlDraft(u);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [liveUrlDraft]);
 
   const handleCheckUpdates = async () => {
     setCheckedOnce(true);
+    setSyncMsg(null);
     await checkForAppUpdates();
   };
 
-  const copyCmd = async () => {
+  const handleSaveLiveUrl = async () => {
+    const res = await saveLiveSyncUrl(liveUrlDraft);
+    if (!res.ok) {
+      setSyncMsg(res.error || 'Could not save Live Sync URL');
+      return;
+    }
+    setLiveUrlDraft(res.url);
+    setSyncMsg(
+      res.url
+        ? 'Live Git URL saved — checking for updates now…'
+        : 'Cleared Live URL — using offline bundled app.',
+    );
+    if (res.url) {
+      setCheckedOnce(true);
+      await checkForAppUpdates();
+    }
+  };
+
+  const copyCmd = async (kind: 'win' | 'mob', text: string) => {
     try {
-      await navigator.clipboard.writeText(buildCmd);
-      setCopiedCmd(true);
-      setTimeout(() => setCopiedCmd(false), 1800);
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(kind);
+      setTimeout(() => setCopiedKey(null), 1800);
     } catch {
       // ignore
     }
@@ -646,28 +706,38 @@ export const DesktopAppModal: React.FC<{
   const modeLabel =
     snap.desktopMode === 'electron'
       ? 'Native Electron Desktop App'
-      : snap.desktopMode === 'pwa'
-        ? 'Installed Desktop Window (PWA)'
-        : isInstalled
-          ? 'App Already Installed (Browser View)'
-          : 'Browser Desktop Mode';
+      : isMobileNative
+        ? 'Native Mobile App (Capacitor)'
+        : snap.desktopMode === 'pwa'
+          ? 'Installed App Window (PWA)'
+          : isInstalled
+            ? 'App Already Installed (Browser View)'
+            : 'Browser Studio Mode';
 
   return (
-    <ModalShell title="Desktop App & Native Disk Workflow" onClose={onClose} widthClass="max-w-xl">
+    <ModalShell title="Desktop, Mobile & Live Git Updates" onClose={onClose} widthClass="max-w-xl">
       <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
-            <Monitor className="w-4 h-4 text-[#e8472f] shrink-0" />
+            {isMobileNative ? (
+              <Smartphone className="w-4 h-4 text-[#e8472f] shrink-0" />
+            ) : (
+              <Monitor className="w-4 h-4 text-[#e8472f] shrink-0" />
+            )}
             <span>{modeLabel}</span>
           </div>
           <span
             className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-              snap.desktopMode === 'electron' || isInstalled
+              snap.desktopMode === 'electron' || isInstalled || isMobileNative
                 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
                 : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
             }`}
           >
-            {ffmpegAvailable ? 'FFmpeg H.264 Ready' : directSaveAvailable ? 'Direct Disk Save Ready' : 'Standard Browser Mode'}
+            {ffmpegAvailable
+              ? 'FFmpeg H.264 Ready'
+              : directSaveAvailable
+                ? 'Direct Disk Save Ready'
+                : `v${buildInfo.version} · ${buildInfo.gitCommit}`}
           </span>
         </div>
 
@@ -681,7 +751,7 @@ export const DesktopAppModal: React.FC<{
           ) : directSaveAvailable ? (
             'Use Save / Open below (or Ctrl+S / Ctrl+O) to link a .tween.json project file directly on your computer—no duplicate Downloads.'
           ) : (
-            'When opened directly in Chrome/Edge on Windows or Mac (outside an embedded preview frame), Ctrl+S writes directly to your local file handle.'
+            'Save or load portable .tween.json project files anytime, or install this app for offline desktop and mobile use.'
           )}
         </p>
 
@@ -692,7 +762,7 @@ export const DesktopAppModal: React.FC<{
             className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
-            <span>{snap.diskFileName ? 'Save (Ctrl+S)' : 'Save to Disk'}</span>
+            <span>{snap.diskFileName ? 'Save (Ctrl+S)' : 'Save Project File'}</span>
           </button>
           <button
             type="button"
@@ -716,32 +786,31 @@ export const DesktopAppModal: React.FC<{
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Install Desktop Window</span>
+              <span>Install App</span>
             </button>
           )}
-          {snap.desktopMode !== 'electron' && (isInstalled || checkedOnce) && (
-            <button
-              type="button"
-              onClick={() => void handleCheckUpdates()}
-              disabled={updateStatus === 'checking' || updateStatus === 'installing'}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] hover:bg-slate-100 dark:hover:bg-[#2a2e38] font-medium cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${updateStatus === 'checking' || updateStatus === 'installing' ? 'animate-spin text-[#e8472f]' : ''}`} />
-              <span>
-                {updateStatus === 'installing'
-                  ? 'Installing updates…'
-                  : updateStatus === 'checking'
-                    ? 'Checking…'
-                    : updateStatus === 'ready'
-                      ? 'Reload for Update'
-                      : 'Check for Updates'}
-              </span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => void handleCheckUpdates()}
+            disabled={updateStatus === 'checking' || updateStatus === 'installing'}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] hover:bg-slate-100 dark:hover:bg-[#2a2e38] font-medium cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${updateStatus === 'checking' || updateStatus === 'installing' ? 'animate-spin text-[#e8472f]' : ''}`} />
+            <span>
+              {updateStatus === 'installing'
+                ? 'Installing updates…'
+                : updateStatus === 'checking'
+                  ? 'Checking…'
+                  : updateStatus === 'ready'
+                    ? 'Update Ready'
+                    : 'Check for Updates'}
+            </span>
+          </button>
         </div>
+
         {checkedOnce && updateStatus === 'up-to-date' && (
           <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-            Already installed — no updates available (you are on the latest version).
+            Already up to date — no newer updates available (v{buildInfo.version} · {buildInfo.gitCommit}).
           </p>
         )}
         {checkedOnce && updateStatus === 'offline' && (
@@ -756,41 +825,100 @@ export const DesktopAppModal: React.FC<{
         )}
         {updateStatus === 'ready' && (
           <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
-            <span className="font-medium text-emerald-600 dark:text-emerald-400">New update installed — reload to apply.</span>
+            <span className="font-medium text-emerald-600 dark:text-emerald-400">
+              {remoteInfo
+                ? `New Git update ready (v${remoteInfo.version} · ${remoteInfo.gitCommit})`
+                : 'New update installed — reload to apply.'}
+            </span>
             <button
               type="button"
-              onClick={() => void engine.saveNow().finally(() => window.location.reload())}
+              onClick={() => void engine.saveNow().finally(() => applyLiveAppUpdate())}
               className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
             >
               Reload App
             </button>
           </div>
         )}
-        {isInIframe && !isInstalled && snap.desktopMode !== 'electron' && (
+        {isInIframe && !isInstalled && snap.desktopMode !== 'electron' && !isMobileNative && (
           <p className="text-[10px] text-amber-600 dark:text-amber-400">
-            Tip: Open the standalone app URL in Chrome or Edge on Windows/Mac to install the offline desktop window or use native File System Save.
+            Tip: Open the standalone app URL in Chrome, Edge, or Safari to install the offline app or use direct local file save.
           </p>
         )}
       </div>
 
+      {/* Live Git OTA Sync */}
       <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
         <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-          <span>Standalone Windows (.exe), macOS (.dmg) &amp; Linux Kit</span>
+          <GitBranch className="w-4 h-4 text-[#e8472f] shrink-0" />
+          <span>Live Git Updates After Compiling (Desktop &amp; Mobile)</span>
         </div>
         <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-          A complete Electron packaging project with native File/Edit/Playback menus, unsaved-changes guard, and bundled{' '}
-          <strong>FFmpeg</strong> (H.264 MP4 export) is included in the repository’s <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-[#141519]">desktop/</code> folder.
+          Point this app to your Git-deployed web URL (Vercel, Netlify, GitHub Pages, or Cloud Run). Every push to Git publishes{' '}
+          <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-[#141519]">version.json</code> so compiled Desktop &amp; Mobile apps update automatically while keeping offline fallback.
         </p>
-        <div className="flex items-center gap-2 p-2 rounded-lg bg-slate-900 text-slate-100 font-mono-num text-[11px] overflow-x-auto overflow-y-hidden studio-scroll">
-          <code className="flex-1 whitespace-nowrap">{buildCmd}</code>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <input
+            type="url"
+            value={liveUrlDraft}
+            onChange={(e) => setLiveUrlDraft(e.target.value)}
+            placeholder="https://your-git-deploy.vercel.app"
+            aria-label="Live Git deployment URL"
+            className="flex-1 min-w-[180px] h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs text-slate-900 dark:text-white outline-none focus:border-[#e8472f]"
+          />
           <button
             type="button"
-            onClick={() => void copyCmd()}
+            onClick={() => void handleSaveLiveUrl()}
+            className="h-8 px-3 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer shrink-0"
+          >
+            Save &amp; Sync
+          </button>
+        </div>
+        {syncMsg && <p className="text-[11px] text-slate-600 dark:text-slate-300">{syncMsg}</p>}
+      </div>
+
+      {/* Mobile Native App Kit */}
+      <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+        <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+          <Smartphone className="w-4 h-4 text-blue-500 shrink-0" />
+          <span>Mobile App Kit — Android (.apk) &amp; iOS (.ipa)</span>
+        </div>
+        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+          A Capacitor wrapper with touch/safe-area polish and Git OTA sync lives in{' '}
+          <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-[#141519]">mobile/</code> (plus{' '}
+          <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-[#141519]">.github/workflows/build-apps.yml</code> for auto-building on push).
+        </p>
+        <div className="flex items-center gap-2 p-2 rounded-lg bg-slate-900 text-slate-100 font-mono-num text-[11px] overflow-x-auto overflow-y-hidden studio-scroll">
+          <code className="flex-1 whitespace-nowrap">{mobileBuildCmd}</code>
+          <button
+            type="button"
+            onClick={() => void copyCmd('mob', mobileBuildCmd)}
             className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-white text-[10px] font-sans font-semibold shrink-0 cursor-pointer"
           >
             <Copy className="w-3 h-3" />
-            <span>{copiedCmd ? 'Copied' : 'Copy'}</span>
+            <span>{copiedKey === 'mob' ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Desktop Native App Kit */}
+      <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+        <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+          <span>Desktop App Kit — Windows (.exe), macOS (.dmg) &amp; Linux</span>
+        </div>
+        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+          Electron desktop suite with native menus, unsaved-changes guard, bundled <strong>FFmpeg</strong> H.264 MP4 export, and live Git sync in{' '}
+          <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-[#141519]">desktop/</code>.
+        </p>
+        <div className="flex items-center gap-2 p-2 rounded-lg bg-slate-900 text-slate-100 font-mono-num text-[11px] overflow-x-auto overflow-y-hidden studio-scroll">
+          <code className="flex-1 whitespace-nowrap">{desktopBuildCmd}</code>
+          <button
+            type="button"
+            onClick={() => void copyCmd('win', desktopBuildCmd)}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-white text-[10px] font-sans font-semibold shrink-0 cursor-pointer"
+          >
+            <Copy className="w-3 h-3" />
+            <span>{copiedKey === 'win' ? 'Copied' : 'Copy'}</span>
           </button>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-slate-600 dark:text-slate-300 pt-0.5">

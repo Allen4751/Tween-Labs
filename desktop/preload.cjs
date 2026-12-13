@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld('tweenDesktop', {
   transcodeMp4: (webmBytes, suggestedName) =>
     ipcRenderer.invoke('desktop:transcode-mp4', { webmBytes, suggestedName }),
   setTitle: (title, dirty) => ipcRenderer.send('desktop:set-title', { title: String(title || 'Tween Studio'), dirty: Boolean(dirty) }),
+  getLiveSyncUrl: () => ipcRenderer.invoke('desktop:get-live-sync'),
+  setLiveSyncUrl: (url) => ipcRenderer.invoke('desktop:set-live-sync', String(url || '')),
+  reloadApp: () => ipcRenderer.invoke('desktop:reload-app'),
   onMenuAction: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const listener = (_event, action) => {

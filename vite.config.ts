@@ -1,18 +1,67 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import { execSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+function resolveBuildInfo() {
+  let version = '2.0.0';
+  let gitCommit = 'local';
+  let defaultLiveUrl = (process.env.VITE_LIVE_APP_URL || process.env.TWEEN_LIVE_URL || '').trim();
+  try {
+    const pkgPath = path.resolve(__dirname, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    if (pkg.version && pkg.version !== '0.0.0') version = pkg.version;
+  } catch {
+    // ignore
+  }
+  try {
+    gitCommit = execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString()
+      .trim() || 'local';
+  } catch {
+    gitCommit = 'local';
+  }
+  if (!defaultLiveUrl) {
+    for (const rel of ['mobile/live-sync.json', 'desktop/live-sync.json']) {
+      try {
+        const p = path.resolve(__dirname, rel);
+        if (fs.existsSync(p)) {
+          const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as { liveUrl?: string };
+          if (parsed?.liveUrl && /^https?:\/\//i.test(parsed.liveUrl.trim())) {
+            defaultLiveUrl = parsed.liveUrl.trim();
+            break;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return {
+    version,
+    buildTime: new Date().toISOString(),
+    gitCommit,
+    defaultLiveUrl,
+  };
+}
+
 export default defineConfig(() => {
   const isElectronBuild = process.env.ELECTRON_BUILD === 'true';
+  const isCapacitorBuild = process.env.CAPACITOR_BUILD === 'true';
+  const isNativeShellBuild = isElectronBuild || isCapacitorBuild;
+  const buildInfo = resolveBuildInfo();
   return {
-    base: isElectronBuild ? './' : '/',
+    base: isNativeShellBuild ? './' : '/',
+    define: {
+      __APP_BUILD_INFO__: JSON.stringify(buildInfo),
+    },
     plugins: [
       react(),
       tailwindcss(),
-      !isElectronBuild &&
+      !isNativeShellBuild &&
         VitePWA({
           registerType: 'autoUpdate',
           includeAssets: [
@@ -113,6 +162,9 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(path.join(distDir, 'version.json'), JSON.stringify(buildInfo, null, 2));
           }
         },
       },

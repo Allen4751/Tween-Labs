@@ -8,36 +8,40 @@ import {
   markUpdateActivated,
 } from './utils/appUpdates.ts';
 
-if (typeof window !== 'undefined' && !(window as Window & { tweenDesktop?: { isElectron?: boolean } }).tweenDesktop?.isElectron) {
-  const hadController = Boolean(navigator.serviceWorker?.controller);
-
+if (typeof window !== 'undefined') {
+  const isElectron = Boolean((window as Window & { tweenDesktop?: { isElectron?: boolean } }).tweenDesktop?.isElectron);
   const checkSilent = () => {
     if (navigator.onLine !== false) {
       void checkForAppUpdates();
     }
   };
 
-  registerSW({
-    immediate: true,
-    onRegisteredSW(_swUrl, r) {
-      bindServiceWorkerRegistration(r, hadController);
-      if (r) {
-        setInterval(checkSilent, 5 * 60 * 1000);
-      }
-    },
-  });
+  if (!isElectron && 'serviceWorker' in navigator) {
+    const hadController = Boolean(navigator.serviceWorker?.controller);
+    registerSW({
+      immediate: true,
+      onRegisteredSW(_swUrl, r) {
+        bindServiceWorkerRegistration(r, hadController);
+        if (r) {
+          setInterval(checkSilent, 5 * 60 * 1000);
+        }
+      },
+    });
+    if (hadController) {
+      navigator.serviceWorker?.addEventListener('controllerchange', () => {
+        markUpdateActivated();
+      });
+    }
+  } else {
+    setTimeout(checkSilent, 2500);
+    setInterval(checkSilent, 5 * 60 * 1000);
+  }
 
   window.addEventListener('focus', checkSilent);
   window.addEventListener('online', checkSilent);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) checkSilent();
   });
-
-  if (hadController) {
-    navigator.serviceWorker?.addEventListener('controllerchange', () => {
-      markUpdateActivated();
-    });
-  }
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
