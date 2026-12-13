@@ -37,7 +37,7 @@ jobs:
           distribution: temurin
           java-version: 21
       - run: npm ci
-      - run: cd mobile && npm install
+      - run: cd mobile && npm ci
       - run: cd mobile && npm run prepare-web
       - run: cd mobile && (test -d android || npx cap add android) && npx cap sync android
       - run: cd mobile/android && ./gradlew assembleDebug
