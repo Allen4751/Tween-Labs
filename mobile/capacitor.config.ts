@@ -1,5 +1,5 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import * as fs from 'fs';
+import * as path from 'path';
 
 interface MobileCapacitorConfig {
   appId: string;
@@ -39,16 +39,21 @@ interface MobileCapacitorConfig {
 function readLiveSyncUrl(): string {
   const envUrl = (process.env.TWEEN_LIVE_URL || process.env.VITE_LIVE_APP_URL || '').trim();
   if (/^https?:\/\//i.test(envUrl)) return envUrl;
-  try {
-    const syncPath = path.resolve(__dirname, 'live-sync.json');
-    if (fs.existsSync(syncPath)) {
-      const parsed = JSON.parse(fs.readFileSync(syncPath, 'utf8')) as { liveUrl?: string };
-      if (parsed?.liveUrl && /^https?:\/\//i.test(parsed.liveUrl.trim())) {
-        return parsed.liveUrl.trim();
+  const candidates = [
+    path.resolve(__dirname, 'live-sync.json'),
+    path.resolve(process.cwd(), 'live-sync.json'),
+  ];
+  for (const syncPath of candidates) {
+    try {
+      if (fs.existsSync(syncPath)) {
+        const parsed = JSON.parse(fs.readFileSync(syncPath, 'utf8')) as { liveUrl?: string };
+        if (parsed?.liveUrl && /^https?:\/\//i.test(parsed.liveUrl.trim())) {
+          return parsed.liveUrl.trim();
+        }
       }
+    } catch (err) {
+      console.warn('[capacitor.config] Failed reading live-sync.json at', syncPath, err);
     }
-  } catch {
-    // fall back to bundled web assets
   }
   return '';
 }

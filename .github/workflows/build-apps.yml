@@ -38,6 +38,8 @@ jobs:
       - run: cd mobile && npm install
       - run: cd mobile && npm run prepare-web
       - run: cd mobile && (test -d android || npx cap add android) && npx cap sync android
+      - name: Verify Live Sync URL in Android Capacitor Config
+        run: node -e "const cfg = require('./mobile/android/app/src/main/assets/capacitor.config.json'); console.log('Android Capacitor server:', cfg.server); if (!cfg.server || !cfg.server.url) { throw new Error('Missing server.url in capacitor.config.json'); }"
       - run: cd mobile/android && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with:

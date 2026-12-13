@@ -202,8 +202,11 @@ export function applyLiveAppUpdate(): void {
     return;
   }
   const liveUrl = getStoredLiveSyncUrl();
-  if (liveUrl && window.location.origin !== new URL(liveUrl).origin) {
-    window.location.href = liveUrl;
+  const isCapacitor = Boolean(window.Capacitor?.isNativePlatform?.());
+  if (liveUrl && (isCapacitor || window.location.origin !== new URL(liveUrl).origin)) {
+    const nextUrl = new URL(liveUrl);
+    nextUrl.searchParams.set('_u', remoteBuildAvailable?.gitCommit || String(Date.now()));
+    window.location.replace(nextUrl.toString());
     return;
   }
   window.location.reload();
