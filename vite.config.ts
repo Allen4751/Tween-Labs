@@ -17,12 +17,17 @@ function resolveBuildInfo() {
   } catch {
     // ignore
   }
-  try {
-    gitCommit = execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
-      .toString()
-      .trim() || 'local';
-  } catch {
-    gitCommit = 'local';
+  const envSha = (process.env.COMMIT_REF || process.env.GITHUB_SHA || '').trim();
+  if (envSha) {
+    gitCommit = envSha.slice(0, 7);
+  } else {
+    try {
+      gitCommit = execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
+        .toString()
+        .trim() || 'local';
+    } catch {
+      gitCommit = 'local';
+    }
   }
   if (!defaultLiveUrl) {
     for (const rel of ['mobile/live-sync.json', 'desktop/live-sync.json']) {
