@@ -66,8 +66,8 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
-      !isNativeShellBuild &&
         VitePWA({
+          disable: isNativeShellBuild,
           registerType: 'autoUpdate',
           includeAssets: [
             'icon.svg',
