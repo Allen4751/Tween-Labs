@@ -10,13 +10,14 @@ import {
 
 if (typeof window !== 'undefined') {
   const isElectron = Boolean((window as Window & { tweenDesktop?: { isElectron?: boolean } }).tweenDesktop?.isElectron);
+  const isCapacitor = Boolean(window.Capacitor?.isNativePlatform?.());
   const checkSilent = () => {
     if (navigator.onLine !== false) {
       void checkForAppUpdates();
     }
   };
 
-  if (!isElectron && 'serviceWorker' in navigator) {
+  if (!isElectron && !isCapacitor && 'serviceWorker' in navigator) {
     const hadController = Boolean(navigator.serviceWorker?.controller);
     registerSW({
       immediate: true,
