@@ -61,6 +61,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
   const viewPopRef = useRef<HTMLDivElement>(null);
   const viewMenuRef = useRef<HTMLDivElement>(null);
   const contextBarRef = useRef<HTMLDivElement>(null);
+  const zoomHudRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -83,6 +84,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
       uiC,
       wave: null,
     });
+    engine.setZoomHudEl(zoomHudRef.current);
 
     const canvases = [paper, comp, onionC, live, uiC];
     const onContextLost = (e: Event) => {
@@ -96,6 +98,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
       c.addEventListener('contextrestored', onContextRestored);
     });
     return () => {
+      engine.setZoomHudEl(null);
       canvases.forEach((c) => {
         c.removeEventListener('contextlost', onContextLost);
         c.removeEventListener('contextrestored', onContextRestored);
@@ -109,26 +112,22 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       if (e.shiftKey) {
-        engine.cancelZoomAnim(false);
-        engine.panX -= e.deltaY || e.deltaX;
-        engine.panY -= e.deltaX ? e.deltaY : 0;
-        engine.applyTx(false);
+        engine.panBy(-(e.deltaY || e.deltaX), e.deltaX ? -e.deltaY : 0);
         return;
       }
-      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.1 && !e.ctrlKey && !e.metaKey) {
-        engine.cancelZoomAnim(false);
-        engine.panX -= e.deltaX;
-        engine.panY -= e.deltaY;
-        engine.applyTx(false);
+      if (Math.abs(e.deltaX) > Math.max(4, Math.abs(e.deltaY) * 1.25) && !e.ctrlKey && !e.metaKey) {
+        engine.panBy(-e.deltaX, -e.deltaY);
         return;
       }
-      const rawDelta = e.deltaMode === 1 ? e.deltaY * 28 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
+      const rawDelta = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
       if (rawDelta === 0) return;
-      const delta = Math.max(-180, Math.min(180, rawDelta));
-      const isFinePinch = e.ctrlKey && e.deltaMode === 0 && Math.abs(rawDelta) < 24;
-      const sensitivity = e.ctrlKey ? 0.0055 : 0.0017;
+      const isTrackpadPinch = (e.ctrlKey || e.metaKey) && e.deltaMode === 0 && Math.abs(rawDelta) < 40;
+      const delta = isTrackpadPinch
+        ? Math.max(-40, Math.min(40, rawDelta))
+        : Math.max(-140, Math.min(140, rawDelta));
+      const sensitivity = isTrackpadPinch ? 0.006 : 0.0011;
       const factor = Math.exp(-delta * sensitivity);
-      engine.zoomStep(factor, e.clientX, e.clientY, !isFinePinch);
+      engine.zoomStep(factor, e.clientX, e.clientY, true, isTrackpadPinch ? 28 : 11);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -911,7 +910,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
         >
           <div
             ref={stageRef}
-            className={`absolute top-0 left-0 origin-top-left will-change-transform rounded-[2px] shadow-[0_14px_45px_rgba(0,0,0,0.28)] dark:shadow-[0_18px_60px_rgba(0,0,0,0.65)] ring-1 ring-black/10 dark:ring-white/10 ${
+            className={`absolute top-0 left-0 origin-top-left will-change-transform shadow-[0_12px_32px_rgba(0,0,0,0.22)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.55)] ring-1 ring-black/10 dark:ring-white/10 ${
               snap.paperBg === 'cream'
                 ? 'bg-[#faf3e3]'
                 : snap.paperBg === 'slate'
@@ -939,7 +938,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <span className="font-mono-num text-[11px] font-semibold px-1 text-slate-700 dark:text-slate-200">
+          <span ref={zoomHudRef} className="font-mono-num text-[11px] font-semibold px-1 text-slate-700 dark:text-slate-200">
             {Math.round(snap.zoom * 100)}%
           </span>
           <button

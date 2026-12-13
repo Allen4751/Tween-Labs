@@ -66,7 +66,7 @@ export const FxDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
           <button
             type="button"
             disabled={snap.frameIndex <= 0}
-            onClick={() => engine.selectFrame(snap.frameIndex - 1)}
+            onClick={() => engine.stepFrame(-1)}
             aria-label="Previous frame"
             className="w-7 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#2a2e38] disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
           >
@@ -78,7 +78,7 @@ export const FxDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
           <button
             type="button"
             disabled={snap.frameIndex >= snap.frameCount - 1}
-            onClick={() => engine.selectFrame(snap.frameIndex + 1)}
+            onClick={() => engine.stepFrame(1)}
             aria-label="Next frame"
             className="w-7 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#2a2e38] disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
           >

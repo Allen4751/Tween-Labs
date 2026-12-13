@@ -328,12 +328,35 @@ export class StudioEngine {
   private tickHold = 0;
   private tickIndex = 0;
   private pointers = new Map<number, Point>();
-  private pinchStart: { d: number; z: number; cx: number; cy: number; px: number; py: number } | null = null;
-  private zoomAnim: { targetZoom: number; targetPanX: number; targetPanY: number } | null = null;
+  private pinchStart: {
+    d: number;
+    z: number;
+    sx: number;
+    sy: number;
+    rLeft: number;
+    rTop: number;
+    latestD: number;
+    latestCx: number;
+    latestCy: number;
+  } | null = null;
+  private pinchRafId: number | null = null;
+  private zoomAnim: {
+    targetZoom: number;
+    targetPanX: number;
+    targetPanY: number;
+    anchorVx: number;
+    anchorVy: number;
+    anchorStageX: number;
+    anchorStageY: number;
+    mode: 'anchor' | 'direct';
+    speed: number;
+  } | null = null;
   private zoomRafId: number | null = null;
   private zoomLastTs = 0;
   private txUiRafId: number | null = null;
+  private lastTxUiTs = 0;
   private zoomEmitTimer: number | null = null;
+  private zoomHudEl: HTMLElement | null = null;
   private resumeSeq = 0;
   private saveFailWarned = false;
 
@@ -611,6 +634,11 @@ export class StudioEngine {
     this.drawWave();
   }
 
+  setZoomHudEl(el: HTMLElement | null): void {
+    this.zoomHudEl = el;
+    if (el) el.textContent = `${Math.round(this.zoom * 100)}%`;
+  }
+
   async init(): Promise<void> {
     const id = await IDB.getK<string>('last');
     if (id && (await this.loadProj(id))) {
@@ -647,29 +675,57 @@ export class StudioEngine {
     }
   }
 
-  applyTx(immediateUi = true): void {
+  applyTx(immediateUi = true, skipUiDraw = false): void {
     if (!this.stageEl) return;
-    this.stageEl.style.transform = `translate3d(${this.panX}px,${this.panY}px,0) scale(${this.zoom})`;
+    const px = Math.round(this.panX * 1000) / 1000;
+    const py = Math.round(this.panY * 1000) / 1000;
+    const z = Math.round(this.zoom * 100000) / 100000;
+    this.stageEl.style.transform = `translate3d(${px}px,${py}px,0) scale(${z})`;
+    if (this.zoomHudEl) {
+      this.zoomHudEl.textContent = `${Math.round(this.zoom * 100)}%`;
+    }
+    if (skipUiDraw) {
+      if (this.txUiRafId !== null) {
+        cancelAnimationFrame(this.txUiRafId);
+        this.txUiRafId = null;
+      }
+      return;
+    }
     if (immediateUi) {
       if (this.txUiRafId !== null) {
         cancelAnimationFrame(this.txUiRafId);
         this.txUiRafId = null;
       }
+      this.lastTxUiTs = performance.now();
       this.drawUI();
     } else if (this.txUiRafId === null) {
-      this.txUiRafId = requestAnimationFrame(() => {
+      this.txUiRafId = requestAnimationFrame((now) => {
         this.txUiRafId = null;
-        this.drawUI();
+        if (now - this.lastTxUiTs >= 64) {
+          this.lastTxUiTs = now;
+          this.drawUI();
+        }
       });
     }
   }
 
-  private scheduleZoomEmit(): void {
-    if (this.zoomEmitTimer !== null) return;
+  private scheduleZoomSettleEmit(): void {
+    if (this.zoomEmitTimer !== null) {
+      clearTimeout(this.zoomEmitTimer);
+    }
     this.zoomEmitTimer = window.setTimeout(() => {
       this.zoomEmitTimer = null;
+      this.applyTx(true);
       this.emit();
-    }, 64);
+    }, 140);
+  }
+
+  panBy(dx: number, dy: number): void {
+    this.cancelZoomAnim(false);
+    this.panX += dx;
+    this.panY += dy;
+    this.applyTx(false, true);
+    this.scheduleZoomSettleEmit();
   }
 
   cancelZoomAnim(emitFinal = false): void {
@@ -677,7 +733,12 @@ export class StudioEngine {
       cancelAnimationFrame(this.zoomRafId);
       this.zoomRafId = null;
     }
+    if (this.pinchRafId !== null) {
+      cancelAnimationFrame(this.pinchRafId);
+      this.pinchRafId = null;
+    }
     this.zoomAnim = null;
+    this.zoomLastTs = 0;
     if (this.zoomEmitTimer !== null) {
       clearTimeout(this.zoomEmitTimer);
       this.zoomEmitTimer = null;
@@ -692,26 +753,30 @@ export class StudioEngine {
     if (this.zoomRafId !== null) return;
     this.zoomLastTs = performance.now();
     const step = (now: number) => {
-      if (!this.zoomAnim) {
+      const anim = this.zoomAnim;
+      if (!anim) {
         this.zoomRafId = null;
+        this.zoomLastTs = 0;
         return;
       }
-      const dt = Math.min(0.05, Math.max(0.001, (now - this.zoomLastTs) / 1000));
+      const rawDt = (now - this.zoomLastTs) / 1000;
+      const dt = Math.min(0.04, Math.max(0.002, rawDt || 1 / 60));
       this.zoomLastTs = now;
-      const alpha = 1 - Math.exp(-dt * 24);
+      const alpha = 1 - Math.exp(-dt * anim.speed);
       const oldZoom = this.zoom;
       const oldPanX = this.panX;
       const oldPanY = this.panY;
-      const { targetZoom, targetPanX, targetPanY } = this.zoomAnim;
+      const { targetZoom, targetPanX, targetPanY } = anim;
 
       const zoomDiff = Math.abs(targetZoom - oldZoom) / Math.max(0.05, oldZoom);
       const panDiff = Math.max(Math.abs(targetPanX - oldPanX), Math.abs(targetPanY - oldPanY));
-      if (zoomDiff < 0.0008 && panDiff < 0.25) {
+      if (zoomDiff < 0.0004 && panDiff < 0.15) {
         this.zoom = targetZoom;
         this.panX = targetPanX;
         this.panY = targetPanY;
         this.zoomAnim = null;
         this.zoomRafId = null;
+        this.zoomLastTs = 0;
         if (this.zoomEmitTimer !== null) {
           clearTimeout(this.zoomEmitTimer);
           this.zoomEmitTimer = null;
@@ -721,19 +786,21 @@ export class StudioEngine {
         return;
       }
 
-      if (Math.abs(targetZoom - oldZoom) > 1e-6) {
-        const nextZoom = Math.exp(Math.log(oldZoom) + (Math.log(targetZoom) - Math.log(oldZoom)) * alpha);
-        const u = clamp((nextZoom - oldZoom) / (targetZoom - oldZoom), 0, 1);
-        this.zoom = nextZoom;
-        this.panX = oldPanX + (targetPanX - oldPanX) * u;
-        this.panY = oldPanY + (targetPanY - oldPanY) * u;
+      const nextZoom =
+        Math.abs(targetZoom - oldZoom) > 1e-6
+          ? Math.exp(Math.log(oldZoom) + (Math.log(targetZoom) - Math.log(oldZoom)) * alpha)
+          : targetZoom;
+      this.zoom = nextZoom;
+
+      if (anim.mode === 'anchor') {
+        this.panX = anim.anchorVx - anim.anchorStageX * nextZoom;
+        this.panY = anim.anchorVy - anim.anchorStageY * nextZoom;
       } else {
         this.panX = oldPanX + (targetPanX - oldPanX) * alpha;
         this.panY = oldPanY + (targetPanY - oldPanY) * alpha;
       }
 
-      this.applyTx(false);
-      this.scheduleZoomEmit();
+      this.applyTx(false, true);
       this.zoomRafId = requestAnimationFrame(step);
     };
     this.zoomRafId = requestAnimationFrame(step);
@@ -758,7 +825,34 @@ export class StudioEngine {
       this.emit();
       return;
     }
-    this.zoomAnim = { targetZoom, targetPanX, targetPanY };
+    const dz = targetZoom - this.zoom;
+    if (Math.abs(dz) > 1e-4) {
+      const anchorStageX = (this.panX - targetPanX) / dz;
+      const anchorStageY = (this.panY - targetPanY) / dz;
+      this.zoomAnim = {
+        targetZoom,
+        targetPanX,
+        targetPanY,
+        anchorVx: this.panX + anchorStageX * this.zoom,
+        anchorVy: this.panY + anchorStageY * this.zoom,
+        anchorStageX,
+        anchorStageY,
+        mode: 'anchor',
+        speed: 11,
+      };
+    } else {
+      this.zoomAnim = {
+        targetZoom,
+        targetPanX,
+        targetPanY,
+        anchorVx: 0,
+        anchorVy: 0,
+        anchorStageX: 0,
+        anchorStageY: 0,
+        mode: 'direct',
+        speed: 11,
+      };
+    }
     this.startZoomAnim();
   }
 
@@ -857,29 +951,40 @@ export class StudioEngine {
     this.emit();
   }
 
-  zoomStep(factor: number, cx?: number, cy?: number, smooth = true): void {
+  zoomStep(factor: number, cx?: number, cy?: number, smooth = true, speed = 11): void {
     if (!this.viewEl) return;
     const r = this.viewEl.getBoundingClientRect();
     const x = cx ?? r.left + r.width / 2;
     const y = cy ?? r.top + r.height / 2;
+    const vx = x - r.left;
+    const vy = y - r.top;
     const baseZoom = this.zoomAnim ? this.zoomAnim.targetZoom : this.zoom;
-    const basePanX = this.zoomAnim ? this.zoomAnim.targetPanX : this.panX;
-    const basePanY = this.zoomAnim ? this.zoomAnim.targetPanY : this.panY;
-    const px = (x - r.left - basePanX) / baseZoom;
-    const py = (y - r.top - basePanY) / baseZoom;
     const targetZoom = clamp(baseZoom * factor, 0.12, 8);
-    const targetPanX = x - r.left - px * targetZoom;
-    const targetPanY = y - r.top - py * targetZoom;
+    // Anchor on the exact stage point currently visible under (vx, vy) so pan never jumps
+    const anchorStageX = (vx - this.panX) / this.zoom;
+    const anchorStageY = (vy - this.panY) / this.zoom;
+    const targetPanX = vx - anchorStageX * targetZoom;
+    const targetPanY = vy - anchorStageY * targetZoom;
     if (!smooth) {
       this.cancelZoomAnim(false);
       this.zoom = targetZoom;
       this.panX = targetPanX;
       this.panY = targetPanY;
-      this.applyTx(true);
-      this.emit();
+      this.applyTx(false, true);
+      this.scheduleZoomSettleEmit();
       return;
     }
-    this.zoomAnim = { targetZoom, targetPanX, targetPanY };
+    this.zoomAnim = {
+      targetZoom,
+      targetPanX,
+      targetPanY,
+      anchorVx: vx,
+      anchorVy: vy,
+      anchorStageX,
+      anchorStageY,
+      mode: 'anchor',
+      speed,
+    };
     this.startZoomAnim();
   }
 
@@ -1994,13 +2099,20 @@ export class StudioEngine {
         this.liveC.style.opacity = '1';
         this.liveC.getContext('2d')!.clearRect(0, 0, this.W, this.H);
       }
+      const r = this.viewEl.getBoundingClientRect();
+      const d0 = Math.max(16, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const cx0 = (pts[0].x + pts[1].x) / 2;
+      const cy0 = (pts[0].y + pts[1].y) / 2;
       this.pinchStart = {
-        d: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+        d: d0,
         z: this.zoom,
-        cx: (pts[0].x + pts[1].x) / 2,
-        cy: (pts[0].y + pts[1].y) / 2,
-        px: this.panX,
-        py: this.panY,
+        sx: (cx0 - r.left - this.panX) / this.zoom,
+        sy: (cy0 - r.top - this.panY) / this.zoom,
+        rLeft: r.left,
+        rTop: r.top,
+        latestD: d0,
+        latestCx: cx0,
+        latestCy: cy0,
       };
       return;
     }
@@ -2327,18 +2439,21 @@ export class StudioEngine {
     if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.pointers.size === 2 && this.pinchStart) {
       const pts = [...this.pointers.values()];
-      const d = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      const cx = (pts[0].x + pts[1].x) / 2;
-      const cy = (pts[0].y + pts[1].y) / 2;
-      const z = clamp((this.pinchStart.z * d) / (this.pinchStart.d || 1), 0.12, 8);
-      const r = this.viewEl!.getBoundingClientRect();
-      const sx = (this.pinchStart.cx - r.left - this.pinchStart.px) / this.pinchStart.z;
-      const sy = (this.pinchStart.cy - r.top - this.pinchStart.py) / this.pinchStart.z;
-      this.zoom = z;
-      this.panX = cx - r.left - sx * z;
-      this.panY = cy - r.top - sy * z;
-      this.applyTx(false);
-      this.scheduleZoomEmit();
+      this.pinchStart.latestD = Math.max(16, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      this.pinchStart.latestCx = (pts[0].x + pts[1].x) / 2;
+      this.pinchStart.latestCy = (pts[0].y + pts[1].y) / 2;
+      if (this.pinchRafId === null) {
+        this.pinchRafId = requestAnimationFrame(() => {
+          this.pinchRafId = null;
+          const p = this.pinchStart;
+          if (!p) return;
+          const z = clamp((p.z * p.latestD) / p.d, 0.12, 8);
+          this.zoom = z;
+          this.panX = p.latestCx - p.rLeft - p.sx * z;
+          this.panY = p.latestCy - p.rTop - p.sy * z;
+          this.applyTx(false, true);
+        });
+      }
       return;
     }
 
@@ -2354,7 +2469,7 @@ export class StudioEngine {
       if (this.viewEl && this.viewEl.style.cursor !== 'grabbing') {
         this.viewEl.style.cursor = 'grabbing';
       }
-      this.applyTx(false);
+      this.applyTx(false, true);
       return;
     }
 
@@ -2696,6 +2811,15 @@ export class StudioEngine {
     }
     this.pointers.delete(e.pointerId);
     if (this.pointers.size < 2 && this.pinchStart) {
+      if (this.pinchRafId !== null) {
+        cancelAnimationFrame(this.pinchRafId);
+        this.pinchRafId = null;
+      }
+      const p = this.pinchStart;
+      const z = clamp((p.z * p.latestD) / p.d, 0.12, 8);
+      this.zoom = z;
+      this.panX = p.latestCx - p.rLeft - p.sx * z;
+      this.panY = p.latestCy - p.rTop - p.sy * z;
       this.pinchStart = null;
       if (this.zoomEmitTimer !== null) {
         clearTimeout(this.zoomEmitTimer);
@@ -4719,6 +4843,18 @@ export class StudioEngine {
     this.render();
     this.scrubAudioAtFrame(this.fi);
     this.emit();
+  }
+
+  stepFrame(delta: number): void {
+    this.selectFrame(this.fi + delta);
+  }
+
+  jumpToFirstFrame(): void {
+    this.selectFrame(0);
+  }
+
+  jumpToLastFrame(): void {
+    this.selectFrame(this.frames.length - 1);
   }
 
   setFrameSelectMode(v: boolean): void {

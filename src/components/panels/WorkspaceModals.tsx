@@ -861,7 +861,7 @@ export const DesktopAppModal: React.FC<{
             type="url"
             value={liveUrlDraft}
             onChange={(e) => setLiveUrlDraft(e.target.value)}
-            placeholder="https://your-git-deploy.vercel.app"
+            placeholder="https://tweenlab.netlify.app"
             aria-label="Live Git deployment URL"
             className="flex-1 min-w-[180px] h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs text-slate-900 dark:text-white outline-none focus:border-[#e8472f]"
           />

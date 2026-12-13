@@ -1,6 +1,6 @@
 {
-  "liveUrl": "",
+  "liveUrl": "https://tweenlab.netlify.app",
   "autoCheckOnLaunch": true,
   "channel": "production",
-  "notes": "Set liveUrl to your Git-deployed web URL (e.g. https://your-app.vercel.app or GitHub Pages URL) so compiled mobile builds receive every Git push automatically."
+  "notes": "Loads live updates from https://tweenlab.netlify.app in compiled Capacitor builds so every Git push reaches mobile automatically."
 }

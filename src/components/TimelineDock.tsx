@@ -129,11 +129,17 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     }
     const el = strip.querySelector<HTMLElement>(`[data-frame-idx="${snap.frameIndex}"]`);
     if (el) {
-      el.scrollIntoView({
-        block: 'nearest',
-        inline: 'nearest',
-        behavior,
-      });
+      const stripRect = strip.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      const pad = 12;
+      if (elRect.left < stripRect.left + pad) {
+        const nextLeft = Math.max(0, strip.scrollLeft + (elRect.left - stripRect.left) - pad);
+        strip.scrollTo({ left: nextLeft, behavior });
+      } else if (elRect.right > stripRect.right - pad) {
+        const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
+        const nextLeft = Math.min(maxScroll, strip.scrollLeft + (elRect.right - stripRect.right) + pad);
+        strip.scrollTo({ left: nextLeft, behavior });
+      }
     }
   }, [snap.frameIndex, snap.frameCount, snap.playing]);
 
@@ -217,6 +223,9 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   const fxDrawerActive = activeDrawer === 'fx' || activeDrawer === 'camera' || activeDrawer === 'loop' || activeDrawer === 'templates' || activeDrawer === 'assets';
   const castDrawerActive = activeDrawer === 'character' || activeDrawer === 'rig' || activeDrawer === 'script';
 
+  const atFirst = snap.frameIndex <= 0;
+  const atLast = snap.frameIndex >= snap.frameCount - 1;
+
   return (
     <footer className="bg-white/95 dark:bg-[#191b22]/95 border-t border-slate-200/70 dark:border-white/[0.06] shrink-0 select-none safe-bottom">
       {/* Row 1: Transport & Frame Controls */}
@@ -225,9 +234,13 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100/85 dark:bg-white/[0.06] shrink-0">
           <button
             type="button"
-            disabled={snap.frameIndex <= 0}
-            onClick={() => engine.selectFrame(0)}
-            className="inline-flex items-center justify-center w-6 h-6 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-white/10 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
+            disabled={atFirst}
+            onClick={() => engine.jumpToFirstFrame()}
+            className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors ${
+              atFirst
+                ? 'text-slate-400 dark:text-slate-500 opacity-35 pointer-events-none cursor-default'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/10 active:scale-95 cursor-pointer'
+            }`}
             title="First frame (Home)"
             aria-label="Jump to first frame"
           >
@@ -236,9 +249,13 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
 
           <button
             type="button"
-            disabled={snap.frameIndex <= 0}
-            onClick={() => engine.selectFrame(snap.frameIndex - 1)}
-            className="inline-flex items-center justify-center w-6 h-6 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-white/10 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
+            disabled={atFirst}
+            onClick={() => engine.stepFrame(-1)}
+            className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors ${
+              atFirst
+                ? 'text-slate-400 dark:text-slate-500 opacity-35 pointer-events-none cursor-default'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/10 active:scale-95 cursor-pointer'
+            }`}
             title="Previous frame (,)"
             aria-label="Previous frame"
           >
@@ -249,7 +266,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             type="button"
             onClick={() => engine.togglePlay()}
             title="Play / Stop (Ctrl+Space)"
-            className={`inline-flex items-center gap-1 h-6 px-2.5 rounded-lg text-xs font-semibold cursor-pointer transition shrink-0 ${
+            className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors shrink-0 ${
               snap.playing
                 ? 'bg-rose-600 text-white shadow-sm'
                 : 'bg-[#e8472f] hover:bg-[#d13b24] text-white shadow-sm'
@@ -261,9 +278,13 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
 
           <button
             type="button"
-            disabled={snap.frameIndex >= snap.frameCount - 1}
-            onClick={() => engine.selectFrame(snap.frameIndex + 1)}
-            className="inline-flex items-center justify-center w-6 h-6 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-white/10 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
+            disabled={atLast}
+            onClick={() => engine.stepFrame(1)}
+            className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors ${
+              atLast
+                ? 'text-slate-400 dark:text-slate-500 opacity-35 pointer-events-none cursor-default'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/10 active:scale-95 cursor-pointer'
+            }`}
             title="Next frame (.)"
             aria-label="Next frame"
           >
@@ -272,9 +293,13 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
 
           <button
             type="button"
-            disabled={snap.frameIndex >= snap.frameCount - 1}
-            onClick={() => engine.selectFrame(snap.frameCount - 1)}
-            className="inline-flex items-center justify-center w-6 h-6 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-white/10 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
+            disabled={atLast}
+            onClick={() => engine.jumpToLastFrame()}
+            className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors ${
+              atLast
+                ? 'text-slate-400 dark:text-slate-500 opacity-35 pointer-events-none cursor-default'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/10 active:scale-95 cursor-pointer'
+            }`}
             title="Last frame (End)"
             aria-label="Jump to last frame"
           >
