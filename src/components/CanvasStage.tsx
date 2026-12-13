@@ -109,21 +109,26 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       if (e.shiftKey) {
+        engine.cancelZoomAnim(false);
         engine.panX -= e.deltaY || e.deltaX;
         engine.panY -= e.deltaX ? e.deltaY : 0;
-        engine.applyTx();
+        engine.applyTx(false);
         return;
       }
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.1 && !e.ctrlKey && !e.metaKey) {
+        engine.cancelZoomAnim(false);
         engine.panX -= e.deltaX;
         engine.panY -= e.deltaY;
-        engine.applyTx();
+        engine.applyTx(false);
         return;
       }
-      const delta = e.deltaMode === 1 ? e.deltaY * 28 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
-      if (delta === 0) return;
-      const factor = Math.exp(-delta * 0.0022);
-      engine.zoomStep(factor, e.clientX, e.clientY);
+      const rawDelta = e.deltaMode === 1 ? e.deltaY * 28 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
+      if (rawDelta === 0) return;
+      const delta = Math.max(-180, Math.min(180, rawDelta));
+      const isFinePinch = e.ctrlKey && e.deltaMode === 0 && Math.abs(rawDelta) < 24;
+      const sensitivity = e.ctrlKey ? 0.0055 : 0.0017;
+      const factor = Math.exp(-delta * sensitivity);
+      engine.zoomStep(factor, e.clientX, e.clientY, !isFinePinch);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -140,9 +145,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
       const rect = entries[0]?.contentRect;
       if (!rect || rect.width < 40 || rect.height < 40) return;
       if (prevW >= 40 && prevH >= 40) {
+        engine.cancelZoomAnim(false);
         engine.panX += Math.round((rect.width - prevW) / 2);
         engine.panY += Math.round((rect.height - prevH) / 2);
-        engine.applyTx();
+        engine.applyTx(true);
       } else {
         engine.fitZoom();
       }
@@ -905,7 +911,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
         >
           <div
             ref={stageRef}
-            className={`absolute top-0 left-0 origin-top-left rounded-[2px] shadow-[0_14px_45px_rgba(0,0,0,0.28)] dark:shadow-[0_18px_60px_rgba(0,0,0,0.65)] ring-1 ring-black/10 dark:ring-white/10 ${
+            className={`absolute top-0 left-0 origin-top-left will-change-transform rounded-[2px] shadow-[0_14px_45px_rgba(0,0,0,0.28)] dark:shadow-[0_18px_60px_rgba(0,0,0,0.65)] ring-1 ring-black/10 dark:ring-white/10 ${
               snap.paperBg === 'cream'
                 ? 'bg-[#faf3e3]'
                 : snap.paperBg === 'slate'
@@ -946,7 +952,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
           </button>
           <button
             type="button"
-            onClick={() => engine.fitZoom()}
+            onClick={() => engine.fitZoom(true)}
             title="Fit stage to viewport (Ctrl+0)"
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
           >
