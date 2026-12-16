@@ -417,6 +417,9 @@ export interface EngineSnapshot {
   estimatedTotalTimeSec: number;
   pickingMode: null | 'pivot' | 'cam' | 'loop' | 'lip' | 'text' | 'bubble';
   symmetryOn: boolean;
+  symmetryX: number;
+  symmetryY: number;
+  symmetryAngleDeg: number;
   snapGuidesOn: boolean;
   layerBlendMode: LayerBlendMode;
   loopIn: number | null;

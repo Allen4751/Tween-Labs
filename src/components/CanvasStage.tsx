@@ -54,10 +54,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
 
   const [onionPopOpen, setOnionPopOpen] = useState(false);
   const [onionPos, setOnionPos] = useState<{ top: number; left: number }>({ top: 88, left: 8 });
+  const [mirrorPopOpen, setMirrorPopOpen] = useState(false);
+  const [mirrorPos, setMirrorPos] = useState<{ top: number; left: number }>({ top: 88, left: 8 });
   const [viewPopOpen, setViewPopOpen] = useState(false);
   const [viewPos, setViewPos] = useState<{ top: number; left: number }>({ top: 88, left: 8 });
   const onionPopRef = useRef<HTMLDivElement>(null);
   const onionMenuRef = useRef<HTMLDivElement>(null);
+  const mirrorPopRef = useRef<HTMLDivElement>(null);
+  const mirrorMenuRef = useRef<HTMLDivElement>(null);
   const viewPopRef = useRef<HTMLDivElement>(null);
   const viewMenuRef = useRef<HTMLDivElement>(null);
   const contextBarRef = useRef<HTMLDivElement>(null);
@@ -177,11 +181,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
   }, [engine]);
 
   useEffect(() => {
-    if (!onionPopOpen && !viewPopOpen) return;
+    if (!onionPopOpen && !mirrorPopOpen && !viewPopOpen) return;
     const onDoc = (e: PointerEvent) => {
       const target = e.target as Node;
       if (onionPopOpen && !onionPopRef.current?.contains(target) && !onionMenuRef.current?.contains(target)) {
         setOnionPopOpen(false);
+      }
+      if (mirrorPopOpen && !mirrorPopRef.current?.contains(target) && !mirrorMenuRef.current?.contains(target)) {
+        setMirrorPopOpen(false);
       }
       if (viewPopOpen && !viewPopRef.current?.contains(target) && !viewMenuRef.current?.contains(target)) {
         setViewPopOpen(false);
@@ -190,11 +197,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOnionPopOpen(false);
+        setMirrorPopOpen(false);
         setViewPopOpen(false);
       }
     };
     const onClose = () => {
       setOnionPopOpen(false);
+      setMirrorPopOpen(false);
       setViewPopOpen(false);
     };
     const barEl = contextBarRef.current;
@@ -208,7 +217,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
       window.removeEventListener('resize', onClose);
       barEl?.removeEventListener('scroll', onClose);
     };
-  }, [onionPopOpen, viewPopOpen]);
+  }, [onionPopOpen, mirrorPopOpen, viewPopOpen]);
 
   const hasRigOverlay = !!snap.rigOverlayKind && !snap.playing;
   const hasCurveDraft = !hasRigOverlay && snap.tool === 'curve' && snap.curveAnchorCount > 0 && !snap.playing;
@@ -833,24 +842,128 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
                 <Frame className="w-3.5 h-3.5" />
                 <span>Guides</span>
               </button>
+              {snap.symmetryOn && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => engine.resetSymmetryAxis()}
+                    className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl font-medium cursor-pointer bg-violet-500/12 text-violet-700 dark:text-violet-300"
+                  >
+                    <span>Center Line</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      engine.setSymmetryOrientation(Math.abs(snap.symmetryAngleDeg - 90) < 20 ? 'vertical' : 'horizontal')
+                    }
+                    className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl font-medium cursor-pointer bg-slate-100/80 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200"
+                  >
+                    <span>{Math.abs(snap.symmetryAngleDeg - 90) < 20 ? 'Make Vert' : 'Make Horiz'}</span>
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
 
         {/* Desktop/Tablet (md+): Direct View Toggles */}
-        <button
-          type="button"
-          onClick={() => engine.toggleSymmetry()}
-          title="Vertical Mirror Symmetry (Y)"
-          className={`hidden md:inline-flex items-center gap-1 h-7 px-2 rounded-lg text-xs font-medium border cursor-pointer shrink-0 ${
-            snap.symmetryOn
-              ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/35'
-              : 'bg-slate-100/80 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 border-transparent hover:bg-slate-200/80 dark:hover:bg-white/[0.11]'
-          }`}
-        >
-          <FlipHorizontal className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">Mirror</span>
-        </button>
+        <div ref={mirrorPopRef} className="hidden md:flex relative items-center rounded-lg overflow-hidden shrink-0">
+          <button
+            type="button"
+            onClick={() => engine.toggleSymmetry()}
+            title="Mirror Symmetry (Y) — drag the violet handle on canvas to move or tilt"
+            className={`inline-flex items-center gap-1 h-7 px-2 text-xs font-medium border cursor-pointer shrink-0 ${
+              snap.symmetryOn
+                ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/35 rounded-l-lg'
+                : 'bg-slate-100/80 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 border-transparent hover:bg-slate-200/80 dark:hover:bg-white/[0.11] rounded-lg'
+            }`}
+          >
+            <FlipHorizontal className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">Mirror</span>
+          </button>
+          {snap.symmetryOn && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!mirrorPopOpen && mirrorPopRef.current) {
+                  const r = mirrorPopRef.current.getBoundingClientRect();
+                  const menuW = Math.min(236, window.innerWidth - 16);
+                  setMirrorPos({
+                    top: Math.min(window.innerHeight - 210, Math.max(8, r.bottom + 6)),
+                    left: Math.min(window.innerWidth - menuW - 8, Math.max(8, r.right - menuW)),
+                  });
+                }
+                setMirrorPopOpen((v) => !v);
+              }}
+              title="Mirror line position & angle settings"
+              aria-label="Mirror line settings"
+              className="inline-flex items-center justify-center h-7 px-1.5 border-l border-violet-500/25 bg-violet-500/15 text-violet-700 dark:text-violet-300 hover:bg-violet-500/25 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3 h-3" />
+            </button>
+          )}
+          {mirrorPopOpen && snap.symmetryOn && (
+            <div
+              ref={mirrorMenuRef}
+              style={{ top: mirrorPos.top, left: mirrorPos.left }}
+              className="fixed z-50 w-60 max-w-[calc(100vw-16px)] p-3 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2.5 text-xs"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-900 dark:text-white">Mirror Axis</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.toggleSymmetry();
+                    setMirrorPopOpen(false);
+                  }}
+                  className="text-[11px] font-semibold text-[#e8472f] cursor-pointer"
+                >
+                  Turn Off
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => engine.setSymmetryOrientation('vertical')}
+                  className={`h-7 rounded-lg font-medium cursor-pointer border ${
+                    snap.symmetryAngleDeg === 0
+                      ? 'bg-violet-500/15 border-violet-500/40 text-violet-700 dark:text-violet-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  Vertical (0°)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engine.setSymmetryOrientation('horizontal')}
+                  className={`h-7 rounded-lg font-medium cursor-pointer border ${
+                    snap.symmetryAngleDeg === 90
+                      ? 'bg-violet-500/15 border-violet-500/40 text-violet-700 dark:text-violet-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  Horizontal (90°)
+                </button>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                <span>
+                  X {snap.symmetryX} · Y {snap.symmetryY}
+                </span>
+                <span>{snap.symmetryAngleDeg}°</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => engine.resetSymmetryAxis()}
+                className="w-full h-7 rounded-lg bg-slate-100 dark:bg-white/[0.06] hover:bg-slate-200 dark:hover:bg-white/[0.12] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Reset to Canvas Center
+              </button>
+              <p className="text-[10px] leading-snug text-slate-400">
+                Drag the violet crosshair grip on canvas to move the mirror line anywhere, or drag the knob to tilt it.
+              </p>
+            </div>
+          )}
+        </div>
 
         <button
           type="button"

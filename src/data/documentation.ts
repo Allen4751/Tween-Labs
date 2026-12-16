@@ -141,7 +141,7 @@ export const DOC_SECTIONS: DocSection[] = [
       {
         type: 'bullets',
         items: [
-          'Mirror Symmetry (Y): Reflects pen, eraser, shape, and fill actions symmetrically across the vertical center axis of the canvas—ideal for characters, faces, and vehicles.',
+          'Mirror Symmetry (Y): Reflects pen, eraser, curve, B-Spline, shape, and fill actions symmetrically across the mirror line. Drag the violet center handle anywhere on the canvas to reposition the line, drag the rotate knob to tilt it (Shift snaps 15°), or double-click the center handle to re-center.',
           'Smart Snap Guides: Displays magenta alignment guides when dragging objects near the stage center, stage edges, or centers/edges of sibling objects. Hold Alt while dragging to bypass snapping temporarily.',
           'Grid Cycle & Safe Guides: Toggle Studio Grid (40px minor / 160px major lines), Rule of Thirds overlay, or TV/Social Title-Safe & Center Crosshair overlays.',
           'Straight Ruler Guide (U): Places a movable, rotatable ruler bar on canvas. Drag either endpoint or the center handle; pen and eraser strokes near the bar automatically snap straight along the edge.',

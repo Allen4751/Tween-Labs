@@ -225,6 +225,10 @@ export class StudioEngine {
   exportState: ExportProgressState | null = null;
   private exportCancelled = false;
   symmetryOn = false;
+  symmetryPos: Point | null = null;
+  symmetryAngle = 0;
+  private symmetryDrag: { mode: 'move' | 'rot'; p0: Point; startPos: Point; startAngle: number } | null = null;
+  private symmetryHover: 'move' | 'rot' | null = null;
   snapGuidesOn = true;
   private activeSnapLines: { x?: number; y?: number } = {};
   loopIn: number | null = null;
@@ -541,6 +545,9 @@ export class StudioEngine {
       estimatedTotalTimeSec: totalTicks / Math.max(1, this.fps),
       pickingMode: this.pickingMode,
       symmetryOn: this.symmetryOn,
+      symmetryX: Math.round(this.getSymmetryAxis().cx),
+      symmetryY: Math.round(this.getSymmetryAxis().cy),
+      symmetryAngleDeg: Math.round(((this.symmetryAngle * 180) / Math.PI + 360) % 180),
       snapGuidesOn: this.snapGuidesOn,
       layerBlendMode: curMeta.blendMode || 'source-over',
       loopIn: this.loopIn,
@@ -888,6 +895,8 @@ export class StudioEngine {
     this.drag = null;
     this.rigDragJoint = null;
     this.rulerDrag = null;
+    this.symmetryDrag = null;
+    this.symmetryHover = null;
     this.camDrag = false;
     this.camS0 = null;
     this.camK0 = null;
@@ -1285,17 +1294,7 @@ export class StudioEngine {
     }
 
     if (this.symmetryOn) {
-      g.save();
-      g.strokeStyle = 'rgba(139, 92, 246, 0.72)';
-      g.lineWidth = 1.5 * u;
-      g.setLineDash([7 * u, 5 * u]);
-      g.beginPath();
-      g.moveTo(this.W / 2, 0);
-      g.lineTo(this.W / 2, this.H);
-      g.stroke();
-      g.fillStyle = 'rgba(139, 92, 246, 0.85)';
-      g.fillRect(this.W / 2 - 4 * u, 0, 8 * u, 10 * u);
-      g.restore();
+      this.drawSymmetryOverlay(g, u);
     }
 
     if (this.activeSnapLines.x != null || this.activeSnapLines.y != null) {
@@ -1380,12 +1379,16 @@ export class StudioEngine {
       g.save();
       this.paintCurveAnchors(g, this.curveAnchors, this.color, this.penState.size, true);
       if (this.symmetryOn) {
-        const mir = this.curveAnchors.map((a) => ({
-          x: this.W - a.x,
-          y: a.y,
-          hx: a.hx != null ? this.W - a.hx : undefined,
-          hy: a.hy,
-        }));
+        const mir = this.curveAnchors.map((a) => {
+          const mp = this.mirrorPoint(a);
+          const mhx = a.hx != null && a.hy != null ? this.mirrorPoint({ x: a.hx, y: a.hy }) : null;
+          return {
+            x: mp.x,
+            y: mp.y,
+            hx: mhx ? mhx.x : undefined,
+            hy: mhx ? mhx.y : undefined,
+          };
+        });
         this.paintCurveAnchors(g, mir, this.color, this.penState.size, false);
       }
       g.strokeStyle = '#2d6cdf';
@@ -2208,6 +2211,23 @@ export class StudioEngine {
       }
     }
 
+    // Symmetry axis handles (drag center handle to move anywhere, top handle to rotate, double-click center to re-center)
+    const sh = this.hitSymmetryHandle(p, e.pointerType);
+    if (sh != null) {
+      if (sh === 'move' && e.detail >= 2) {
+        this.resetSymmetryAxis();
+        return;
+      }
+      const ax = this.getSymmetryAxis();
+      this.symmetryDrag = {
+        mode: sh,
+        p0: p,
+        startPos: { x: ax.cx, y: ax.cy },
+        startAngle: ax.angle,
+      };
+      return;
+    }
+
     // Ruler handle drag (endpoints or center move handle)
     const rh = this.hitRulerHandle(p, e.pointerType);
     if (rh != null) {
@@ -2435,8 +2455,11 @@ export class StudioEngine {
       }
       if (this.objMode) {
         this.fillAsObject(p);
-        if (this.symmetryOn && Math.abs(p.x - this.W / 2) > 2) {
-          this.fillAsObject({ x: this.W - p.x, y: p.y });
+        if (this.symmetryOn) {
+          const mp = this.mirrorPoint(p);
+          if (Math.hypot(mp.x - p.x, mp.y - p.y) > 4) {
+            this.fillAsObject(mp);
+          }
         }
       } else {
         const L = this.curL();
@@ -2450,8 +2473,11 @@ export class StudioEngine {
         });
         if (L._objs && L._objs.length) this.flattenObjs(L);
         floodFillCanvas(L, p.x, p.y, this.W, this.H, this.color, this.penState.alpha);
-        if (this.symmetryOn && Math.abs(p.x - this.W / 2) > 2) {
-          floodFillCanvas(L, this.W - p.x, p.y, this.W, this.H, this.color, this.penState.alpha);
+        if (this.symmetryOn) {
+          const mp = this.mirrorPoint(p);
+          if (Math.hypot(mp.x - p.x, mp.y - p.y) > 4) {
+            floodFillCanvas(L, mp.x, mp.y, this.W, this.H, this.color, this.penState.alpha);
+          }
         }
         L._d = 1;
         this.dirty();
@@ -2495,7 +2521,7 @@ export class StudioEngine {
         });
         this.eraseStrokeSegmentOnLayer(L, sp, sp, w, st.alpha);
         if (this.symmetryOn) {
-          const mp = { x: this.W - sp.x, y: sp.y };
+          const mp = this.mirrorPoint(sp);
           this.eraseStrokeSegmentOnLayer(L, mp, mp, w, st.alpha);
         }
         this.render();
@@ -2519,7 +2545,7 @@ export class StudioEngine {
         g.restore();
       };
       drawAt(sp);
-      if (this.symmetryOn) drawAt({ x: this.W - sp.x, y: sp.y });
+      if (this.symmetryOn) drawAt(this.mirrorPoint(sp));
       this.render();
     }
   }
@@ -2629,6 +2655,34 @@ export class StudioEngine {
       return;
     }
 
+    if (this.symmetryDrag != null) {
+      const sd = this.symmetryDrag;
+      if (sd.mode === 'move') {
+        let nx = clamp(sd.startPos.x + (rawP.x - sd.p0.x), -this.W * 0.25, this.W * 1.25);
+        let ny = clamp(sd.startPos.y + (rawP.y - sd.p0.y), -this.H * 0.25, this.H * 1.25);
+        if (!e.altKey) {
+          const snapTol = 8 / Math.max(0.25, this.zoom);
+          if (Math.abs(nx - this.W / 2) <= snapTol) nx = this.W / 2;
+          if (Math.abs(ny - this.H / 2) <= snapTol) ny = this.H / 2;
+        }
+        this.symmetryPos = { x: nx, y: ny };
+      } else {
+        const ax = sd.startPos;
+        let angle = Math.atan2(rawP.y - ax.y, rawP.x - ax.x) + Math.PI / 2;
+        if (e.shiftKey) {
+          const step = Math.PI / 12; // 15° increments
+          angle = Math.round(angle / step) * step;
+        } else if (!e.altKey) {
+          const snapDeg = (2.5 * Math.PI) / 180;
+          const quarter = Math.round(angle / (Math.PI / 2)) * (Math.PI / 2);
+          if (Math.abs(angle - quarter) <= snapDeg) angle = quarter;
+        }
+        this.symmetryAngle = angle;
+      }
+      this.drawUI();
+      return;
+    }
+
     if (this.rulerDrag != null) {
       const rd = this.rulerDrag;
       if (rd.handle === 0) {
@@ -2650,6 +2704,15 @@ export class StudioEngine {
     }
 
     if (!this.drag) {
+      if (this.symmetryOn) {
+        const sh = this.hitSymmetryHandle(rawP, e.pointerType);
+        if (sh !== this.symmetryHover) {
+          this.symmetryHover = sh;
+          this.drawUI();
+        }
+      } else if (this.symmetryHover !== null) {
+        this.symmetryHover = null;
+      }
       if (this.tool === 'bspline' && this.bsplineNodes.length > 0) {
         const hitTol = (e.pointerType === 'touch' ? 16 : 10) / this.zoom;
         const hit = this.hitBSplineNode(rawP, hitTol);
@@ -2816,7 +2879,7 @@ export class StudioEngine {
         };
         drawSeg(this.rulerAnchor, q);
         if (this.symmetryOn) {
-          drawSeg({ x: this.W - this.rulerAnchor.x, y: this.rulerAnchor.y }, { x: this.W - q.x, y: q.y });
+          drawSeg(this.mirrorPoint(this.rulerAnchor), this.mirrorPoint(q));
         }
         return;
       }
@@ -2834,13 +2897,7 @@ export class StudioEngine {
         const L = this.curL();
         this.eraseStrokeSegmentOnLayer(L, this.drag.last, n, w, st.alpha);
         if (this.symmetryOn) {
-          this.eraseStrokeSegmentOnLayer(
-            L,
-            { x: this.W - this.drag.last.x, y: this.drag.last.y },
-            { x: this.W - n.x, y: n.y },
-            w,
-            st.alpha,
-          );
+          this.eraseStrokeSegmentOnLayer(L, this.mirrorPoint(this.drag.last), this.mirrorPoint(n), w, st.alpha);
         }
         this.drag.last = n;
         this.render();
@@ -2862,7 +2919,7 @@ export class StudioEngine {
       };
       paintBoth(this.drag.last, n);
       if (this.symmetryOn) {
-        paintBoth({ x: this.W - this.drag.last.x, y: this.drag.last.y }, { x: this.W - n.x, y: n.y });
+        paintBoth(this.mirrorPoint(this.drag.last), this.mirrorPoint(n));
       }
       this.drag.last = n;
       return;
@@ -2898,11 +2955,11 @@ export class StudioEngine {
         this.outlineShape,
       );
       if (this.symmetryOn) {
-        paintShape(
+        this.paintMirroredShape(
           g,
           this.drag.mode,
-          { x: this.W - this.drag.p0.x, y: this.drag.p0.y },
-          { x: this.W - p.x, y: p.y },
+          this.drag.p0,
+          p,
           this.penState.size,
           this.color,
           this.fillShape,
@@ -2981,6 +3038,12 @@ export class StudioEngine {
       this.panStart = null;
       this.applyTx(true);
       this.updateHoverCursor(this.toStage(e.clientX, e.clientY), e.pointerType);
+      return;
+    }
+    if (this.symmetryDrag != null) {
+      this.symmetryDrag = null;
+      this.drawUI();
+      this.emit();
       return;
     }
     if (this.rulerDrag != null) {
@@ -3083,7 +3146,7 @@ export class StudioEngine {
           g.save();
           g.globalAlpha = 1;
           brushSeg(g, a, b, st.size, this.color, st.brush);
-          if (this.symmetryOn) brushSeg(g, { x: this.W - a.x, y: a.y }, { x: this.W - b.x, y: b.y }, st.size, this.color, st.brush);
+          if (this.symmetryOn) brushSeg(g, this.mirrorPoint(a), this.mirrorPoint(b), st.size, this.color, st.brush);
           g.restore();
           this.liveToObject('Stroke');
         } else if (d.mode === 'eraser') {
@@ -3097,7 +3160,7 @@ export class StudioEngine {
           });
           this.eraseStrokeSegmentOnLayer(L, a, b, st.size, st.alpha);
           if (this.symmetryOn) {
-            this.eraseStrokeSegmentOnLayer(L, { x: this.W - a.x, y: a.y }, { x: this.W - b.x, y: b.y }, st.size, st.alpha);
+            this.eraseStrokeSegmentOnLayer(L, this.mirrorPoint(a), this.mirrorPoint(b), st.size, st.alpha);
           }
           this.trimErasedObjects(L);
         } else {
@@ -3122,7 +3185,7 @@ export class StudioEngine {
             g.restore();
           };
           paintOne(a, b);
-          if (this.symmetryOn) paintOne({ x: this.W - a.x, y: a.y }, { x: this.W - b.x, y: b.y });
+          if (this.symmetryOn) paintOne(this.mirrorPoint(a), this.mirrorPoint(b));
           L._d = 1;
         }
         this.dirty();
@@ -3141,8 +3204,8 @@ export class StudioEngine {
           if (this.symmetryOn) {
             this.eraseStrokeSegmentOnLayer(
               L,
-              { x: this.W - d.last.x, y: d.last.y },
-              { x: this.W - d.rawLast.x, y: d.rawLast.y },
+              this.mirrorPoint(d.last),
+              this.mirrorPoint(d.rawLast),
               wTail,
               st.alpha,
             );
@@ -3163,7 +3226,7 @@ export class StudioEngine {
           };
           paintTail(d.last, d.rawLast);
           if (this.symmetryOn) {
-            paintTail({ x: this.W - d.last.x, y: d.last.y }, { x: this.W - d.rawLast.x, y: d.rawLast.y });
+            paintTail(this.mirrorPoint(d.last), this.mirrorPoint(d.rawLast));
           }
         }
       }
@@ -3208,16 +3271,33 @@ export class StudioEngine {
       if (this.objMode) {
         if (this.symmetryOn) {
           this.makeShapeObject(d.mode, d.p0, d.last, this.penState.size, this.color, this.fillShape, this.fillColor, this.outlineShape);
-          this.makeShapeObject(
-            d.mode,
-            { x: this.W - d.p0.x, y: d.p0.y },
-            { x: this.W - d.last.x, y: d.last.y },
-            this.penState.size,
-            this.color,
-            this.fillShape,
-            this.fillColor,
-            this.outlineShape,
-          );
+          if (d.mode === 'line' || this.isSymmetryAxisAligned()) {
+            this.makeShapeObject(
+              d.mode,
+              this.mirrorPoint(d.p0),
+              this.mirrorPoint(d.last),
+              this.penState.size,
+              this.color,
+              this.fillShape,
+              this.fillColor,
+              this.outlineShape,
+            );
+          } else {
+            const g = this.liveC!.getContext('2d')!;
+            g.clearRect(0, 0, this.W, this.H);
+            this.paintMirroredShape(
+              g,
+              d.mode,
+              d.p0,
+              d.last,
+              this.penState.size,
+              this.color,
+              this.fillShape,
+              this.fillColor,
+              this.outlineShape,
+            );
+            this.liveToObject('Shape');
+          }
         } else {
           this.makeShapeObject(d.mode, d.p0, d.last, this.penState.size, this.color, this.fillShape, this.fillColor, this.outlineShape);
         }
@@ -3245,11 +3325,11 @@ export class StudioEngine {
           this.outlineShape,
         );
         if (this.symmetryOn) {
-          paintShape(
+          this.paintMirroredShape(
             g,
             d.mode,
-            { x: this.W - d.p0.x, y: d.p0.y },
-            { x: this.W - d.last.x, y: d.last.y },
+            d.p0,
+            d.last,
             this.penState.size,
             this.color,
             this.fillShape,
@@ -3303,6 +3383,13 @@ export class StudioEngine {
         const bucket = Math.round(deg / 45) % 4;
         cursor = bucket === 0 ? 'ew-resize' : bucket === 1 ? 'nwse-resize' : bucket === 2 ? 'ns-resize' : 'nesw-resize';
       }
+    }
+    if (!cursor && this.symmetryDrag) {
+      cursor = this.symmetryDrag.mode === 'rot' ? 'grabbing' : 'move';
+    } else if (!cursor && this.symmetryOn) {
+      const sh = this.hitSymmetryHandle(p, pointerType);
+      if (sh === 'move') cursor = 'move';
+      else if (sh === 'rot') cursor = 'grab';
     }
     if (!cursor && this.tool === 'sel') {
       const f = this.curF();
@@ -4401,11 +4488,190 @@ export class StudioEngine {
     this.emit();
   }
 
+  getSymmetryAxis(): { cx: number; cy: number; angle: number; nx: number; ny: number; tx: number; ty: number } {
+    const cx = this.symmetryPos ? this.symmetryPos.x : this.W / 2;
+    const cy = this.symmetryPos ? this.symmetryPos.y : this.H / 2;
+    const angle = this.symmetryAngle || 0;
+    const nx = Math.cos(angle);
+    const ny = Math.sin(angle);
+    return { cx, cy, angle, nx, ny, tx: -ny, ty: nx };
+  }
+
+  mirrorPoint(p: Point): Point {
+    const { cx, cy, nx, ny } = this.getSymmetryAxis();
+    const d = (p.x - cx) * nx + (p.y - cy) * ny;
+    return { x: p.x - 2 * d * nx, y: p.y - 2 * d * ny };
+  }
+
+  private isSymmetryAxisAligned(): boolean {
+    const { nx, ny } = this.getSymmetryAxis();
+    return Math.abs(nx) < 1e-4 || Math.abs(ny) < 1e-4;
+  }
+
+  private applyMirrorTransform(g: CanvasRenderingContext2D): void {
+    const { cx, cy, angle } = this.getSymmetryAxis();
+    g.translate(cx, cy);
+    g.rotate(angle);
+    g.scale(-1, 1);
+    g.rotate(-angle);
+    g.translate(-cx, -cy);
+  }
+
+  private paintMirroredShape(
+    g: CanvasRenderingContext2D,
+    mode: 'line' | 'rect' | 'ellipse',
+    p0: Point,
+    p1: Point,
+    size: number,
+    color: string,
+    fill: boolean,
+    fillColor: string,
+    outline: boolean,
+  ): void {
+    if (mode === 'line' || this.isSymmetryAxisAligned()) {
+      paintShape(g, mode, this.mirrorPoint(p0), this.mirrorPoint(p1), size, color, fill, fillColor, outline);
+      return;
+    }
+    g.save();
+    this.applyMirrorTransform(g);
+    paintShape(g, mode, p0, p1, size, color, fill, fillColor, outline);
+    g.restore();
+  }
+
+  private getSymmetryHandles(): { movePt: Point; rotPt: Point } {
+    const { cx, cy, tx, ty } = this.getSymmetryAxis();
+    const stem = 68 / Math.max(0.25, this.zoom);
+    return {
+      movePt: { x: cx, y: cy },
+      rotPt: { x: cx - tx * stem, y: cy - ty * stem },
+    };
+  }
+
+  private hitSymmetryHandle(p: Point, pointerType?: string): 'move' | 'rot' | null {
+    if (!this.symmetryOn) return null;
+    const { movePt, rotPt } = this.getSymmetryHandles();
+    const z = Math.max(0.25, this.zoom);
+    const rotTol = (pointerType === 'touch' ? 20 : 12) / z;
+    if (Math.hypot(p.x - rotPt.x, p.y - rotPt.y) <= rotTol) return 'rot';
+    const moveTol = (pointerType === 'touch' ? 24 : 15) / z;
+    if (Math.hypot(p.x - movePt.x, p.y - movePt.y) <= moveTol) return 'move';
+    if (this.tool === 'sel' || this.tool === 'hand') {
+      const { cx, cy, nx, ny } = this.getSymmetryAxis();
+      const lineDist = Math.abs((p.x - cx) * nx + (p.y - cy) * ny);
+      if (lineDist <= (pointerType === 'touch' ? 14 : 8) / z) return 'move';
+    }
+    return null;
+  }
+
+  private drawSymmetryOverlay(g: CanvasRenderingContext2D, u: number): void {
+    const { cx, cy, tx, ty, angle } = this.getSymmetryAxis();
+    const { movePt, rotPt } = this.getSymmetryHandles();
+    const span = Math.max(this.W, this.H) * 2.5 + 1000;
+    const moveActive = this.symmetryHover === 'move' || this.symmetryDrag?.mode === 'move';
+    const rotActive = this.symmetryHover === 'rot' || this.symmetryDrag?.mode === 'rot';
+
+    g.save();
+    g.strokeStyle = moveActive || rotActive ? 'rgba(139, 92, 246, 0.92)' : 'rgba(139, 92, 246, 0.72)';
+    g.lineWidth = (moveActive || rotActive ? 2 : 1.5) * u;
+    g.setLineDash([7 * u, 5 * u]);
+    g.beginPath();
+    g.moveTo(cx - tx * span, cy - ty * span);
+    g.lineTo(cx + tx * span, cy + ty * span);
+    g.stroke();
+    g.setLineDash([]);
+
+    // Stem connecting move pivot to rotate handle
+    g.strokeStyle = 'rgba(139, 92, 246, 0.85)';
+    g.lineWidth = 1.5 * u;
+    g.beginPath();
+    g.moveTo(movePt.x, movePt.y);
+    g.lineTo(rotPt.x, rotPt.y);
+    g.stroke();
+
+    // Rotate knob
+    const rotR = (rotActive ? 7.5 : 6) * u;
+    g.fillStyle = rotActive ? '#8b5cf6' : '#ffffff';
+    g.strokeStyle = '#8b5cf6';
+    g.lineWidth = 2 * u;
+    g.beginPath();
+    g.arc(rotPt.x, rotPt.y, rotR, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+    g.fillStyle = rotActive ? '#ffffff' : '#8b5cf6';
+    g.beginPath();
+    g.arc(rotPt.x, rotPt.y, 2 * u, 0, Math.PI * 2);
+    g.fill();
+
+    // Center move grip with 4-way cross icon
+    const moveR = (moveActive ? 12.5 : 10.5) * u;
+    if (moveActive) {
+      g.fillStyle = 'rgba(139, 92, 246, 0.22)';
+      g.beginPath();
+      g.arc(movePt.x, movePt.y, moveR + 4 * u, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.fillStyle = '#8b5cf6';
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 2 * u;
+    g.beginPath();
+    g.arc(movePt.x, movePt.y, moveR, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+
+    // 4-way move crosshair inside move grip
+    const arm = 5 * u;
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 1.6 * u;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(movePt.x - arm, movePt.y);
+    g.lineTo(movePt.x + arm, movePt.y);
+    g.moveTo(movePt.x, movePt.y - arm);
+    g.lineTo(movePt.x, movePt.y + arm);
+    g.stroke();
+
+    // Coordinate/angle pill while dragging
+    if (this.symmetryDrag) {
+      const deg = Math.round((((angle * 180) / Math.PI) % 180 + 180) % 180);
+      const label =
+        this.symmetryDrag.mode === 'rot' ? `${deg}°` : `X ${Math.round(cx)} · Y ${Math.round(cy)}`;
+      const anchor = this.symmetryDrag.mode === 'rot' ? rotPt : movePt;
+      g.font = `600 ${11 * u}px system-ui, sans-serif`;
+      const tw = g.measureText(label).width;
+      const px = anchor.x + 16 * u;
+      const py = anchor.y - 12 * u;
+      g.fillStyle = 'rgba(20, 21, 25, 0.88)';
+      g.beginPath();
+      g.roundRect(px, py - 10 * u, tw + 12 * u, 20 * u, 5 * u);
+      g.fill();
+      g.fillStyle = '#ffffff';
+      g.textBaseline = 'middle';
+      g.fillText(label, px + 6 * u, py);
+    }
+    g.restore();
+  }
+
   toggleSymmetry(): void {
     this.symmetryOn = !this.symmetryOn;
+    this.symmetryDrag = null;
+    this.symmetryHover = null;
     this.drawUI();
     this.emit();
-    this.toast(this.symmetryOn ? 'Vertical symmetry ON' : 'Symmetry OFF');
+    this.toast(this.symmetryOn ? 'Mirror symmetry ON — drag violet handle to move or tilt' : 'Symmetry OFF');
+  }
+
+  resetSymmetryAxis(keepAngle = false): void {
+    this.symmetryPos = { x: this.W / 2, y: this.H / 2 };
+    if (!keepAngle) this.symmetryAngle = 0;
+    this.drawUI();
+    this.emit();
+    this.toast('Mirror line centered');
+  }
+
+  setSymmetryOrientation(dir: 'vertical' | 'horizontal'): void {
+    this.symmetryAngle = dir === 'horizontal' ? Math.PI / 2 : 0;
+    this.drawUI();
+    this.emit();
   }
 
   toggleSnapGuides(): void {
@@ -4579,12 +4845,16 @@ export class StudioEngine {
     g.clearRect(0, 0, this.W, this.H);
     drawBezier(g, pts);
     if (this.symmetryOn) {
-      const mir = pts.map((a) => ({
-        x: this.W - a.x,
-        y: a.y,
-        hx: a.hx != null ? this.W - a.hx : undefined,
-        hy: a.hy,
-      }));
+      const mir = pts.map((a) => {
+        const mp = this.mirrorPoint(a);
+        const mhx = a.hx != null && a.hy != null ? this.mirrorPoint({ x: a.hx, y: a.hy }) : null;
+        return {
+          x: mp.x,
+          y: mp.y,
+          hx: mhx ? mhx.x : undefined,
+          hy: mhx ? mhx.y : undefined,
+        };
+      });
       drawBezier(g, mir);
     }
 
@@ -4698,7 +4968,10 @@ export class StudioEngine {
     }
 
     if (this.symmetryOn) {
-      const mir = nodes.map((n) => ({ x: this.W - n.x, y: n.y, corner: n.corner }));
+      const mir = nodes.map((n) => {
+        const mp = this.mirrorPoint(n);
+        return { x: mp.x, y: mp.y, corner: n.corner };
+      });
       this.paintBSpline(g, mir, isClosed, this.color, this.penState.size, false);
     }
 
@@ -4799,7 +5072,10 @@ export class StudioEngine {
     g.clearRect(0, 0, this.W, this.H);
     this.paintBSpline(g, nodes, shouldClose, this.color, this.penState.size, true);
     if (this.symmetryOn) {
-      const mir = nodes.map((n) => ({ x: this.W - n.x, y: n.y, corner: n.corner }));
+      const mir = nodes.map((n) => {
+        const mp = this.mirrorPoint(n);
+        return { x: mp.x, y: mp.y, corner: n.corner };
+      });
       this.paintBSpline(g, mir, shouldClose, this.color, this.penState.size, true);
     }
 
@@ -7130,6 +7406,10 @@ export class StudioEngine {
     this.bsplineDragStart = null;
     this.bsplineDragMoved = false;
     this.bsplineHoverIdx = null;
+    this.symmetryPos = null;
+    this.symmetryAngle = 0;
+    this.symmetryDrag = null;
+    this.symmetryHover = null;
     this.tweenCurveCtrl = null;
     this.motionArcOn = false;
     this.pickingMode = null;
