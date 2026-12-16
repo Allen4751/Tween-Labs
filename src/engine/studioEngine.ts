@@ -8146,6 +8146,64 @@ export class StudioEngine {
     this.toast(`Inserted "${asset.name}"`);
   }
 
+  async insertCutoutSprite(
+    src: string,
+    name: string,
+    options: { targetHeightRatio?: number; flipX?: boolean; x?: number; y?: number } = {},
+  ): Promise<void> {
+    this.commitFloat();
+    const img = await loadImg(src);
+    const nw = Math.max(1, img.naturalWidth || 200);
+    const nh = Math.max(1, img.naturalHeight || 200);
+    const raw = makeCanvas(nw, nh);
+    const rg = raw.getContext('2d')!;
+    if (options.flipX) {
+      rg.translate(nw, 0);
+      rg.scale(-1, 1);
+    }
+    rg.drawImage(img, 0, 0, nw, nh);
+    const tr = trimBitmap(raw);
+    disposeCanvas(raw);
+    if (!tr) return;
+
+    const ratio = clamp(options.targetHeightRatio ?? 0.65, 0.08, 0.92);
+    const maxW = (this.W * 0.85) / tr.c.width;
+    const idealH = (this.H * ratio) / tr.c.height;
+    const scale = Math.min(1.6, maxW, idealH);
+    const px = options.x ?? this.W / 2;
+    const py = options.y ?? this.H / 2;
+
+    if (this.objMode) {
+      this.makeFloat(tr.c, px, py, {
+        sx: scale,
+        sy: scale,
+        objectName: name,
+        _own: true,
+      });
+      this.tool = 'sel';
+      this.render();
+      this.dirty();
+      this.emit();
+    } else {
+      const L = this.curL();
+      this.pushUndo({
+        kind: 'layer',
+        f: this.fi,
+        l: this.li,
+        d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
+      });
+      const dw = tr.c.width * scale;
+      const dh = tr.c.height * scale;
+      L.getContext('2d')!.drawImage(tr.c, px - dw / 2, py - dh / 2, dw, dh);
+      disposeCanvas(tr.c);
+      L._d = 1;
+      this.render();
+      this.dirty();
+      this.emit();
+    }
+    this.toast(`Dropped "${name}" onto Frame ${this.fi + 1}`);
+  }
+
   placeSpeechBubble(spec: SpeechBubbleSpec, pos: Point): void {
     this.commitFloat();
     const bmp = renderSpeechBubbleToCanvas(spec);

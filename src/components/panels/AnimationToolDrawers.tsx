@@ -3,6 +3,8 @@ import { ChevronLeft, ChevronRight, Crosshair, Eye, RotateCcw } from 'lucide-rea
 import type { EasingId, EngineSnapshot, FrameFx } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
 import { TEMPLATES, renderTemplatePreview, type AnimTemplate, type TemplateCategory } from '../../engine/templates';
+import { TOTAL_CUTOUT_COUNT } from '../../engine/skitCutoutLibrary';
+import { SkitCutoutBrowser } from './SkitCutoutBrowser';
 import { DrawerFrame } from './DrawerFrame';
 import { TouchSafeSlider } from './TouchSafeSlider';
 
@@ -483,7 +485,10 @@ const TemplateThumb: React.FC<{ t: AnimTemplate; w: number; h: number }> = ({ t,
   return <canvas ref={ref} width={160} height={90} className="w-full aspect-video rounded-lg border border-slate-200 dark:border-slate-700 bg-white" />;
 };
 
-const TEMPLATE_CATS: ('All' | TemplateCategory)[] = [
+type TemplateFilter = 'Cutout Cast' | 'All' | TemplateCategory;
+
+const TEMPLATE_CATS: TemplateFilter[] = [
+  'Cutout Cast',
   'All',
   'Characters',
   'Buildings & Scenes',
@@ -494,15 +499,15 @@ const TEMPLATE_CATS: ('All' | TemplateCategory)[] = [
 
 export const TemplatesDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
   const [replaceAll, setReplaceAll] = useState(false);
-  const [cat, setCat] = useState<'All' | TemplateCategory>('All');
-  const filtered = cat === 'All' ? TEMPLATES : TEMPLATES.filter((t) => t.category === cat);
+  const [cat, setCat] = useState<TemplateFilter>('Cutout Cast');
+  const filtered = cat === 'All' || cat === 'Cutout Cast' ? TEMPLATES : TEMPLATES.filter((t) => t.category === cat);
 
   return (
     <DrawerFrame
-      title="Animation Templates"
-      subtitle={`${TEMPLATES.length} ready-made characters, scenes, vehicles, FX & faces`}
+      title="Templates & Cutout Cast"
+      subtitle={`${TOTAL_CUTOUT_COUNT} transparent cutouts + ${TEMPLATES.length} animated scenes, vehicles & FX`}
       onClose={onClose}
-      widthClass="sm:w-[440px]"
+      widthClass="sm:w-[460px]"
       stickyTop={
         <div className="space-y-2">
           <div className="flex flex-wrap gap-1">
@@ -517,67 +522,73 @@ export const TemplatesDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }
                     : 'bg-white dark:bg-[#1c1e24] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-[#e8472f]'
                 }`}
               >
-                {c}
+                {c === 'Cutout Cast' ? `Cutout Cast (${TOTAL_CUTOUT_COUNT})` : c}
               </button>
             ))}
           </div>
-          <label className="flex items-center gap-2 cursor-pointer text-[11px]">
-            <input
-              type="checkbox"
-              checked={replaceAll}
-              onChange={(e) => setReplaceAll(e.target.checked)}
-              className="accent-[#e8472f]"
-            />
-            <span>Replace entire timeline instead of inserting after current frame</span>
-          </label>
+          {cat !== 'Cutout Cast' && (
+            <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+              <input
+                type="checkbox"
+                checked={replaceAll}
+                onChange={(e) => setReplaceAll(e.target.checked)}
+                className="accent-[#e8472f]"
+              />
+              <span>Replace entire timeline instead of inserting after current frame</span>
+            </label>
+          )}
         </div>
       }
     >
-      <div className="grid grid-cols-1 gap-2.5">
-        {filtered.map((t) => (
-          <div
-            key={t.id}
-            className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-2"
-          >
-            <div className="flex flex-col sm:flex-row gap-2.5 items-start">
-              <div className="w-full sm:w-28 shrink-0">
-                <TemplateThumb t={t} w={snap.width} h={snap.height} />
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="font-bold text-slate-900 dark:text-white truncate">{t.title}</div>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-[#22252d] text-slate-600 dark:text-slate-300 shrink-0">
-                    {t.category}
-                  </span>
+      {cat === 'Cutout Cast' ? (
+        <SkitCutoutBrowser engine={engine} snap={snap} />
+      ) : (
+        <div className="grid grid-cols-1 gap-2.5">
+          {filtered.map((t) => (
+            <div
+              key={t.id}
+              className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-2"
+            >
+              <div className="flex flex-col sm:flex-row gap-2.5 items-start">
+                <div className="w-full sm:w-28 shrink-0">
+                  <TemplateThumb t={t} w={snap.width} h={snap.height} />
                 </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">{t.desc}</p>
-                <div className="text-[10px] text-slate-400 mt-1">
-                  {t.n} {t.n === 1 ? 'frame' : 'frames'} · {t.fps} FPS · {t.layers.length} {t.layers.length === 1 ? 'layer' : 'layers'}
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="font-bold text-slate-900 dark:text-white truncate">{t.title}</div>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-[#22252d] text-slate-600 dark:text-slate-300 shrink-0">
+                      {t.category}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">{t.desc}</p>
+                  <div className="text-[10px] text-slate-400 mt-1">
+                    {t.n} {t.n === 1 ? 'frame' : 'frames'} · {t.fps} FPS · {t.layers.length} {t.layers.length === 1 ? 'layer' : 'layers'}
+                  </div>
                 </div>
               </div>
-            </div>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                onClick={() => engine.insertTemplate(t, replaceAll)}
-                className="flex-1 h-7 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
-              >
-                {replaceAll ? 'Load Full Template' : 'Insert Animation'}
-              </button>
-              {t.subjectLayer !== undefined && (
+              <div className="flex gap-1.5">
                 <button
                   type="button"
-                  onClick={() => engine.insertTemplateAsObject(t)}
-                  title="Drop subject onto current frame as a movable object"
-                  className="h-7 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#22252d] hover:border-[#e8472f] font-semibold cursor-pointer shrink-0"
+                  onClick={() => engine.insertTemplate(t, replaceAll)}
+                  className="flex-1 h-7 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
                 >
-                  + Drop Object
+                  {replaceAll ? 'Load Full Template' : 'Insert Animation'}
                 </button>
-              )}
+                {t.subjectLayer !== undefined && (
+                  <button
+                    type="button"
+                    onClick={() => engine.insertTemplateAsObject(t)}
+                    title="Drop subject onto current frame as a movable object"
+                    className="h-7 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#22252d] hover:border-[#e8472f] font-semibold cursor-pointer shrink-0"
+                  >
+                    + Drop Object
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </DrawerFrame>
   );
 };

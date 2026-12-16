@@ -3,6 +3,7 @@ import { Bookmark, Crosshair, Trash2 } from 'lucide-react';
 import type { CharacterLook, CharacterPose, EngineSnapshot, RigState, SavedPose } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
 import { DrawerFrame } from './DrawerFrame';
+import { SkitCutoutBrowser } from './SkitCutoutBrowser';
 import { TouchSafeSlider } from './TouchSafeSlider';
 import {
   CHAR_DEF,
@@ -273,7 +274,7 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
       return [];
     }
   });
-  const [tab, setTab] = useState<'pose' | 'look' | 'animate'>('pose');
+  const [tab, setTab] = useState<'pose' | 'look' | 'cutouts' | 'animate'>('pose');
   const [cx, setCx] = useState(Math.round(snap.width / 2));
   const [cy, setCy] = useState(Math.round(snap.height * 0.84));
   const [sc, setSc] = useState(0.76);
@@ -342,7 +343,7 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
       <canvas ref={prevRef} width={150} height={210} className="w-24 h-32 sm:w-28 sm:h-36 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 shrink-0" />
       <div className="flex-1 min-w-0 space-y-2 text-xs">
         <div className="flex gap-1 bg-slate-200/70 dark:bg-[#22252d] p-0.5 rounded-lg">
-          {(['pose', 'look', 'animate'] as const).map((t) => (
+          {(['pose', 'look', 'cutouts', 'animate'] as const).map((t) => (
             <button
               key={t}
               type="button"
@@ -351,7 +352,7 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
                 tab === t ? 'bg-white dark:bg-[#141519] text-slate-900 dark:text-white shadow-sm' : 'text-slate-500'
               }`}
             >
-              {t}
+              {t === 'cutouts' ? 'Cutouts' : t}
             </button>
           ))}
         </div>
@@ -693,6 +694,8 @@ export const CharacterStudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onC
             </div>
           </div>
         )}
+
+        {tab === 'cutouts' && <SkitCutoutBrowser engine={engine} snap={snap} />}
 
         {tab === 'animate' && (
           <div className="space-y-3">
