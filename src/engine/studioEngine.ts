@@ -6166,6 +6166,10 @@ export class StudioEngine {
     await this.addExtraAudioBlob(file, file.name, true, false);
   }
 
+  async addExtraAudioClip(blob: Blob, name: string): Promise<void> {
+    await this.addExtraAudioBlob(blob, name, false, false);
+  }
+
   updateExtraAudio(id: string, patch: Partial<Pick<AudioTrackClip, 'vol' | 'offset' | 'trim' | 'trimEnd'>>): void {
     const tr = this.extraTracks.find((x) => x.id === id);
     if (!tr) return;
@@ -7026,6 +7030,29 @@ export class StudioEngine {
         if (res === 'saved') this.toast(`Saved ${fname}`);
       });
     }, 'image/png');
+  }
+
+  exportCurrentFramePngBase64(maxWidth = 960): string {
+    this.commitFloat();
+    const full = makeCanvas(this.W, this.H);
+    this.drawFrame(this.curF(), this.fi, full, false, this.paperExportHex(true));
+    try {
+      if (this.W <= maxWidth) {
+        const url = full.toDataURL('image/png');
+        return url.replace(/^data:image\/png;base64,/, '');
+      }
+      const scale = maxWidth / this.W;
+      const scaled = makeCanvas(Math.round(this.W * scale), Math.max(1, Math.round(this.H * scale)));
+      try {
+        scaled.getContext('2d')!.drawImage(full, 0, 0, scaled.width, scaled.height);
+        const url = scaled.toDataURL('image/png');
+        return url.replace(/^data:image\/png;base64,/, '');
+      } finally {
+        disposeCanvas(scaled);
+      }
+    } finally {
+      disposeCanvas(full);
+    }
   }
 
   async exportGif(): Promise<void> {

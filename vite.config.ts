@@ -115,6 +115,7 @@ export default defineConfig(() => {
             skipWaiting: true,
             clientsClaim: true,
             globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+            navigateFallbackDenylist: [/^\/api\//],
             maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
             runtimeCaching: [
               {
@@ -171,6 +172,71 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir)) {
             fs.writeFileSync(path.join(distDir, 'version.json'), JSON.stringify(buildInfo, null, 2));
           }
+        },
+      },
+      {
+        name: 'tween-studio-gemini-dev-api',
+        configureServer(server) {
+          server.middlewares.use('/api/gemini', async (req, res, next) => {
+            res.setHeader('Access-Control-Allow-Origin', '*');
+            res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+            res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+            if (req.method === 'OPTIONS') {
+              res.statusCode = 204;
+              res.end();
+              return;
+            }
+            const rawUrl = (req.url || '/').split('?')[0];
+            const action = rawUrl.replace(/^\/+|\/+$/g, '') || (req.method === 'GET' ? 'status' : '');
+            if (!action) {
+              next();
+              return;
+            }
+            try {
+              let parsedBody: Record<string, unknown> = {};
+              if (req.method === 'POST') {
+                const chunks: Buffer[] = [];
+                let totalBytes = 0;
+                for await (const chunk of req) {
+                  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                  totalBytes += buf.length;
+                  if (totalBytes > 18 * 1024 * 1024) {
+                    res.statusCode = 413;
+                    res.setHeader('Content-Type', 'application/json');
+                    res.end(JSON.stringify({ ok: false, error: 'Request payload too large.' }));
+                    return;
+                  }
+                  chunks.push(buf);
+                }
+                const rawText = Buffer.concat(chunks).toString('utf8').trim();
+                if (rawText) {
+                  const obj = JSON.parse(rawText) as unknown;
+                  if (obj && typeof obj === 'object') {
+                    parsedBody = obj as Record<string, unknown>;
+                  }
+                }
+              }
+              const mod = (await server.ssrLoadModule('/server/geminiService.ts')) as {
+                dispatchGeminiAction: (
+                  a: string,
+                  b: Record<string, unknown>,
+                ) => Promise<{ status: number; body: Record<string, unknown> }>;
+              };
+              const result = await mod.dispatchGeminiAction(action, parsedBody);
+              res.statusCode = result.status;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify(result.body));
+            } catch (err) {
+              res.statusCode = 500;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  error: err instanceof Error ? err.message : 'Gemini dev middleware error',
+                }),
+              );
+            }
+          });
         },
       },
     ],
