@@ -26,6 +26,17 @@ interface ToolRailProps {
   snap: EngineSnapshot;
 }
 
+const BSplineIcon = () => (
+  <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 18 C 5 6, 19 6, 20 18" />
+    <path d="M4 18 L 7 6 L 17 6 L 20 18" strokeDasharray="2 2" strokeWidth="1.2" opacity="0.65" />
+    <circle cx="4" cy="18" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="7" cy="6" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="17" cy="6" r="1.5" fill="currentColor" stroke="none" />
+    <circle cx="20" cy="18" r="1.5" fill="currentColor" stroke="none" />
+  </svg>
+);
+
 const TOOLS: { id: ToolId; label: string; key: string; primary?: boolean; icon: React.ReactNode }[] = [
   { id: 'sel', label: 'Select / Transform', key: 'V', primary: true, icon: <MousePointer2 className="w-4 h-4" /> },
   { id: 'pen', label: 'Pen / Brush', key: 'B', primary: true, icon: <PenTool className="w-4 h-4" /> },
@@ -34,6 +45,7 @@ const TOOLS: { id: ToolId; label: string; key: string; primary?: boolean; icon: 
   { id: 'lasso', label: 'Lasso Select', key: 'S', icon: <Lasso className="w-4 h-4" /> },
   { id: 'marq', label: 'Marquee Box', key: 'M', icon: <BoxSelect className="w-4 h-4" /> },
   { id: 'curve', label: 'Bezier Curve Pen', key: 'C', icon: <Spline className="w-4 h-4" /> },
+  { id: 'bspline', label: 'B-Spline Smooth Curve', key: 'P', icon: <BSplineIcon /> },
   { id: 'line', label: 'Line', key: 'L', icon: <Minus className="w-4 h-4" /> },
   { id: 'rect', label: 'Rectangle', key: 'R', primary: true, icon: <Square className="w-4 h-4" /> },
   { id: 'ellipse', label: 'Ellipse', key: 'O', icon: <Circle className="w-4 h-4" /> },

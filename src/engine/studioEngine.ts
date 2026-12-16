@@ -1,6 +1,7 @@
 import type {
   AudioTrackClip,
   BrushId,
+  BSplineNode,
   CameraKey,
   CharacterLook,
   CharacterPose,
@@ -147,6 +148,7 @@ import {
   saveProjectToIDB,
   serializeProject,
 } from './projectStorage';
+import { traceBSplinePath } from './bspline';
 import { type AnimTemplate, buildTemplate, drawMouth, stageFit, stick } from './templates';
 
 const BASE_SWATCHES = ['#1b1f2a', '#ffffff', '#e8472f', '#f4a236', '#2e9e66', '#2d6cdf', '#7b4fe0'];
@@ -155,6 +157,7 @@ const PT_MAP: Record<ToolId, string> = {
   pen: 'b',
   eraser: 'e',
   curve: 'c',
+  bspline: 'p',
   line: 'l',
   rect: 'r',
   ellipse: 'o',
@@ -232,6 +235,15 @@ export class StudioEngine {
   tweenCurveCtrl: Point | null = null;
   curveAnchors: CurveAnchor[] = [];
   private curveDraggingHandle = false;
+  bsplineNodes: BSplineNode[] = [];
+  private bsplineRedoNodes: BSplineNode[] = [];
+  bsplineClosed = false;
+  bsplineNextCorner = false;
+  private bsplineSelectedIdx: number | null = null;
+  private bsplineDragIdx: number | null = null;
+  private bsplineDragStart: Point | null = null;
+  private bsplineDragMoved = false;
+  private bsplineHoverIdx: number | null = null;
   private touchedEraseIds = new Set<string>();
   rigOverlay:
     | null
@@ -487,8 +499,8 @@ export class StudioEngine {
       recording: this.recording,
       recordingPending: this.recordingPending,
       zoom: this.zoom,
-      canUndo: this.undoStack.length > 0,
-      canRedo: this.redoStack.length > 0,
+      canUndo: this.undoStack.length > 0 || this.bsplineNodes.length > 0 || this.curveAnchors.length > 0,
+      canRedo: this.redoStack.length > 0 || (this.tool === 'bspline' && this.bsplineRedoNodes.length > 0),
       frameIndex: this.fi,
       frameCount: this.frames.length,
       frameHold: f ? f.hold || 1 : 1,
@@ -536,6 +548,18 @@ export class StudioEngine {
       audioScrubOn: this.audioScrubOn,
       motionArcOn: this.motionArcOn,
       curveAnchorCount: this.curveAnchors.length,
+      bsplineNodeCount: this.bsplineNodes.length,
+      bsplineClosed: this.bsplineClosed,
+      bsplineNextCorner: this.bsplineNextCorner,
+      bsplineCanRedo: this.bsplineRedoNodes.length > 0,
+      bsplineSelectedCorner: (() => {
+        if (this.bsplineNodes.length === 0) return null;
+        const idx =
+          this.bsplineSelectedIdx != null && this.bsplineSelectedIdx < this.bsplineNodes.length
+            ? this.bsplineSelectedIdx
+            : this.bsplineNodes.length - 1;
+        return !!this.bsplineNodes[idx]?.corner;
+      })(),
       rigOverlayKind: this.rigOverlay ? this.rigOverlay.kind : null,
       rigOverlayAutoStamp: this.rigOverlay ? this.rigOverlay.autoStamp : false,
       gridMode: this.gridMode,
@@ -868,6 +892,10 @@ export class StudioEngine {
     this.camS0 = null;
     this.camK0 = null;
     this.curveDraggingHandle = false;
+    this.bsplineDragIdx = null;
+    this.bsplineDragStart = null;
+    this.bsplineDragMoved = false;
+    this.bsplineHoverIdx = null;
     this.rulerAnchor = null;
     this.activeSnapLines = {};
     this.hoverPt = null;
@@ -1394,6 +1422,10 @@ export class StudioEngine {
         }
       });
       g.restore();
+    }
+
+    if (this.bsplineNodes.length > 0) {
+      this.drawBSplineOverlay(g, u);
     }
 
     if (this.rigOverlay) {
@@ -1963,6 +1995,14 @@ export class StudioEngine {
   }
 
   undo(): void {
+    if (this.bsplineNodes.length > 0) {
+      this.undoLastBSplineNode();
+      return;
+    }
+    if (this.curveAnchors.length > 0) {
+      this.undoLastCurveAnchor();
+      return;
+    }
     if (this.floatSel) this.commitFloat();
     const a = this.undoStack.pop();
     if (!a) return;
@@ -2018,6 +2058,10 @@ export class StudioEngine {
   }
 
   redo(): void {
+    if (this.tool === 'bspline' && this.bsplineRedoNodes.length > 0) {
+      this.redoLastBSplineNode();
+      return;
+    }
     if (this.floatSel) this.commitFloat();
     const a = this.redoStack.pop();
     if (!a) return;
@@ -2269,6 +2313,51 @@ export class StudioEngine {
       this.emit();
       return;
     }
+    if (this.tool === 'bspline') {
+      const hitTol = (e.pointerType === 'touch' ? 16 : 10) / this.zoom;
+      const hitIdx = this.hitBSplineNode(p, hitTol);
+      if (e.altKey && hitIdx !== -1) {
+        this.bsplineNodes[hitIdx] = {
+          ...this.bsplineNodes[hitIdx],
+          corner: !this.bsplineNodes[hitIdx].corner,
+        };
+        this.bsplineSelectedIdx = hitIdx;
+        this.drawUI();
+        this.emit();
+        return;
+      }
+      if (e.detail >= 2 && this.bsplineNodes.length >= 2) {
+        const last = this.bsplineNodes[this.bsplineNodes.length - 1];
+        if (this.bsplineNodes.length >= 3 && Math.hypot(last.x - p.x, last.y - p.y) <= Math.max(8 / this.zoom, hitTol)) {
+          this.bsplineNodes.pop();
+          this.bsplineRedoNodes = [];
+        }
+        this.finishBSplineStroke(this.bsplineClosed);
+        return;
+      }
+      if (hitIdx !== -1) {
+        this.bsplineSelectedIdx = hitIdx;
+        this.bsplineDragIdx = hitIdx;
+        this.bsplineDragStart = { x: p.x, y: p.y };
+        this.bsplineDragMoved = false;
+        this.drawUI();
+        this.emit();
+        return;
+      }
+      this.bsplineNodes.push({
+        x: p.x,
+        y: p.y,
+        corner: e.shiftKey || this.bsplineNextCorner,
+      });
+      this.bsplineRedoNodes = [];
+      this.bsplineSelectedIdx = this.bsplineNodes.length - 1;
+      this.bsplineDragIdx = this.bsplineSelectedIdx;
+      this.bsplineDragStart = { x: p.x, y: p.y };
+      this.bsplineDragMoved = false;
+      this.drawUI();
+      this.emit();
+      return;
+    }
 
     // Object selection when in 'sel'
     if (this.tool === 'sel') {
@@ -2508,6 +2597,25 @@ export class StudioEngine {
       return;
     }
 
+    if (this.bsplineDragIdx != null && this.bsplineDragIdx < this.bsplineNodes.length) {
+      if (
+        !this.bsplineDragMoved &&
+        this.bsplineDragStart &&
+        Math.hypot(rawP.x - this.bsplineDragStart.x, rawP.y - this.bsplineDragStart.y) > 3 / this.zoom
+      ) {
+        this.bsplineDragMoved = true;
+      }
+      if (this.bsplineDragMoved) {
+        this.bsplineNodes[this.bsplineDragIdx] = {
+          ...this.bsplineNodes[this.bsplineDragIdx],
+          x: rawP.x,
+          y: rawP.y,
+        };
+        this.drawUI();
+      }
+      return;
+    }
+
     if (this.camDrag && this.camS0 && this.camK0) {
       const f = this.curF();
       const dx = rawP.x - this.camS0.x;
@@ -2542,7 +2650,12 @@ export class StudioEngine {
     }
 
     if (!this.drag) {
-      if (this.tool === 'pen' || this.tool === 'eraser' || (this.tool === 'curve' && this.curveAnchors.length > 0)) {
+      if (this.tool === 'bspline' && this.bsplineNodes.length > 0) {
+        const hitTol = (e.pointerType === 'touch' ? 16 : 10) / this.zoom;
+        const hit = this.hitBSplineNode(rawP, hitTol);
+        this.bsplineHoverIdx = hit === -1 ? null : hit;
+        this.drawUI();
+      } else if (this.tool === 'pen' || this.tool === 'eraser' || (this.tool === 'curve' && this.curveAnchors.length > 0)) {
         this.drawUI();
       }
       this.updateHoverCursor(rawP, e.pointerType);
@@ -2838,6 +2951,20 @@ export class StudioEngine {
     }
     if (this.curveDraggingHandle) {
       this.curveDraggingHandle = false;
+      this.drawUI();
+      this.emit();
+      return;
+    }
+    if (this.bsplineDragIdx != null) {
+      const idx = this.bsplineDragIdx;
+      const moved = this.bsplineDragMoved;
+      this.bsplineDragIdx = null;
+      this.bsplineDragStart = null;
+      this.bsplineDragMoved = false;
+      if (!moved && idx === 0 && this.bsplineNodes.length >= 3 && !this.bsplineClosed) {
+        this.finishBSplineStroke(true);
+        return;
+      }
       this.drawUI();
       this.emit();
       return;
@@ -3180,6 +3307,9 @@ export class StudioEngine {
     if (!cursor && this.tool === 'sel') {
       const f = this.curF();
       cursor = f && f.layers[this.li] && this.hitObjects(f.layers[this.li], p) ? 'move' : 'default';
+    } else if (!cursor && this.tool === 'bspline' && this.bsplineNodes.length > 0) {
+      const hitTol = (pointerType === 'touch' ? 16 : 10) / this.zoom;
+      cursor = this.hitBSplineNode(p, hitTol) !== -1 ? 'move' : 'crosshair';
     } else if (!cursor) {
       cursor = 'crosshair';
     }
@@ -3771,6 +3901,10 @@ export class StudioEngine {
         this.curveAnchors = [];
         this.curveDraggingHandle = false;
       }
+    }
+    if (this.tool === 'bspline' && t !== 'bspline' && this.bsplineNodes.length > 0) {
+      if (this.bsplineNodes.length >= 2) this.finishBSplineStroke(this.bsplineClosed);
+      else this.cancelBSplineStroke();
     }
     if (this.floatSel && t !== 'sel') this.commitFloat();
     if (t !== 'pick') this.prevTool = this.tool === 'pick' ? this.prevTool : this.tool;
@@ -4490,6 +4624,287 @@ export class StudioEngine {
     this.emit();
   }
 
+  private hitBSplineNode(p: Point, tol: number): number {
+    for (let i = this.bsplineNodes.length - 1; i >= 0; i--) {
+      const n = this.bsplineNodes[i];
+      if (Math.hypot(p.x - n.x, p.y - n.y) <= tol) return i;
+    }
+    return -1;
+  }
+
+  private paintBSpline(
+    g: CanvasRenderingContext2D,
+    nodes: BSplineNode[],
+    closed: boolean,
+    color: string,
+    size: number,
+    isFinal: boolean,
+  ): void {
+    if (nodes.length < 2) return;
+    g.save();
+    g.globalAlpha = isFinal ? (this.objMode ? 1 : this.penState.alpha) : 0.92;
+    g.strokeStyle = color;
+    g.lineWidth = Math.max(1, size);
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    const isClosed = closed && nodes.length >= 3;
+    if (traceBSplinePath(g, nodes, isClosed)) {
+      if (isClosed && this.fillShape) {
+        g.fillStyle = this.fillColor;
+        g.fill();
+      }
+      if (!isClosed || this.outlineShape || !this.fillShape) {
+        g.stroke();
+      }
+    }
+    g.restore();
+  }
+
+  private drawBSplineOverlay(g: CanvasRenderingContext2D, u: number): void {
+    const nodes = this.bsplineNodes;
+    if (nodes.length === 0) return;
+    g.save();
+
+    const isClosed = this.bsplineClosed && nodes.length >= 3;
+    this.paintBSpline(g, nodes, isClosed, this.color, this.penState.size, false);
+
+    // Live rubber-band preview extending to hover cursor when open
+    if (
+      !isClosed &&
+      this.hoverPt &&
+      this.tool === 'bspline' &&
+      this.bsplineDragIdx == null &&
+      this.bsplineHoverIdx == null
+    ) {
+      const previewList: BSplineNode[] = [
+        ...nodes,
+        {
+          x: this.hoverPt.x,
+          y: this.hoverPt.y,
+          corner: this.bsplineNextCorner || this.shiftDown,
+        },
+      ];
+      g.save();
+      g.globalAlpha = 0.45;
+      g.strokeStyle = this.color;
+      g.lineWidth = Math.max(1, this.penState.size);
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      g.setLineDash([6 * u, 4 * u]);
+      if (traceBSplinePath(g, previewList, false)) {
+        g.stroke();
+      }
+      g.restore();
+    }
+
+    if (this.symmetryOn) {
+      const mir = nodes.map((n) => ({ x: this.W - n.x, y: n.y, corner: n.corner }));
+      this.paintBSpline(g, mir, isClosed, this.color, this.penState.size, false);
+    }
+
+    // Control polygon cage
+    if (nodes.length >= 2) {
+      g.save();
+      g.strokeStyle = 'rgba(45, 108, 223, 0.58)';
+      g.lineWidth = 1.2 * u;
+      g.setLineDash([4 * u, 4 * u]);
+      g.beginPath();
+      g.moveTo(nodes[0].x, nodes[0].y);
+      for (let i = 1; i < nodes.length; i++) {
+        g.lineTo(nodes[i].x, nodes[i].y);
+      }
+      if (isClosed) g.closePath();
+      g.stroke();
+      g.restore();
+    }
+
+    // Control vertices (C2 smooth circles, clamped corner diamonds, start green node)
+    const snapStartClose =
+      !isClosed &&
+      nodes.length >= 3 &&
+      this.hoverPt != null &&
+      Math.hypot(this.hoverPt.x - nodes[0].x, this.hoverPt.y - nodes[0].y) <= 12 * u;
+
+    nodes.forEach((n, idx) => {
+      const selected = idx === this.bsplineSelectedIdx;
+      const hovered = idx === this.bsplineHoverIdx;
+      const r = (selected || hovered ? 5.2 : 4.2) * u;
+
+      if (selected || hovered) {
+        g.save();
+        g.strokeStyle = idx === 0 ? '#10b981' : n.corner ? '#f59e0b' : '#2d6cdf';
+        g.lineWidth = 1.8 * u;
+        g.beginPath();
+        g.arc(n.x, n.y, r + 3.5 * u, 0, Math.PI * 2);
+        g.stroke();
+        g.restore();
+      }
+
+      g.save();
+      g.fillStyle = idx === 0 ? '#10b981' : n.corner ? '#f59e0b' : '#2d6cdf';
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 1.5 * u;
+      if (n.corner) {
+        // Clamped corner diamond
+        g.beginPath();
+        g.moveTo(n.x, n.y - r * 1.2);
+        g.lineTo(n.x + r * 1.2, n.y);
+        g.lineTo(n.x, n.y + r * 1.2);
+        g.lineTo(n.x - r * 1.2, n.y);
+        g.closePath();
+        g.fill();
+        g.stroke();
+      } else {
+        // Smooth CV circle
+        g.beginPath();
+        g.arc(n.x, n.y, r, 0, Math.PI * 2);
+        g.fill();
+        g.stroke();
+      }
+      g.restore();
+
+      if (idx === 0 && snapStartClose) {
+        g.save();
+        g.strokeStyle = '#10b981';
+        g.lineWidth = 2 * u;
+        g.beginPath();
+        g.arc(n.x, n.y, 11 * u, 0, Math.PI * 2);
+        g.stroke();
+        g.restore();
+      }
+    });
+
+    g.restore();
+  }
+
+  finishBSplineStroke(closePath = this.bsplineClosed): void {
+    const nodes = [...this.bsplineNodes];
+    const shouldClose = (closePath || this.bsplineClosed) && nodes.length >= 3;
+    this.bsplineNodes = [];
+    this.bsplineRedoNodes = [];
+    this.bsplineClosed = false;
+    this.bsplineSelectedIdx = null;
+    this.bsplineDragIdx = null;
+    this.bsplineDragStart = null;
+    this.bsplineDragMoved = false;
+    this.bsplineHoverIdx = null;
+
+    if (nodes.length < 2) {
+      this.drawUI();
+      this.emit();
+      return;
+    }
+
+    const g = this.liveC!.getContext('2d')!;
+    g.clearRect(0, 0, this.W, this.H);
+    this.paintBSpline(g, nodes, shouldClose, this.color, this.penState.size, true);
+    if (this.symmetryOn) {
+      const mir = nodes.map((n) => ({ x: this.W - n.x, y: n.y, corner: n.corner }));
+      this.paintBSpline(g, mir, shouldClose, this.color, this.penState.size, true);
+    }
+
+    if (this.objMode) {
+      this.liveToObject('B-Spline');
+    } else {
+      const L = this.curL();
+      this.pushUndo({
+        kind: 'layer',
+        f: this.fi,
+        l: this.li,
+        d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
+        b: snapObjs(L),
+      });
+      L.getContext('2d')!.drawImage(this.liveC!, 0, 0);
+      L._d = 1;
+      g.clearRect(0, 0, this.W, this.H);
+      this.render();
+      this.dirty();
+      this.emit();
+    }
+    this.drawUI();
+  }
+
+  undoLastBSplineNode(): void {
+    if (this.bsplineNodes.length === 0) return;
+    const popped = this.bsplineNodes.pop()!;
+    this.bsplineRedoNodes.push(popped);
+    if (this.bsplineNodes.length < 3) this.bsplineClosed = false;
+    this.bsplineSelectedIdx =
+      this.bsplineNodes.length > 0 ? Math.min(this.bsplineSelectedIdx ?? this.bsplineNodes.length - 1, this.bsplineNodes.length - 1) : null;
+    this.bsplineDragIdx = null;
+    this.bsplineDragStart = null;
+    this.bsplineDragMoved = false;
+    this.drawUI();
+    this.emit();
+  }
+
+  redoLastBSplineNode(): void {
+    if (this.bsplineRedoNodes.length === 0) return;
+    const node = this.bsplineRedoNodes.pop()!;
+    this.bsplineNodes.push(node);
+    this.bsplineSelectedIdx = this.bsplineNodes.length - 1;
+    this.drawUI();
+    this.emit();
+  }
+
+  deleteSelectedBSplineNode(): void {
+    if (this.bsplineNodes.length === 0) return;
+    const idx =
+      this.bsplineSelectedIdx != null && this.bsplineSelectedIdx < this.bsplineNodes.length
+        ? this.bsplineSelectedIdx
+        : this.bsplineNodes.length - 1;
+    if (idx === this.bsplineNodes.length - 1) {
+      this.undoLastBSplineNode();
+      return;
+    }
+    this.bsplineNodes.splice(idx, 1);
+    this.bsplineRedoNodes = [];
+    if (this.bsplineNodes.length < 3) this.bsplineClosed = false;
+    this.bsplineSelectedIdx =
+      this.bsplineNodes.length > 0 ? Math.min(idx, this.bsplineNodes.length - 1) : null;
+    this.drawUI();
+    this.emit();
+  }
+
+  toggleBSplineNextCorner(): void {
+    this.bsplineNextCorner = !this.bsplineNextCorner;
+    this.emit();
+  }
+
+  toggleBSplineSelectedCorner(): void {
+    if (this.bsplineNodes.length === 0) return;
+    const idx =
+      this.bsplineSelectedIdx != null && this.bsplineSelectedIdx < this.bsplineNodes.length
+        ? this.bsplineSelectedIdx
+        : this.bsplineNodes.length - 1;
+    this.bsplineNodes[idx] = {
+      ...this.bsplineNodes[idx],
+      corner: !this.bsplineNodes[idx].corner,
+    };
+    this.drawUI();
+    this.emit();
+  }
+
+  toggleBSplineClosed(): void {
+    if (this.bsplineNodes.length < 3) return;
+    this.bsplineClosed = !this.bsplineClosed;
+    this.drawUI();
+    this.emit();
+  }
+
+  cancelBSplineStroke(): void {
+    this.bsplineNodes = [];
+    this.bsplineRedoNodes = [];
+    this.bsplineClosed = false;
+    this.bsplineSelectedIdx = null;
+    this.bsplineDragIdx = null;
+    this.bsplineDragStart = null;
+    this.bsplineDragMoved = false;
+    this.bsplineHoverIdx = null;
+    this.drawUI();
+    this.emit();
+  }
+
   applyObjTween(n: number, easeId: EasingId, customBezier: [number, number, number, number] = [0.25, 0.1, 0.25, 1]): void {
     const s = this.floatSel;
     if (!s || n < 1) return;
@@ -4837,6 +5252,10 @@ export class StudioEngine {
   // ---------- Frames & Timeline ----------
   selectFrame(i: number): void {
     if (this.playing) this.stop();
+    if (this.bsplineNodes.length > 0) {
+      if (this.bsplineNodes.length >= 2) this.finishBSplineStroke(this.bsplineClosed);
+      else this.cancelBSplineStroke();
+    }
     this.commitFloat();
     this.fi = clamp(i, 0, this.frames.length - 1);
     if (this.li >= this.curF().layers.length) this.li = this.curF().layers.length - 1;
@@ -5079,6 +5498,14 @@ export class StudioEngine {
   }
 
   play(): void {
+    if (this.bsplineNodes.length > 0) {
+      if (this.bsplineNodes.length >= 2) this.finishBSplineStroke(this.bsplineClosed);
+      else this.cancelBSplineStroke();
+    }
+    if (this.curveAnchors.length > 0) {
+      if (this.curveAnchors.length >= 2) this.finishCurveStroke();
+      else this.cancelCurveStroke();
+    }
     this.commitFloat();
     if (this.playing) return;
     const minF = this.loopIn != null ? clamp(this.loopIn, 0, this.frames.length - 1) : 0;
@@ -6695,6 +7122,14 @@ export class StudioEngine {
     this.rigOverlay = null;
     this.rigDragJoint = null;
     this.curveAnchors = [];
+    this.bsplineNodes = [];
+    this.bsplineRedoNodes = [];
+    this.bsplineClosed = false;
+    this.bsplineSelectedIdx = null;
+    this.bsplineDragIdx = null;
+    this.bsplineDragStart = null;
+    this.bsplineDragMoved = false;
+    this.bsplineHoverIdx = null;
     this.tweenCurveCtrl = null;
     this.motionArcOn = false;
     this.pickingMode = null;
@@ -6929,9 +7364,21 @@ export class StudioEngine {
       else this.groupSelection();
       return;
     }
-    if (e.key === 'Backspace' && this.curveAnchors.length > 0) {
+    if (e.key === 'Backspace') {
+      if (this.bsplineNodes.length > 0) {
+        e.preventDefault();
+        this.undoLastBSplineNode();
+        return;
+      }
+      if (this.curveAnchors.length > 0) {
+        e.preventDefault();
+        this.undoLastCurveAnchor();
+        return;
+      }
+    }
+    if (e.key === 'Delete' && this.bsplineNodes.length > 0) {
       e.preventDefault();
-      this.undoLastCurveAnchor();
+      this.deleteSelectedBSplineNode();
       return;
     }
     if ((e.key === 'Delete' || e.key === 'Backspace') && this.floatSel) {
@@ -6940,6 +7387,10 @@ export class StudioEngine {
       return;
     }
     if (e.key === 'Escape') {
+      if (this.bsplineNodes.length > 0) {
+        this.cancelBSplineStroke();
+        return;
+      }
       if (this.curveAnchors.length > 0) {
         this.cancelCurveStroke();
         return;
@@ -6960,6 +7411,11 @@ export class StudioEngine {
       }
     }
     if (e.key === 'Enter') {
+      if (this.bsplineNodes.length >= 2) {
+        e.preventDefault();
+        this.finishBSplineStroke(e.shiftKey || this.bsplineClosed);
+        return;
+      }
       if (this.curveAnchors.length >= 2) {
         e.preventDefault();
         this.finishCurveStroke(e.shiftKey);

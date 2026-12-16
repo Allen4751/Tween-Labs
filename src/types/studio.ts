@@ -3,6 +3,7 @@ export type ToolId =
   | 'pen'
   | 'eraser'
   | 'curve'
+  | 'bspline'
   | 'line'
   | 'rect'
   | 'ellipse'
@@ -143,6 +144,12 @@ export interface CurveAnchor {
   y: number;
   hx?: number;
   hy?: number;
+}
+
+export interface BSplineNode {
+  x: number;
+  y: number;
+  corner?: boolean;
 }
 
 export interface FrameFx {
@@ -417,6 +424,11 @@ export interface EngineSnapshot {
   audioScrubOn: boolean;
   motionArcOn: boolean;
   curveAnchorCount: number;
+  bsplineNodeCount: number;
+  bsplineClosed: boolean;
+  bsplineNextCorner: boolean;
+  bsplineCanRedo: boolean;
+  bsplineSelectedCorner: boolean | null;
   rigOverlayKind: null | 'stick' | 'char';
   rigOverlayAutoStamp: boolean;
   gridMode: GridMode;

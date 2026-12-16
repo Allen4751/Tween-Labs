@@ -212,17 +212,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
 
   const hasRigOverlay = !!snap.rigOverlayKind && !snap.playing;
   const hasCurveDraft = !hasRigOverlay && snap.tool === 'curve' && snap.curveAnchorCount > 0 && !snap.playing;
+  const hasBSplineDraft = !hasRigOverlay && snap.tool === 'bspline' && snap.bsplineNodeCount > 0 && !snap.playing;
   const hasDockedSelection = !hasRigOverlay && snap.hasSelection && !!snap.selection && !snap.playing;
   const showBrushOpts =
     !hasRigOverlay &&
     !hasCurveDraft &&
+    !hasBSplineDraft &&
     !hasDockedSelection &&
-    ['pen', 'eraser', 'curve', 'line', 'rect', 'ellipse'].includes(snap.tool);
-  const showShapeFill = !hasRigOverlay && !hasDockedSelection && ['rect', 'ellipse', 'curve'].includes(snap.tool);
-  const showShapeStroke = !hasRigOverlay && !hasDockedSelection && ['rect', 'ellipse', 'curve', 'line'].includes(snap.tool);
+    ['pen', 'eraser', 'curve', 'bspline', 'line', 'rect', 'ellipse'].includes(snap.tool);
+  const showShapeFill = !hasRigOverlay && !hasDockedSelection && ['rect', 'ellipse', 'curve', 'bspline'].includes(snap.tool);
+  const showShapeStroke =
+    !hasRigOverlay && !hasDockedSelection && ['rect', 'ellipse', 'curve', 'bspline', 'line'].includes(snap.tool);
 
   const toolHint =
-    !hasRigOverlay && !hasCurveDraft && !hasDockedSelection && !showBrushOpts
+    !hasRigOverlay && !hasCurveDraft && !hasBSplineDraft && !hasDockedSelection && !showBrushOpts
       ? snap.tool === 'fill'
         ? 'Paint Bucket: click any region to fill'
         : snap.tool === 'pick'
@@ -344,6 +347,108 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
               onClick={() => engine.cancelCurveStroke()}
               className={dockedBtn}
               title="Discard curve draft (Esc)"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Cancel</span>
+            </button>
+          </div>
+        ) : hasBSplineDraft ? (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="inline-flex items-center px-1.5 h-6 rounded bg-blue-500/15 text-blue-600 dark:text-blue-300 text-[10px] font-bold uppercase tracking-wider whitespace-nowrap shrink-0">
+              B-Spline · <span className="font-mono-num ml-1">{snap.bsplineNodeCount}</span> pts
+            </span>
+            <button
+              type="button"
+              onClick={() => engine.undoLastBSplineNode()}
+              className={dockedBtn}
+              title="Undo last drawn node (Ctrl+Z or Backspace)"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>Undo Pt</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.toggleBSplineNextCorner()}
+              className={`inline-flex items-center justify-center gap-1 h-7 px-2 rounded-lg text-xs font-medium border cursor-pointer transition whitespace-nowrap shrink-0 ${
+                snap.bsplineNextCorner
+                  ? 'bg-amber-500/15 border-amber-500/45 text-amber-700 dark:text-amber-300'
+                  : 'border-transparent bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-white/[0.12]'
+              }`}
+              title="Next clicked node mode: Smooth floating CV vs Clamped Corner (or hold Shift+Click)"
+            >
+              <span>{snap.bsplineNextCorner ? 'Next: Corner' : 'Next: Smooth'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.toggleBSplineSelectedCorner()}
+              className={`inline-flex items-center justify-center gap-1 h-7 px-2 rounded-lg text-xs font-medium border cursor-pointer transition whitespace-nowrap shrink-0 ${
+                snap.bsplineSelectedCorner
+                  ? 'bg-amber-500/15 border-amber-500/45 text-amber-700 dark:text-amber-300'
+                  : 'border-transparent bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-white/[0.12]'
+              }`}
+              title="Convert selected node between Smooth CV and Clamped Corner (or Alt+Click node)"
+            >
+              <span>{snap.bsplineSelectedCorner ? 'Corner Pt' : 'Smooth Pt'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.deleteSelectedBSplineNode()}
+              className={dockedBtn}
+              title="Delete selected node (Del)"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Del Pt</span>
+            </button>
+            {snap.bsplineNodeCount >= 3 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => engine.toggleBSplineClosed()}
+                  className={`inline-flex items-center justify-center gap-1 h-7 px-2 rounded-lg text-xs font-medium border cursor-pointer transition whitespace-nowrap shrink-0 ${
+                    snap.bsplineClosed
+                      ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:text-emerald-300'
+                      : 'border-transparent bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-white/[0.12]'
+                  }`}
+                  title="Preview shape closed or open while adjusting nodes"
+                >
+                  <span>{snap.bsplineClosed ? 'Closed' : 'Open'}</span>
+                </button>
+                <label className="hidden sm:flex items-center gap-1 h-7 px-2 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={snap.fillShape}
+                    onChange={(e) => engine.setFillShape(e.target.checked)}
+                    className="accent-[#e8472f]"
+                  />
+                  <span>Fill</span>
+                </label>
+              </>
+            )}
+            <button
+              type="button"
+              disabled={snap.bsplineNodeCount < 2}
+              onClick={() => engine.finishBSplineStroke(snap.bsplineClosed)}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] disabled:opacity-40 text-white cursor-pointer whitespace-nowrap shrink-0"
+              title="Commit B-Spline curve (Enter or double-click)"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Finish</span>
+            </button>
+            {snap.bsplineNodeCount >= 3 && !snap.bsplineClosed && (
+              <button
+                type="button"
+                onClick={() => engine.finishBSplineStroke(true)}
+                className={dockedBtn}
+                title="Close & finish shape (click green start node or Shift+Enter)"
+              >
+                <span>Close &amp; Finish</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => engine.cancelBSplineStroke()}
+              className={dockedBtn}
+              title="Discard B-Spline draft (Esc)"
             >
               <X className="w-3.5 h-3.5" />
               <span>Cancel</span>
@@ -613,7 +718,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
 
             {snap.tool === 'curve' && (
               <span className="hidden lg:inline text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-                Click/drag points · Click start to close · Backspace undo · Enter finish
+                Click/drag points · Click start to close · Ctrl+Z undo · Enter finish
+              </span>
+            )}
+            {snap.tool === 'bspline' && (
+              <span className="hidden lg:inline text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                Click smooth points · Shift+Click corner · Drag nodes · Ctrl+Z undo · Double-click/Enter finish
               </span>
             )}
           </div>
