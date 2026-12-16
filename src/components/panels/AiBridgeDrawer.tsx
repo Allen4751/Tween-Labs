@@ -8,6 +8,7 @@ import {
   Copy,
   Eye,
   FileAudio,
+  Film,
   Loader2,
   MessageSquarePlus,
   Mic,
@@ -17,11 +18,13 @@ import {
   RotateCcw,
   Sparkles,
   Trash2,
+  Upload,
   Volume2,
   X,
 } from 'lucide-react';
-import type { EngineSnapshot, SpeechBubbleSpec } from '../../types/studio';
+import type { CharacterLook, EngineSnapshot, SpeechBubbleSpec } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
+import { CHAR_DEF, SCRIPT_SPEC } from '../../engine/character';
 import {
   type AiPromptScope,
   buildAiBridgePrompt,
@@ -31,11 +34,13 @@ import {
   tolerantParseAiBundle,
 } from '../../engine/aiBridge';
 import {
+  type AudioSkitPlan,
   type FrameCritiqueResult,
   type TtsVoice,
   base64ToBlob,
   blobToBase64,
   critiqueGeminiFrame,
+  generateAudioSkit,
   generateGeminiAnimation,
   generateGeminiSpeech,
   transcribeGeminiAudio,
@@ -47,7 +52,7 @@ interface AiBridgeDrawerProps {
   onClose: () => void;
 }
 
-type BridgeTab = 'animate' | 'critic' | 'voice' | 'json';
+type BridgeTab = 'animate' | 'skit' | 'critic' | 'voice' | 'json';
 
 const QUICK_GOALS: { label: string; scope: AiPromptScope; text: string }[] = [
   {
@@ -137,6 +142,20 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
   const [transcriptText, setTranscriptText] = useState('');
   const [bubbleStyle, setBubbleStyle] = useState<SpeechBubbleSpec['style']>('speech');
   const transcribeInputRef = useRef<HTMLInputElement>(null);
+
+  // Audio-to-Skit Sync state
+  const [skitContext, setSkitContext] = useState('');
+  const [autoLoadSkitAudio, setAutoLoadSkitAudio] = useState(true);
+  const [includeSkitSfx, setIncludeSkitSfx] = useState(true);
+  const [analyzingSkit, setAnalyzingSkit] = useState(false);
+  const [buildingSkit, setBuildingSkit] = useState(false);
+  const [skitError, setSkitError] = useState<string | null>(null);
+  const [skitStatus, setSkitStatus] = useState<string | null>(null);
+  const [skitAudioLabel, setSkitAudioLabel] = useState<string>('');
+  const [skitDurationSec, setSkitDurationSec] = useState<number>(0);
+  const [showRawSkitTranscript, setShowRawSkitTranscript] = useState(false);
+  const [skitResult, setSkitResult] = useState<{ transcript: string; skit: AudioSkitPlan } | null>(null);
+  const skitInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -387,6 +406,121 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
     onClose();
   };
 
+  const currentLook = (): CharacterLook => {
+    try {
+      const s = localStorage.getItem('tw-char');
+      return s ? Object.assign({}, CHAR_DEF, JSON.parse(s)) : Object.assign({}, CHAR_DEF);
+    } catch {
+      return Object.assign({}, CHAR_DEF);
+    }
+  };
+
+  const analyzeSkitBlob = async (blob: Blob, label: string, knownDuration = 0, alreadyLoaded = false) => {
+    setAnalyzingSkit(true);
+    setSkitError(null);
+    setSkitStatus(null);
+    setSkitAudioLabel(label);
+    try {
+      let durationSec = knownDuration;
+      if (!alreadyLoaded && autoLoadSkitAudio) {
+        await engine.loadAudioBlob(blob, label);
+        const loaded = engine.getMainAudioSnapshot();
+        if (loaded?.duration) {
+          durationSec = loaded.duration;
+        }
+      }
+      setSkitDurationSec(durationSec);
+      const audioBase64 = await blobToBase64(blob);
+      const mimeType = blob.type || 'audio/mp3';
+      const res = await generateAudioSkit({
+        audioBase64,
+        mimeType,
+        fps: snap.fps || 12,
+        durationSec,
+        contextNote: skitContext.trim() || undefined,
+        scriptSpec: SCRIPT_SPEC,
+      });
+      setSkitResult({ transcript: res.transcript, skit: res.skit });
+      engine.toast(`Found ${res.skit.beats.length} timed comedy beats!`);
+    } catch (err) {
+      setSkitError(err instanceof Error ? err.message : 'Could not analyze comedy audio.');
+    } finally {
+      setAnalyzingSkit(false);
+    }
+  };
+
+  const handleAnalyzeLoadedSoundtrack = async () => {
+    const aud = engine.getMainAudioSnapshot();
+    if (!aud) {
+      setSkitError('No soundtrack is currently loaded. Upload an audio clip above.');
+      return;
+    }
+    await analyzeSkitBlob(aud.blob, aud.name, aud.duration, true);
+  };
+
+  const handleApplySkitBeatsToArt = async () => {
+    if (!skitResult?.skit.beats.length) return;
+    setBuildingSkit(true);
+    setSkitError(null);
+    setSkitStatus(null);
+    try {
+      const totalDur = snap.audioDuration || skitDurationSec || 0;
+      const res = await engine.applyTimedSkitBeats(skitResult.skit.beats, {
+        totalDurationSec: totalDur,
+        keepExistingArtwork: true,
+        addSfx: includeSkitSfx,
+      });
+      setSkitStatus(
+        `Synced ${res.frameCount} timed beat frames onto your artwork${res.sfxCount ? ` + ${res.sfxCount} comedy SFX` : ''}.`,
+      );
+    } catch (err) {
+      setSkitError(err instanceof Error ? err.message : 'Could not sync beats onto timeline.');
+    } finally {
+      setBuildingSkit(false);
+    }
+  };
+
+  const handleBuildCharacterSkit = async () => {
+    if (!skitResult?.skit.scriptActions?.length) {
+      setSkitError('No character script actions were returned for this clip. Use "Sync Bubbles & Beats on My Art" instead.');
+      return;
+    }
+    setBuildingSkit(true);
+    setSkitError(null);
+    setSkitStatus(null);
+    try {
+      const res = await engine.buildFromScript(
+        {
+          fps: snap.fps || 12,
+          background: 'nightroom',
+          actions: skitResult.skit.scriptActions,
+        },
+        currentLook(),
+        2,
+        true,
+      );
+      if (res.cancelled) {
+        setSkitStatus('Character skit build cancelled.');
+      } else {
+        setSkitStatus(`Built ${res.shots.length} animated character frames (${res.secs.toFixed(1)}s) synced to the skit.`);
+        engine.toast('Character skit built! Hit Play to watch with your audio.');
+      }
+    } catch (err) {
+      setSkitError(err instanceof Error ? err.message : 'Could not build character skit.');
+    } finally {
+      setBuildingSkit(false);
+    }
+  };
+
+  const handleAutoLipSyncFromSkit = () => {
+    if (!snap.hasAudio) {
+      setSkitError('Load the audio onto the soundtrack first so Lip Sync can read its waveform.');
+      return;
+    }
+    engine.runLipSync(110, 1.2, '#1b1f2a');
+    setSkitStatus('Added animated Lip Sync mouth frames across your soundtrack!');
+  };
+
   const tabBtn = (id: BridgeTab, fullLabel: string, shortLabel: string) => {
     const active = tab === id;
     return (
@@ -476,9 +610,10 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
         <div className="px-3.5 sm:px-5 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-[#141519]/40 shrink-0">
           <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#141519] border border-slate-200 dark:border-slate-800">
             {tabBtn('animate', '1-Click Animate', 'Animate')}
+            {tabBtn('skit', 'Audio Skit Sync', 'Skit Sync')}
             {tabBtn('critic', 'Critic & Colors', 'Critic')}
             {tabBtn('voice', 'Voice & Captions', 'Voice')}
-            {tabBtn('json', 'JSON & Demos', 'JSON / Demos')}
+            {tabBtn('json', 'JSON & Demos', 'JSON')}
           </div>
         </div>
 
@@ -666,6 +801,216 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
                   >
                     Open JSON Runner →
                   </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === 'skit' && (
+            <div className="space-y-3">
+              <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#141519]/70 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+                    <Film className="w-4 h-4 text-[#e8472f]" />
+                    <span>Audio-to-Skit Auto Sync (TikTok / Comedy Audio)</span>
+                  </div>
+                  {skitAudioLabel && (
+                    <span className="text-[10px] font-mono-num text-slate-500 truncate max-w-[160px]">
+                      {skitAudioLabel}
+                    </span>
+                  )}
+                </div>
+
+                <p className="text-[11px] text-slate-500 leading-snug">
+                  Drop in your friend&apos;s comedy audio — AI listens to every second, timestamps every joke &amp; speaker turn, and builds synced frames, speech bubbles, SFX, and lip-sync so you don&apos;t have to time it manually.
+                </p>
+
+                <input
+                  type="text"
+                  value={skitContext}
+                  onChange={(e) => setSkitContext(e.target.value)}
+                  placeholder="Optional context (e.g. Two friends arguing over food, shocked ending)…"
+                  className="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] text-xs outline-none focus:border-[#e8472f]"
+                />
+
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={autoLoadSkitAudio}
+                      onChange={(e) => setAutoLoadSkitAudio(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-600 accent-[#e8472f] cursor-pointer"
+                    />
+                    <span>Load audio onto timeline Soundtrack automatically</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={includeSkitSfx}
+                      onChange={(e) => setIncludeSkitSfx(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-600 accent-[#e8472f] cursor-pointer"
+                    />
+                    <span>Drop comedy SFX on punchlines</span>
+                  </label>
+                </div>
+
+                <input
+                  ref={skitInputRef}
+                  type="file"
+                  accept="audio/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void analyzeSkitBlob(file, file.name, 0, false);
+                    e.target.value = '';
+                  }}
+                />
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="button"
+                    disabled={analyzingSkit || buildingSkit}
+                    onClick={() => skitInputRef.current?.click()}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-xl bg-[#e8472f] hover:bg-[#d13b24] disabled:opacity-50 text-white font-semibold cursor-pointer transition"
+                  >
+                    {analyzingSkit ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                    <span>{analyzingSkit ? 'Listening & Timing Beats…' : 'Upload Comedy Audio Clip'}</span>
+                  </button>
+
+                  {snap.hasAudio && (
+                    <button
+                      type="button"
+                      disabled={analyzingSkit || buildingSkit}
+                      onClick={() => void handleAnalyzeLoadedSoundtrack()}
+                      className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] hover:border-[#e8472f] disabled:opacity-50 font-semibold text-xs cursor-pointer transition shrink-0"
+                    >
+                      <FileAudio className="w-3.5 h-3.5 text-[#e8472f]" />
+                      <span className="truncate max-w-[190px]">Analyze {snap.audioName || 'Soundtrack'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {skitError && (
+                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-600 dark:text-rose-300">
+                  {skitError}
+                </div>
+              )}
+
+              {skitStatus && (
+                <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-emerald-800 dark:text-emerald-200">{skitStatus}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handlePlayPreview}
+                      className="inline-flex items-center gap-1 h-7 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>Play Synced Skit</span>
+                    </button>
+                    {snap.canUndo && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          engine.undo();
+                          setSkitStatus(null);
+                        }}
+                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#22252d] text-[11px] font-semibold cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3 text-amber-500" />
+                        <span>Undo</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {skitResult && (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#141519] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        Comedy Beat Sheet ({skitResult.skit.beats.length} beats)
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowRawSkitTranscript((v) => !v)}
+                        className="text-[11px] font-semibold text-[#e8472f] hover:underline cursor-pointer"
+                      >
+                        {showRawSkitTranscript ? 'Hide Transcript' : 'View Timestamped Transcript'}
+                      </button>
+                    </div>
+                    <p className="text-xs text-slate-800 dark:text-slate-100 leading-relaxed">{skitResult.skit.summary}</p>
+
+                    {showRawSkitTranscript && (
+                      <pre className="p-2.5 rounded-lg bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 text-[11px] font-mono-num whitespace-pre-wrap text-slate-700 dark:text-slate-300 max-h-36 overflow-y-auto studio-scroll">
+                        {skitResult.transcript}
+                      </pre>
+                    )}
+
+                    <div className="max-h-56 overflow-y-auto overscroll-contain studio-scroll space-y-1.5 pr-1">
+                      {skitResult.skit.beats.map((beat, idx) => (
+                        <button
+                          key={`${beat.startSec}-${idx}`}
+                          type="button"
+                          onClick={() => {
+                            engine.jumpToTimeSec(beat.startSec);
+                            engine.toast(`Jumped to ${beat.startSec.toFixed(1)}s`);
+                          }}
+                          title="Click to jump playhead to this beat"
+                          className="w-full text-left p-2 rounded-lg bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 hover:border-[#e8472f] transition cursor-pointer space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1.5 text-[11px]">
+                              <span className="font-mono-num font-bold text-[#e8472f]">
+                                {beat.startSec.toFixed(1)}s–{beat.endSec.toFixed(1)}s
+                              </span>
+                              <span className="font-semibold text-slate-900 dark:text-white">{beat.speaker}</span>
+                            </div>
+                            <div className="text-[10px] font-mono-num text-slate-500">
+                              {[beat.emotion, beat.pose, beat.sfx && beat.sfx !== 'none' ? `SFX: ${beat.sfx}` : '']
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </div>
+                          </div>
+                          <div className="text-xs text-slate-700 dark:text-slate-200 leading-snug">&ldquo;{beat.text}&rdquo;</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      disabled={buildingSkit || analyzingSkit}
+                      onClick={() => void handleApplySkitBeatsToArt()}
+                      className="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl bg-[#e8472f] hover:bg-[#d13b24] disabled:opacity-50 text-white font-semibold text-[11px] cursor-pointer transition"
+                    >
+                      {buildingSkit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MessageSquarePlus className="w-3.5 h-3.5" />}
+                      <span>Sync Bubbles &amp; Beats on My Art</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={buildingSkit || analyzingSkit}
+                      onClick={() => void handleBuildCharacterSkit()}
+                      className="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] hover:border-[#e8472f] disabled:opacity-50 font-semibold text-[11px] cursor-pointer transition"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-[#e8472f]" />
+                      <span>Auto-Build Character Skit</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!snap.hasAudio || buildingSkit}
+                      onClick={handleAutoLipSyncFromSkit}
+                      className="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] hover:border-[#e8472f] disabled:opacity-45 font-semibold text-[11px] cursor-pointer transition"
+                    >
+                      <Volume2 className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>+ Auto Lip Sync</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

@@ -6050,6 +6050,28 @@ export class StudioEngine {
     this.emit();
   }
 
+  getMainAudioSnapshot(): { blob: Blob; name: string; duration: number } | null {
+    if (!this.audBlob) return null;
+    return {
+      blob: this.audBlob,
+      name: this.audName || 'soundtrack',
+      duration: this.audDuration || this.audBuf?.duration || 0,
+    };
+  }
+
+  jumpToTimeSec(sec: number): void {
+    const targetTick = Math.max(0, Math.round(sec * Math.max(1, this.fps)));
+    let acc = 0;
+    for (let i = 0; i < this.frames.length; i += 1) {
+      const h = this.frames[i].hold || 1;
+      if (targetTick < acc + h || i === this.frames.length - 1) {
+        this.selectFrame(i);
+        return;
+      }
+      acc += h;
+    }
+  }
+
   clearAudio(): void {
     this.stopAllAudio();
     if (this.audUrl) URL.revokeObjectURL(this.audUrl);
@@ -8186,6 +8208,167 @@ export class StudioEngine {
       this.toast('Could not synthesize SFX');
       return false;
     }
+  }
+
+  async applyTimedSkitBeats(
+    beats: {
+      startSec: number;
+      endSec: number;
+      speaker?: string;
+      text: string;
+      emotion?: string;
+      sfx?: string;
+    }[],
+    options: { totalDurationSec?: number; keepExistingArtwork?: boolean; addSfx?: boolean } = {},
+  ): Promise<{ frameCount: number; sfxCount: number }> {
+    this.commitFloat();
+    const cleanBeats = [...beats]
+      .filter((b) => String(b.text || '').trim().length > 0)
+      .sort((a, b) => (Number(a.startSec) || 0) - (Number(b.startSec) || 0));
+
+    if (!cleanBeats.length) {
+      throw new Error('No dialogue beats found to build timeline.');
+    }
+
+    this.saveStructUndo();
+    const fps = Math.max(1, this.fps);
+    const keepArtwork = options.keepExistingArtwork !== false;
+    const totalSec = Math.max(
+      Number(options.totalDurationSec) || 0,
+      cleanBeats[cleanBeats.length - 1].endSec || cleanBeats[cleanBeats.length - 1].startSec + 1.2,
+    );
+
+    const templateBase = keepArtwork && this.frames[0]
+      ? cloneFrame(this.frames[0], this.W, this.H)
+      : {
+          layers: [makeCanvas(this.W, this.H), makeCanvas(this.W, this.H)],
+          meta: [
+            { name: 'Background', visible: true, opacity: 1 },
+            { name: 'Artwork', visible: true, opacity: 1 },
+          ],
+          hold: 1,
+          fx: null,
+        };
+
+    let bubbleLayerIdx = templateBase.meta.findIndex((m) => m.name.toLowerCase() === 'dialogue bubbles');
+    if (bubbleLayerIdx < 0) {
+      templateBase.layers.push(makeCanvas(this.W, this.H));
+      templateBase.meta.push({ name: 'Dialogue Bubbles', visible: true, opacity: 1 });
+      bubbleLayerIdx = templateBase.layers.length - 1;
+    } else {
+      const clearCtx = templateBase.layers[bubbleLayerIdx].getContext('2d')!;
+      clearCtx.clearRect(0, 0, this.W, this.H);
+      templateBase.layers[bubbleLayerIdx]._objs = [];
+      templateBase.layers[bubbleLayerIdx]._d = 0;
+    }
+
+    const speakers: string[] = [];
+    cleanBeats.forEach((b) => {
+      const sp = (b.speaker || '').trim();
+      if (sp && !speakers.includes(sp)) speakers.push(sp);
+    });
+    const multiSpeakers = speakers.length > 1;
+
+    const builtFrames: FrameData[] = [];
+    const sfxTargets: { frameIdx: number; sfxId: string }[] = [];
+
+    const firstStartTick = Math.max(0, Math.round((Number(cleanBeats[0].startSec) || 0) * fps));
+    if (firstStartTick > 0) {
+      const intro = cloneFrame(templateBase, this.W, this.H);
+      intro.hold = firstStartTick;
+      builtFrames.push(intro);
+    }
+
+    for (let i = 0; i < cleanBeats.length; i += 1) {
+      const beat = cleanBeats[i];
+      const startTick = Math.max(0, Math.round((Number(beat.startSec) || 0) * fps));
+      const nextTick =
+        i + 1 < cleanBeats.length
+          ? Math.max(startTick + 1, Math.round((Number(cleanBeats[i + 1].startSec) || 0) * fps))
+          : Math.max(startTick + 1, Math.round(totalSec * fps));
+      const holdTicks = Math.max(1, nextTick - startTick);
+
+      const frame = cloneFrame(templateBase, this.W, this.H);
+      frame.hold = holdTicks;
+
+      const spName = (beat.speaker || '').trim();
+      const speakerIdx = spName ? Math.max(0, speakers.indexOf(spName)) : i % 2;
+      const isRightSide = multiSpeakers && speakerIdx % 2 === 1;
+      const emo = (beat.emotion || '').toLowerCase();
+      const style: SpeechBubbleSpec['style'] =
+        emo === 'angry' || emo === 'surprised' || /!{2,}/.test(beat.text) ? 'shout' : 'speech';
+      const labelText = multiSpeakers && spName ? `${spName}: ${beat.text.trim()}` : beat.text.trim();
+
+      const bmp = renderSpeechBubbleToCanvas({
+        text: labelText,
+        style,
+        tail: isRightSide ? 'bottom-right' : 'bottom-left',
+        fontSize: Math.max(16, Math.min(28, Math.round(this.W / 42))),
+        fillColor: '#ffffff',
+        strokeColor: '#1b1f2a',
+        textColor: '#1b1f2a',
+      });
+
+      const targetLayer = frame.layers[bubbleLayerIdx];
+      const maxScale = Math.min(1, (this.W * 0.44) / Math.max(1, bmp.width));
+      const bx = clamp(
+        isRightSide ? this.W * 0.72 : multiSpeakers ? this.W * 0.28 : this.W * 0.52,
+        (bmp.width * maxScale) / 2 + 12,
+        this.W - (bmp.width * maxScale) / 2 - 12,
+      );
+      const by = clamp(
+        this.H * 0.22,
+        (bmp.height * maxScale) / 2 + 12,
+        this.H - (bmp.height * maxScale) / 2 - 12,
+      );
+
+      if (this.objMode) {
+        objsOf(targetLayer).push({
+          id: nextOid(),
+          name: `Line ${i + 1}: ${beat.text.trim().slice(0, 16)}`,
+          bmp,
+          w: bmp.width,
+          h: bmp.height,
+          cx: bx,
+          cy: by,
+          sx: maxScale,
+          sy: maxScale,
+          rot: 0,
+          alpha: 1,
+        });
+      } else {
+        const g = targetLayer.getContext('2d')!;
+        const dw = bmp.width * maxScale;
+        const dh = bmp.height * maxScale;
+        g.drawImage(bmp, bx - dw / 2, by - dh / 2, dw, dh);
+      }
+      targetLayer._d = 1;
+
+      const frameIdx = builtFrames.length;
+      builtFrames.push(frame);
+      if (options.addSfx !== false && beat.sfx && beat.sfx !== 'none') {
+        sfxTargets.push({ frameIdx, sfxId: beat.sfx });
+      }
+    }
+
+    this.frames = builtFrames;
+    this.fi = 0;
+    this.li = bubbleLayerIdx;
+
+    let sfxCount = 0;
+    for (const item of sfxTargets) {
+      this.fi = item.frameIdx;
+      const added = await this.addSfxAtCurrentFrame(item.sfxId);
+      if (added) sfxCount += 1;
+    }
+
+    this.fi = 0;
+    this.drawWave();
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(`Synced ${builtFrames.length} comedy beat frames!`);
+    return { frameCount: builtFrames.length, sfxCount };
   }
 
   // Utilities exposed for React UI

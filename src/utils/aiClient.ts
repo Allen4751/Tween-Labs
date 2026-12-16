@@ -16,6 +16,24 @@ export interface FrameCritiqueResult {
   nextPromptIdea: string;
 }
 
+export interface SkitBeat {
+  startSec: number;
+  endSec: number;
+  speaker: string;
+  text: string;
+  emotion: string;
+  gesture: string;
+  pose: string;
+  emote: string;
+  sfx: string;
+}
+
+export interface AudioSkitPlan {
+  summary: string;
+  beats: SkitBeat[];
+  scriptActions: ScriptAction[];
+}
+
 function resolveGeminiUrl(action: string): string {
   const clean = action.replace(/^\/+/, '');
   if (typeof window !== 'undefined') {
@@ -107,6 +125,22 @@ export async function critiqueGeminiFrame(opts: {
   focus?: string;
 }): Promise<{ ok: boolean; critique: FrameCritiqueResult; model: string }> {
   return requestGemini('critique', opts as unknown as Record<string, unknown>);
+}
+
+export async function generateAudioSkit(opts: {
+  audioBase64: string;
+  mimeType: string;
+  fps: number;
+  durationSec?: number;
+  contextNote?: string;
+  scriptSpec?: string;
+}): Promise<{
+  ok: boolean;
+  transcript: string;
+  skit: AudioSkitPlan;
+  models: { transcribe: string; director: string };
+}> {
+  return requestGemini('skit', opts as unknown as Record<string, unknown>);
 }
 
 export function base64ToBlob(base64: string, mimeType = 'audio/wav'): Blob {

@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { GoogleGenAI } from '@google/genai';
 
-export type GeminiAction = 'status' | 'animate' | 'script' | 'tts' | 'transcribe' | 'critique';
+export type GeminiAction = 'status' | 'animate' | 'script' | 'tts' | 'transcribe' | 'critique' | 'skit';
 
 export interface GeminiHttpResult {
   status: number;
@@ -453,6 +453,131 @@ async function handleCritique(body: Record<string, unknown>): Promise<Record<str
   return { ok: true, critique, model: FREE_TEXT_MODEL };
 }
 
+async function handleSkit(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const audioBase64 = cleanBase64(body.audioBase64);
+  if (!audioBase64) {
+    throw new GeminiRouteError(400, 'audioBase64 is required.');
+  }
+  if (audioBase64.length > 14_000_000) {
+    throw new GeminiRouteError(413, 'Audio clip is too large for inline analysis (keep under ~10 MB).');
+  }
+  const mimeRaw = asString(body.mimeType, 64).toLowerCase() || 'audio/mp3';
+  const mimeType = mimeRaw.startsWith('audio/') ? mimeRaw : 'audio/mp3';
+  const fps = Math.max(4, Math.min(30, Math.round(Number(body.fps) || 12)));
+  const durationSec = Math.max(0, Number(body.durationSec) || 0);
+  const contextNote = asString(body.contextNote, 800);
+  const scriptSpec = asString(body.scriptSpec, 12000);
+
+  const { ai, audioAi } = getClients();
+
+  const transcribeRes = await withRetry(() =>
+    audioAi.interactions.create({
+      model: FREE_TRANSCRIBE_MODEL,
+      input: [
+        {
+          type: 'audio',
+          data: audioBase64,
+          mime_type: mimeType,
+        },
+        {
+          type: 'text',
+          text: [
+            'Transcribe this comedy/skit audio clip with accurate [MM:SS.d - MM:SS.d] timestamps on every spoken phrase, joke, gasp, laugh, or dramatic pause.',
+            'Label speaker changes (Speaker A, Speaker B, etc.) and note comedic delivery tone in brackets (e.g. [shocked], [laughing], [whispering], [angry]).',
+            contextNote ? `Context: ${contextNote}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        },
+      ],
+      store: false,
+    }),
+  );
+
+  const transcript = transcribeRes.output_text?.trim() || '';
+  if (!transcript) {
+    throw new GeminiRouteError(422, 'No speech or audible comedy beats were detected in this audio.');
+  }
+
+  const directorRes = await withRetry(() =>
+    ai.interactions.create({
+      model: FREE_TEXT_MODEL,
+      system_instruction:
+        'You are an animation director turning a timestamped comedy audio transcript into a frame-accurate Tween Studio animation plan. Match every spoken phrase and pause to exact startSec/endSec timings, expressive comedy emotions/gestures/poses, optional comic SFX ("none","pop","whoosh","boing","footstep","knock","chime","zap","sparkle"), and matching Script Studio actions whose "sec" durations add up to match the audio timeline.',
+      input: [
+        `Target FPS: ${fps}`,
+        durationSec > 0 ? `Known audio duration: ${durationSec.toFixed(2)} seconds` : '',
+        contextNote ? `Animator context note: ${contextNote}` : '',
+        `### Timestamped Comedy Audio Transcript\n${transcript}`,
+        scriptSpec ? `### Script Studio Format Specification\n${scriptSpec}` : '',
+        `Valid character poses: Stand (front), Wave (front), Point, Shrug, Laugh, Think, Surprised, Talk, Cheer, Jump, Sit (front).`,
+        `Build: 1) ordered "beats" array covering every comedic line/reaction with accurate startSec & endSec; 2) "scriptActions" array using wait/enter/turn/say/emote/pose/mood so the character acts out the audio on timing.`,
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string' },
+            beats: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  startSec: { type: 'number' },
+                  endSec: { type: 'number' },
+                  speaker: { type: 'string' },
+                  text: { type: 'string' },
+                  emotion: { type: 'string' },
+                  gesture: { type: 'string' },
+                  pose: { type: 'string' },
+                  emote: { type: 'string' },
+                  sfx: { type: 'string' },
+                },
+                required: ['startSec', 'endSec', 'speaker', 'text', 'emotion', 'gesture', 'pose', 'emote', 'sfx'],
+              },
+            },
+            scriptActions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  do: { type: 'string' },
+                  to: { type: 'string' },
+                  sec: { type: 'number' },
+                  text: { type: 'string' },
+                  emotion: { type: 'string' },
+                  gesture: { type: 'string' },
+                  name: { type: 'string' },
+                  kind: { type: 'string' },
+                },
+                required: ['do'],
+              },
+            },
+          },
+          required: ['summary', 'beats', 'scriptActions'],
+        },
+      },
+      store: false,
+    }),
+  );
+
+  const jsonStr = directorRes.output_text?.trim() || '';
+  if (!jsonStr) {
+    throw new GeminiRouteError(502, 'Gemini returned an empty skit plan.');
+  }
+  const skit = JSON.parse(jsonStr) as Record<string, unknown>;
+  return {
+    ok: true,
+    transcript,
+    skit,
+    models: { transcribe: FREE_TRANSCRIBE_MODEL, director: FREE_TEXT_MODEL },
+  };
+}
+
 export async function dispatchGeminiAction(
   actionRaw: string,
   body: Record<string, unknown> = {},
@@ -487,6 +612,9 @@ export async function dispatchGeminiAction(
     }
     if (action === 'critique') {
       return { status: 200, body: await handleCritique(body) };
+    }
+    if (action === 'skit') {
+      return { status: 200, body: await handleSkit(body) };
     }
     return {
       status: 404,
