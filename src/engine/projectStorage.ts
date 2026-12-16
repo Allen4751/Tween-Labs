@@ -502,9 +502,7 @@ export function validateFullBackupPayload(d: unknown): BackupItem[] {
   return payload.items as BackupItem[];
 }
 
-export async function importFullBackupJson(file: File): Promise<string | null> {
-  const txt = await readText(file);
-  const parsed = JSON.parse(txt) as unknown;
+export async function importFullBackupPayload(parsed: unknown): Promise<string | null> {
   const items = validateFullBackupPayload(parsed);
   for (const it of items) {
     const okProj = await IDB.putK('proj:' + it.meta.id, it.proj);
@@ -541,6 +539,12 @@ export async function importFullBackupJson(file: File): Promise<string | null> {
     }
   }
   return items.length ? items[0].meta.id : null;
+}
+
+export async function importFullBackupJson(file: File): Promise<string | null> {
+  const txt = await readText(file);
+  const parsed = JSON.parse(txt) as unknown;
+  return importFullBackupPayload(parsed);
 }
 
 export function makeUniqueProjId(): string {

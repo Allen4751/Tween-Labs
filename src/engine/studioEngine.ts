@@ -142,7 +142,7 @@ import {
   type SerializedProject,
   deserializeFrames,
   exportFullBackupJson,
-  importFullBackupJson,
+  importFullBackupPayload,
   loadImg,
   makeUniqueProjId,
   saveProjectToIDB,
@@ -7288,7 +7288,21 @@ export class StudioEngine {
   }
 
   private async applySerializedText(rawJson: string, keepLinkedDiskFile = false): Promise<void> {
-    const d = JSON.parse(rawJson) as SerializedProject;
+    const trimmed = String(rawJson || '').trim();
+    if (/^(?:<!doctype|<html|<head|<script)/i.test(trimmed)) {
+      throw new Error('This file is a browser webpage (.html), not a Tween Studio project. Press Ctrl+S or use "Save File" in Projects to save .tween.json.');
+    }
+    const raw = JSON.parse(trimmed) as Record<string, unknown>;
+    if (raw && typeof raw === 'object' && raw.backup && Array.isArray(raw.items)) {
+      const firstId = await importFullBackupPayload(raw);
+      if (firstId) {
+        if (!keepLinkedDiskFile) clearLinkedDiskFile();
+        await this.loadProj(firstId);
+        return;
+      }
+      throw new Error('Backup file has no projects.');
+    }
+    const d = raw as unknown as SerializedProject;
     if (!d || typeof d !== 'object' || !Array.isArray(d.frames) || !d.frames.length) {
       throw new Error('Invalid project file');
     }
@@ -7589,7 +7603,19 @@ export class StudioEngine {
 
   async importBackup(file: File): Promise<boolean> {
     try {
-      const firstId = await importFullBackupJson(file);
+      const txt = await readText(file);
+      const trimmed = txt.trim();
+      if (/^(?:<!doctype|<html|<head|<script)/i.test(trimmed)) {
+        this.toast('This file is a browser webpage (.html), not a Tween Studio project or backup.');
+        return false;
+      }
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.frames) && !parsed.backup) {
+        await this.applySerializedText(trimmed, false);
+        this.toast(`Opened project "${this.projName}"`);
+        return true;
+      }
+      const firstId = await importFullBackupPayload(parsed);
       if (firstId) await this.loadProj(firstId);
       this.toast('Backup restored!');
       return true;
@@ -7614,6 +7640,17 @@ export class StudioEngine {
 
   // ---------- Keyboard Shortcuts ----------
   handleKeyDown(e: KeyboardEvent): void {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      void this.saveDiskProject(e.shiftKey);
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'o') {
+      e.preventDefault();
+      void this.openDiskProject();
+      return;
+    }
     const tag = (e.target as HTMLElement)?.tagName;
     const editable = (e.target as HTMLElement)?.isContentEditable;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || editable) {
@@ -7626,17 +7663,6 @@ export class StudioEngine {
       e.preventDefault();
       if (e.ctrlKey || e.metaKey) this.togglePlay();
       else this.spaceDown = true;
-      return;
-    }
-    const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      void this.saveDiskProject(e.shiftKey);
-      return;
-    }
-    if (mod && e.key.toLowerCase() === 'o') {
-      e.preventDefault();
-      void this.openDiskProject();
       return;
     }
     if (mod && e.key.toLowerCase() === 'z') {

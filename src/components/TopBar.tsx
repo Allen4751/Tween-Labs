@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   Download,
@@ -277,7 +278,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       <input
         ref={jsonInputRef}
         type="file"
-        accept=".json,application/json"
+        accept=".tween.json,.json,application/json"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -625,49 +626,52 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* New Project Modal */}
-      {newOpen && (
-        <div
-          data-wheel-scope="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
-          onClick={() => setNewOpen(false)}
-        >
+      {newOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            data-wheel-body="true"
-            className="w-full max-w-xs max-h-[90dvh] overflow-y-auto studio-scroll rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+            data-wheel-scope="true"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+            onClick={() => setNewOpen(false)}
           >
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-2">New Project</h3>
-            <input
-              autoFocus
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  engine.newProject(newName.trim() || 'Untitled');
-                  setNewOpen(false);
-                }
-              }}
-              placeholder="Project name"
-              className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-sm text-slate-900 dark:text-white outline-none focus:border-[#e8472f] mb-3"
-            />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setNewOpen(false)} className={btnCls}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  engine.newProject(newName.trim() || 'Untitled');
-                  setNewOpen(false);
+            <div
+              data-wheel-body="true"
+              className="w-full max-w-xs max-h-[90dvh] overflow-y-auto studio-scroll rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-2">New Project</h3>
+              <input
+                autoFocus
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    engine.newProject(newName.trim() || 'Untitled');
+                    setNewOpen(false);
+                  }
                 }}
-                className="inline-flex items-center h-8 px-3.5 rounded-lg text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white cursor-pointer"
-              >
-                Create
-              </button>
+                placeholder="Project name"
+                className="w-full h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-sm text-slate-900 dark:text-white outline-none focus:border-[#e8472f] mb-3"
+              />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setNewOpen(false)} className={btnCls}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.newProject(newName.trim() || 'Untitled');
+                    setNewOpen(false);
+                  }}
+                  className="inline-flex items-center h-8 px-3.5 rounded-lg text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white cursor-pointer"
+                >
+                  Create
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </header>
   );
 };

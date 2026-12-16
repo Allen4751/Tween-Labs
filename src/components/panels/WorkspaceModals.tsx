@@ -87,6 +87,7 @@ export const ProjectsModal: React.FC<{ engine: StudioEngine; snap: EngineSnapsho
 }) => {
   const [list, setList] = useState<ProjectMeta[]>([]);
   const [armedDel, setArmedDel] = useState<string | null>(null);
+  const projectFileRef = useRef<HTMLInputElement>(null);
   const backupRef = useRef<HTMLInputElement>(null);
 
   const refresh = () => {
@@ -97,38 +98,92 @@ export const ProjectsModal: React.FC<{ engine: StudioEngine; snap: EngineSnapsho
     refresh();
   }, []);
 
+  const handleOpenProjectFile = async () => {
+    if (hasDirectDiskSave()) {
+      const ok = await engine.openDiskProject();
+      if (ok) {
+        refresh();
+        onClose();
+      }
+    } else {
+      projectFileRef.current?.click();
+    }
+  };
+
   return (
     <ModalShell title="Saved Projects Library" onClose={onClose} widthClass="max-w-2xl">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-slate-500 dark:text-slate-400">Stored offline in your browser (IndexedDB)</span>
-        <div className="flex items-center gap-2">
-          <input
-            ref={backupRef}
-            type="file"
-            accept=".json,application/json"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void engine.importBackup(f).then((ok) => { if (ok) refresh(); });
-              e.target.value = '';
-            }}
-          />
-          <button
-            type="button"
-            onClick={() => void engine.exportBackup()}
-            className="inline-flex items-center gap-1 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Back up all</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => backupRef.current?.click()}
-            className="inline-flex items-center gap-1 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Restore backup</span>
-          </button>
+      <input
+        ref={projectFileRef}
+        type="file"
+        accept=".tween.json,.json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            void engine
+              .importProjectJson(f)
+              .then(() => {
+                refresh();
+                onClose();
+              })
+              .catch((err: Error) => engine.toast(err.message || 'Could not open project file'));
+          }
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={backupRef}
+        type="file"
+        accept=".tween.json,.json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void engine.importBackup(f).then((ok) => { if (ok) refresh(); });
+          e.target.value = '';
+        }}
+      />
+
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-slate-500 dark:text-slate-400">
+            Auto-saved offline in browser · Press <strong className="font-mono-num">Ctrl+S</strong> anytime to download a <strong className="font-mono-num">.tween.json</strong> file
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleOpenProjectFile()}
+              className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>Open Project File…</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void engine.saveDiskProject(true)}
+              className="inline-flex items-center gap-1 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5 text-[#e8472f]" />
+              <span>Save File (.tween.json)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void engine.exportBackup()}
+              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
+              title="Download all projects together as one backup file"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Back up all</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => backupRef.current?.click()}
+              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#2a2e38] font-medium cursor-pointer"
+              title="Restore a full library backup or open a saved .tween.json project file"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Restore backup</span>
+            </button>
+          </div>
         </div>
       </div>
 

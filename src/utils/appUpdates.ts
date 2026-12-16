@@ -8,11 +8,46 @@ export interface BuildManifestInfo {
 }
 
 const LIVE_URL_STORAGE_KEY = 'tw-live-sync-url';
+const DISMISSED_UPDATE_KEY = 'tw-dismissed-update';
 
 let currentStatus: AppUpdateStatus = 'idle';
 let swRegistration: ServiceWorkerRegistration | undefined;
 let remoteBuildAvailable: BuildManifestInfo | null = null;
+let sessionSwUpdateFound = false;
+let currentUpdateSignature = '';
 const listeners = new Set<() => void>();
+
+function readDismissedSignature(): string {
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(DISMISSED_UPDATE_KEY) || '' : '';
+  } catch {
+    return '';
+  }
+}
+
+function writeDismissedSignature(sig: string): void {
+  try {
+    if (typeof sessionStorage !== 'undefined' && sig) {
+      sessionStorage.setItem(DISMISSED_UPDATE_KEY, sig);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function isRemoteLiveSyncContext(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.tweenDesktop?.isElectron) return true;
+  if (window.Capacitor?.isNativePlatform?.()) return true;
+  const proto = window.location.protocol;
+  if (proto === 'file:' || proto === 'capacitor:' || proto === 'app:') return true;
+  try {
+    const customUrl = localStorage.getItem(LIVE_URL_STORAGE_KEY)?.trim() || '';
+    return /^https?:\/\//i.test(customUrl);
+  } catch {
+    return false;
+  }
+}
 
 export function getAppBuildInfo(): BuildManifestInfo {
   if (typeof __APP_BUILD_INFO__ !== 'undefined') {
@@ -75,41 +110,55 @@ export function subscribeAppUpdateStatus(fn: () => void): () => void {
 }
 
 export function dismissAppUpdateBanner(): void {
+  writeDismissedSignature(currentUpdateSignature || 'sw-session');
   setStatus('idle');
+}
+
+function showReadyIfNotDismissed(sig: string): void {
+  currentUpdateSignature = sig;
+  if (readDismissedSignature() === sig) return;
+  setStatus('ready');
 }
 
 export function bindServiceWorkerRegistration(reg: ServiceWorkerRegistration | undefined, hadController: boolean): void {
   swRegistration = reg;
   if (!reg) return;
 
-  const watchWorker = (worker: ServiceWorker | null) => {
+  const watchWorker = (worker: ServiceWorker | null, fromUpdateFound: boolean) => {
     if (!worker) return;
-    if (hadController && worker.state === 'installing') {
+    if (hadController && fromUpdateFound && worker.state === 'installing') {
+      sessionSwUpdateFound = true;
       setStatus('installing');
     }
     worker.addEventListener('statechange', () => {
       if (!hadController) return;
-      if (worker.state === 'installing') {
+      if (fromUpdateFound && worker.state === 'installing') {
+        sessionSwUpdateFound = true;
         setStatus('installing');
-      } else if (worker.state === 'installed' && navigator.serviceWorker?.controller) {
-        setStatus('ready');
+      } else if (worker.state === 'installed' && navigator.serviceWorker?.controller && (fromUpdateFound || sessionSwUpdateFound)) {
+        showReadyIfNotDismissed(worker.scriptURL || 'sw-waiting');
       }
     });
   };
 
-  if (reg.installing) {
-    watchWorker(reg.installing);
+  if (reg.installing && hadController) {
+    sessionSwUpdateFound = true;
+    watchWorker(reg.installing, true);
   } else if (reg.waiting && hadController) {
-    setStatus('ready');
+    showReadyIfNotDismissed(reg.waiting.scriptURL || 'sw-waiting');
   }
 
   reg.addEventListener('updatefound', () => {
-    watchWorker(reg.installing);
+    if (hadController) {
+      sessionSwUpdateFound = true;
+    }
+    watchWorker(reg.installing, hadController);
   });
 }
 
 export function markUpdateActivated(): void {
-  setStatus('ready');
+  if (!sessionSwUpdateFound) return;
+  showReadyIfNotDismissed('sw-activated-' + (getAppBuildInfo().gitCommit || '1'));
 }
 
 function isRemoteManifestNewer(remote: BuildManifestInfo, local: BuildManifestInfo): boolean {
@@ -128,7 +177,7 @@ function isRemoteManifestNewer(remote: BuildManifestInfo, local: BuildManifestIn
 }
 
 async function checkRemoteGitManifest(): Promise<boolean> {
-  if (typeof fetch === 'undefined') return false;
+  if (typeof fetch === 'undefined' || !isRemoteLiveSyncContext()) return false;
   let baseUrl = getStoredLiveSyncUrl();
   if (!baseUrl && typeof window !== 'undefined' && window.tweenDesktop?.getLiveSyncUrl) {
     try {
@@ -155,6 +204,7 @@ async function checkRemoteGitManifest(): Promise<boolean> {
     const local = getAppBuildInfo();
     if (isRemoteManifestNewer(remote, local)) {
       remoteBuildAvailable = remote;
+      currentUpdateSignature = `remote:${remote.gitCommit || remote.buildTime}`;
       return true;
     }
     remoteBuildAvailable = null;
@@ -173,19 +223,25 @@ export async function checkForAppUpdates(): Promise<AppUpdateStatus> {
   try {
     if (swRegistration) {
       await swRegistration.update();
-      if (swRegistration.installing) {
+      if (swRegistration.installing && sessionSwUpdateFound) {
         setStatus('installing');
         return 'installing';
       }
       if (swRegistration.waiting) {
-        setStatus('ready');
-        return 'ready';
+        const sig = swRegistration.waiting.scriptURL || 'sw-waiting';
+        if (readDismissedSignature() !== sig) {
+          currentUpdateSignature = sig;
+          setStatus('ready');
+          return 'ready';
+        }
       }
     }
     const hasGitUpdate = await checkRemoteGitManifest();
     if (hasGitUpdate) {
-      setStatus('ready');
-      return 'ready';
+      if (readDismissedSignature() !== currentUpdateSignature) {
+        setStatus('ready');
+        return 'ready';
+      }
     }
     setStatus('up-to-date');
     return 'up-to-date';
@@ -197,13 +253,16 @@ export async function checkForAppUpdates(): Promise<AppUpdateStatus> {
 
 export function applyLiveAppUpdate(): void {
   if (typeof window === 'undefined') return;
+  writeDismissedSignature(currentUpdateSignature || 'reloaded');
   if (window.tweenDesktop?.reloadApp) {
     void window.tweenDesktop.reloadApp();
     return;
   }
   const liveUrl = getStoredLiveSyncUrl();
   const isCapacitor = Boolean(window.Capacitor?.isNativePlatform?.());
-  if (liveUrl && (isCapacitor || window.location.origin !== new URL(liveUrl).origin)) {
+  const proto = window.location.protocol;
+  const isLocalBundledShell = isCapacitor || proto === 'file:' || proto === 'capacitor:' || proto === 'app:';
+  if (liveUrl && isLocalBundledShell) {
     const nextUrl = new URL(liveUrl);
     nextUrl.searchParams.set('_u', remoteBuildAvailable?.gitCommit || String(Date.now()));
     window.location.replace(nextUrl.toString());
