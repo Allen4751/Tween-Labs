@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -6,20 +6,31 @@ import {
   Bookmark,
   Bot,
   Camera,
+  Check,
   CheckSquare,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
   CopyPlus,
+  Eye,
+  EyeOff,
   Film,
+  FolderOpen,
+  Image as ImageIcon,
+  Layers,
   Mic,
   MicOff,
+  Minimize2,
   Music,
   Pause,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
   Repeat,
+  Repeat2,
+  RotateCcw,
   SkipBack,
   SkipForward,
   Sliders,
@@ -28,7 +39,7 @@ import {
   Square,
   Table2,
   Trash2,
-  User,
+  Ungroup,
   Users,
   Video,
   Volume2,
@@ -38,7 +49,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { EngineSnapshot, FrameData, WaveformStyle } from '../types/studio';
+import type { EngineSnapshot, FrameData, FrameGroup, WaveformStyle } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
 
 export type ActiveDrawer =
@@ -51,7 +62,6 @@ export type ActiveDrawer =
   | 'loop'
   | 'templates'
   | 'rig'
-  | 'character'
   | 'script'
   | 'ai'
   | 'assets'
@@ -74,6 +84,10 @@ const WAVE_STYLES: { id: WaveformStyle; label: string }[] = [
   { id: 'line', label: 'Line' },
   { id: 'mirrored', label: 'Mirror' },
 ];
+
+type TimelineRenderItem =
+  | { kind: 'frame'; frameIdx: number; slotX: number; slotW: number; group: FrameGroup | null; isGroupStart: boolean; isGroupEnd: boolean }
+  | { kind: 'collapsed-group'; group: FrameGroup; frameIndices: number[]; slotX: number; slotW: number };
 
 const FrameThumb: React.FC<{
   engine: StudioEngine;
@@ -114,11 +128,31 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   const trackWrapRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
   const audInputRef = useRef<HTMLInputElement>(null);
-  const ctxMenuRef = useRef<HTMLDivElement>(null);
   const frameMenuRef = useRef<HTMLDivElement>(null);
   const row3MenuRef = useRef<HTMLDivElement>(null);
+  const framePopupRef = useRef<HTMLDivElement>(null);
+  const groupPopupRef = useRef<HTMLDivElement>(null);
 
-  const [ctxMenu, setCtxMenu] = useState<{ index: number; x: number; y: number } | null>(null);
+  // FlipaClip-style Frame Popup
+  const [framePopup, setFramePopup] = useState<{ index: number; x: number; y: number } | null>(null);
+  const [frameDurSubOpen, setFrameDurSubOpen] = useState(false);
+  const [frameDurUnit, setFrameDurUnit] = useState<'frames' | 'seconds'>('frames');
+  const [frameDurDraft, setFrameDurDraft] = useState('1');
+
+  // FlipaClip-style Group Popup
+  const [groupPopup, setGroupPopup] = useState<{ groupId: string; x: number; y: number } | null>(null);
+  const [groupSubView, setGroupSubView] = useState<'main' | 'rename' | 'duration'>('main');
+  const [groupRenameDraft, setGroupRenameDraft] = useState('');
+  const [groupDurUnit, setGroupDurUnit] = useState<'frames' | 'seconds'>('frames');
+  const [groupDurDraft, setGroupDurDraft] = useState('1');
+
+  // Drag-add frames state
+  const [dragAddState, setDragAddState] = useState<{
+    baseIdx: number;
+    startClientX: number;
+    addedCount: number;
+  } | null>(null);
+
   const [frameMenuOpen, setFrameMenuOpen] = useState(false);
   const [row3Menu, setRow3Menu] = useState<'audio' | 'fx' | 'cast' | null>(null);
   const [bulkHold, setBulkHold] = useState(2);
@@ -129,7 +163,81 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
 
   const colW = COL_WIDTHS[colWidthIdx] ?? 96;
   const colPitch = colW + COL_GAP;
-  const trackW = Math.max(0, snap.frameCount * colPitch - (snap.frameCount > 0 ? COL_GAP : 0));
+
+  // Build unified coordinate layout across expanded frames and collapsed groups
+  const timelineLayout = useMemo(() => {
+    const items: TimelineRenderItem[] = [];
+    const frameRects: { x: number; w: number }[] = new Array(snap.frameCount);
+    const groupRects: { group: FrameGroup; x: number; w: number; start: number; end: number; count: number }[] = [];
+    const groupMap = new Map<string, FrameGroup>();
+    snap.frameGroups.forEach((g) => groupMap.set(g.id, g));
+
+    let curX = 0;
+    let i = 0;
+    while (i < engine.frames.length) {
+      const f = engine.frames[i];
+      const gid = f?.groupId || null;
+      const grp = gid ? groupMap.get(gid) || null : null;
+
+      if (grp) {
+        let end = i;
+        while (end + 1 < engine.frames.length && engine.frames[end + 1]?.groupId === grp.id) {
+          end++;
+        }
+        const indices: number[] = [];
+        for (let k = i; k <= end; k++) indices.push(k);
+
+        if (grp.collapsed) {
+          const slotX = curX;
+          const slotW = colW;
+          items.push({ kind: 'collapsed-group', group: grp, frameIndices: indices, slotX, slotW });
+          const subW = slotW / indices.length;
+          indices.forEach((fi, k) => {
+            frameRects[fi] = { x: slotX + k * subW, w: subW };
+          });
+          groupRects.push({ group: grp, x: slotX, w: slotW, start: i, end, count: indices.length });
+          curX += slotW + COL_GAP;
+        } else {
+          const gStartX = curX;
+          indices.forEach((fi, k) => {
+            const sx = curX;
+            items.push({
+              kind: 'frame',
+              frameIdx: fi,
+              slotX: sx,
+              slotW: colW,
+              group: grp,
+              isGroupStart: k === 0,
+              isGroupEnd: k === indices.length - 1,
+            });
+            frameRects[fi] = { x: sx, w: colW };
+            curX += colW + COL_GAP;
+          });
+          const gW = curX - COL_GAP - gStartX;
+          groupRects.push({ group: grp, x: gStartX, w: gW, start: i, end, count: indices.length });
+        }
+        i = end + 1;
+      } else {
+        items.push({
+          kind: 'frame',
+          frameIdx: i,
+          slotX: curX,
+          slotW: colW,
+          group: null,
+          isGroupStart: false,
+          isGroupEnd: false,
+        });
+        frameRects[i] = { x: curX, w: colW };
+        curX += colW + COL_GAP;
+        i++;
+      }
+    }
+
+    const totalW = Math.max(0, curX - (items.length > 0 ? COL_GAP : 0));
+    return { items, frameRects, groupRects, totalW };
+  }, [engine.frames, snap.frameCount, snap.frameGroups, snap.memMb, colW]);
+
+  const trackW = timelineLayout.totalW;
 
   useEffect(() => {
     const target =
@@ -139,9 +247,9 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     engine.setWaveCanvas(target);
   }, [engine, snap.hasAudio, row3Menu]);
 
-  // Auto-scroll timeline to active frame without interrupting range dragging
+  // Auto-scroll timeline to active frame without interrupting dragging
   useEffect(() => {
-    if (dragHandle) return;
+    if (dragHandle || dragAddState) return;
     const strip = stripRef.current;
     if (!strip) return;
     const behavior: ScrollBehavior = snap.playing ? 'auto' : 'smooth';
@@ -153,23 +261,21 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
       strip.scrollTo({ left: strip.scrollWidth, behavior });
       return;
     }
-    const el = strip.querySelector<HTMLElement>(`[data-frame-idx="${snap.frameIndex}"]`);
-    if (el) {
-      const stripRect = strip.getBoundingClientRect();
-      const elRect = el.getBoundingClientRect();
-      const pad = 12;
-      if (elRect.left < stripRect.left + pad) {
-        const nextLeft = Math.max(0, strip.scrollLeft + (elRect.left - stripRect.left) - pad);
-        strip.scrollTo({ left: nextLeft, behavior });
-      } else if (elRect.right > stripRect.right - pad) {
+    const rect = timelineLayout.frameRects[snap.frameIndex];
+    if (rect) {
+      const viewLeft = strip.scrollLeft;
+      const viewRight = viewLeft + strip.clientWidth;
+      const pad = 24;
+      if (rect.x < viewLeft + pad) {
+        strip.scrollTo({ left: Math.max(0, rect.x - pad), behavior });
+      } else if (rect.x + rect.w > viewRight - pad) {
         const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
-        const nextLeft = Math.min(maxScroll, strip.scrollLeft + (elRect.right - stripRect.right) + pad);
-        strip.scrollTo({ left: nextLeft, behavior });
+        strip.scrollTo({ left: Math.min(maxScroll, rect.x + rect.w - strip.clientWidth + pad), behavior });
       }
     }
-  }, [snap.frameIndex, snap.frameCount, snap.playing, colW, dragHandle]);
+  }, [snap.frameIndex, snap.frameCount, snap.playing, colW, dragHandle, dragAddState, timelineLayout.frameRects]);
 
-  // Render pre-analyzed frame-aligned audio waveform canvas under frame thumbnails
+  // Render pre-analyzed frame-aligned audio waveform canvas under frame strip
   useEffect(() => {
     const cv = timelineWaveRef.current;
     if (!cv || trackW <= 0) return;
@@ -193,28 +299,28 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     const range = snap.playbackRange;
     const style = snap.waveformStyle;
     const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+    const rects = timelineLayout.frameRects;
 
-    // Frame column backgrounds & subtle vertical column dividers
     for (let i = 0; i < snap.frameCount; i++) {
-      const colX = i * colPitch;
+      const r = rects[i];
+      if (!r) continue;
       const isActive = i === snap.frameIndex;
       const inRange = !range || (i >= range.startFrame && i <= range.endFrame);
 
       if (isActive) {
         g.fillStyle = isDark ? 'rgba(232, 71, 47, 0.14)' : 'rgba(232, 71, 47, 0.09)';
-        g.fillRect(colX, 0, colW, WAVE_ROW_HEIGHT);
+        g.fillRect(r.x, 0, r.w, WAVE_ROW_HEIGHT);
       } else if (range && inRange) {
         g.fillStyle = isDark ? 'rgba(16, 185, 129, 0.07)' : 'rgba(16, 185, 129, 0.06)';
-        g.fillRect(colX, 0, colW, WAVE_ROW_HEIGHT);
+        g.fillRect(r.x, 0, r.w, WAVE_ROW_HEIGHT);
       }
 
-      if (i > 0) {
+      if (i > 0 && rects[i - 1] && r.x - (rects[i - 1].x + rects[i - 1].w) > 1) {
         g.fillStyle = isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.08)';
-        g.fillRect(colX - COL_GAP / 2, 3, 1, WAVE_ROW_HEIGHT - 6);
+        g.fillRect(r.x - COL_GAP / 2, 3, 1, WAVE_ROW_HEIGHT - 6);
       }
     }
 
-    // Center or bottom baseline
     const midY = WAVE_ROW_HEIGHT / 2;
     const baseY = style === 'mirrored' ? midY : WAVE_ROW_HEIGHT - 4;
     g.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.10)';
@@ -227,10 +333,9 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     if (hasAnyAudio && waveData.length >= snap.frameCount * SAMPLES_PER_FRAME) {
       if (style === 'bars') {
         const usableH = WAVE_ROW_HEIGHT - 7;
-        const barSlot = colW / SAMPLES_PER_FRAME;
-        const barW = Math.max(1.5, Math.min(3.5, barSlot - 1.2));
         for (let i = 0; i < snap.frameCount; i++) {
-          const colX = i * colPitch;
+          const r = rects[i];
+          if (!r) continue;
           const inRange = !range || (i >= range.startFrame && i <= range.endFrame);
           const isActive = i === snap.frameIndex;
           g.fillStyle = isActive
@@ -243,21 +348,22 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                 ? 'rgba(148, 163, 184, 0.32)'
                 : 'rgba(100, 116, 139, 0.32)';
 
+          const barSlot = r.w / SAMPLES_PER_FRAME;
+          const barW = Math.max(1, Math.min(3.5, barSlot - 0.8));
           const baseIdx = i * SAMPLES_PER_FRAME;
           for (let s = 0; s < SAMPLES_PER_FRAME; s++) {
             const amp = Math.min(1, Math.max(0, waveData[baseIdx + s] || 0));
             const h = Math.max(1.5, amp * usableH);
-            const bx = colX + s * barSlot + (barSlot - barW) * 0.5;
+            const bx = r.x + s * barSlot + (barSlot - barW) * 0.5;
             const by = WAVE_ROW_HEIGHT - 4 - h;
             g.fillRect(bx, by, barW, h);
           }
         }
       } else if (style === 'mirrored') {
         const halfUsable = (WAVE_ROW_HEIGHT - 6) * 0.48;
-        const barSlot = colW / SAMPLES_PER_FRAME;
-        const barW = Math.max(1.5, Math.min(3.5, barSlot - 1.2));
         for (let i = 0; i < snap.frameCount; i++) {
-          const colX = i * colPitch;
+          const r = rects[i];
+          if (!r) continue;
           const inRange = !range || (i >= range.startFrame && i <= range.endFrame);
           const isActive = i === snap.frameIndex;
           g.fillStyle = isActive
@@ -270,24 +376,26 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                 ? 'rgba(148, 163, 184, 0.32)'
                 : 'rgba(100, 116, 139, 0.32)';
 
+          const barSlot = r.w / SAMPLES_PER_FRAME;
+          const barW = Math.max(1, Math.min(3.5, barSlot - 0.8));
           const baseIdx = i * SAMPLES_PER_FRAME;
           for (let s = 0; s < SAMPLES_PER_FRAME; s++) {
             const amp = Math.min(1, Math.max(0, waveData[baseIdx + s] || 0));
             const halfH = Math.max(1, amp * halfUsable);
-            const bx = colX + s * barSlot + (barSlot - barW) * 0.5;
+            const bx = r.x + s * barSlot + (barSlot - barW) * 0.5;
             g.fillRect(bx, midY - halfH, barW, halfH * 2);
           }
         }
       } else {
-        // Continuous line style
         const usableH = WAVE_ROW_HEIGHT - 7;
         const pts: { x: number; y: number }[] = [];
         for (let i = 0; i < snap.frameCount; i++) {
-          const colX = i * colPitch;
+          const r = rects[i];
+          if (!r) continue;
           const baseIdx = i * SAMPLES_PER_FRAME;
           for (let s = 0; s < SAMPLES_PER_FRAME; s++) {
             const amp = Math.min(1, Math.max(0, waveData[baseIdx + s] || 0));
-            const x = colX + ((s + 0.5) / SAMPLES_PER_FRAME) * colW;
+            const x = r.x + ((s + 0.5) / SAMPLES_PER_FRAME) * r.w;
             const y = WAVE_ROW_HEIGHT - 4 - amp * usableH;
             pts.push({ x, y });
           }
@@ -314,7 +422,6 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           g.lineJoin = 'round';
           g.stroke();
 
-          // Highlight active frame segment on continuous line
           const ai = snap.frameIndex;
           const aStart = ai * SAMPLES_PER_FRAME;
           const aEnd = Math.min(pts.length, aStart + SAMPLES_PER_FRAME);
@@ -336,8 +443,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   }, [
     engine,
     trackW,
-    colW,
-    colPitch,
+    timelineLayout.frameRects,
     snap.frameCount,
     snap.frameIndex,
     snap.hasAudio,
@@ -349,14 +455,21 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     snap.memMb,
   ]);
 
+  // Outside click / Escape dismissal for Frame Popup & Group Popup
   useEffect(() => {
-    if (!ctxMenu) return;
+    if (!framePopup && !groupPopup) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (ctxMenuRef.current && ctxMenuRef.current.contains(e.target as Node)) return;
-      setCtxMenu(null);
+      const target = e.target as Node;
+      if (framePopupRef.current?.contains(target)) return;
+      if (groupPopupRef.current?.contains(target)) return;
+      setFramePopup(null);
+      setGroupPopup(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setCtxMenu(null);
+      if (e.key === 'Escape') {
+        setFramePopup(null);
+        setGroupPopup(null);
+      }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown);
@@ -364,7 +477,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [ctxMenu]);
+  }, [framePopup, groupPopup]);
 
   useEffect(() => {
     if (!frameMenuOpen && !row3Menu) return;
@@ -400,14 +513,46 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
       if (!wrap || !curRange) return;
       const rect = wrap.getBoundingClientRect();
       const relX = e.clientX - rect.left;
+      const rects = timelineLayout.frameRects;
       const maxI = Math.max(0, engine.frames.length - 1);
+
+      const findNearestStart = () => {
+        let best = 0;
+        let bestDist = Infinity;
+        for (let idx = 0; idx <= curRange.endFrame; idx++) {
+          const r = rects[idx];
+          if (!r) continue;
+          const d = Math.abs(relX - r.x);
+          if (d < bestDist) {
+            bestDist = d;
+            best = idx;
+          }
+        }
+        return best;
+      };
+
+      const findNearestEnd = () => {
+        let best = curRange.startFrame;
+        let bestDist = Infinity;
+        for (let idx = curRange.startFrame; idx <= maxI; idx++) {
+          const r = rects[idx];
+          if (!r) continue;
+          const d = Math.abs(relX - (r.x + r.w));
+          if (d < bestDist) {
+            bestDist = d;
+            best = idx;
+          }
+        }
+        return best;
+      };
+
       if (dragHandle === 'start') {
-        const nextStart = Math.max(0, Math.min(curRange.endFrame, Math.round(relX / colPitch)));
+        const nextStart = findNearestStart();
         if (nextStart !== curRange.startFrame) {
           engine.setPlaybackRange({ startFrame: nextStart, endFrame: curRange.endFrame });
         }
       } else {
-        const nextEnd = Math.max(curRange.startFrame, Math.min(maxI, Math.round((relX - colW) / colPitch)));
+        const nextEnd = findNearestEnd();
         if (nextEnd !== curRange.endFrame) {
           engine.setPlaybackRange({ startFrame: curRange.startFrame, endFrame: nextEnd });
         }
@@ -422,7 +567,49 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
     };
-  }, [dragHandle, engine, colW, colPitch]);
+  }, [dragHandle, engine, timelineLayout.frameRects]);
+
+  // Real-time window dragging for FlipaClip Add Frame Drag Mode
+  useEffect(() => {
+    if (!dragAddState) return;
+    const stepPx = Math.max(38, colPitch * 0.65);
+
+    const onPointerMove = (e: PointerEvent) => {
+      const dx = Math.max(0, e.clientX - dragAddState.startClientX);
+      const targetAdded = Math.max(0, Math.min(48, Math.floor(dx / stepPx)));
+      if (targetAdded !== dragAddState.addedCount) {
+        const actual = engine.updateAddFrameDragCount(targetAdded);
+        setDragAddState((prev) => (prev ? { ...prev, addedCount: actual } : null));
+        // Auto-scroll strip cleanly while adding frames rightward
+        const strip = stripRef.current;
+        if (strip) {
+          const r = strip.getBoundingClientRect();
+          if (e.clientX > r.right - 56) {
+            strip.scrollLeft += 48;
+          }
+        }
+      }
+    };
+
+    const onPointerUp = () => {
+      engine.commitAddFrameDrag();
+      setDragAddState(null);
+    };
+
+    const onPointerCancel = () => {
+      engine.cancelAddFrameDrag();
+      setDragAddState(null);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+    };
+  }, [dragAddState, engine, colPitch]);
 
   const handleToggleDrawer = (next: ActiveDrawer) => {
     setFrameMenuOpen(false);
@@ -430,13 +617,43 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     onToggleDrawer(next);
   };
 
+  const openFramePopupAt = (index: number, x: number, y: number) => {
+    const f = engine.frames[index];
+    const hold = f?.hold || 1;
+    setGroupPopup(null);
+    setFrameDurSubOpen(false);
+    setFrameDurUnit('frames');
+    setFrameDurDraft(String(hold));
+    setFramePopup({ index, x, y });
+  };
+
+  const openGroupPopupAt = (group: FrameGroup, x: number, y: number) => {
+    const bounds = engine.getGroupBounds(group.id);
+    const totalTicks = bounds?.totalTicks || 1;
+    setFramePopup(null);
+    setGroupSubView('main');
+    setGroupRenameDraft(group.name);
+    setGroupDurUnit('frames');
+    setGroupDurDraft(String(totalTicks));
+    setGroupPopup({ groupId: group.id, x, y });
+  };
+
   const scrubTimelineAtPointer = (clientX: number) => {
     const cv = timelineWaveRef.current;
     if (!cv || snap.frameCount <= 0) return;
     const rect = cv.getBoundingClientRect();
     const x = Math.max(0, Math.min(trackW, clientX - rect.left));
-    const fi = Math.max(0, Math.min(snap.frameCount - 1, Math.floor(x / colPitch)));
-    const frac = Math.max(0, Math.min(1, (x - fi * colPitch) / colW));
+    const rects = timelineLayout.frameRects;
+    let fi = snap.frameCount - 1;
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (r && x <= r.x + r.w + COL_GAP * 0.5) {
+        fi = i;
+        break;
+      }
+    }
+    const r = rects[fi];
+    const frac = r ? Math.max(0, Math.min(1, (x - r.x) / Math.max(1, r.w))) : 0;
     if (fi !== snap.frameIndex) engine.selectFrame(fi);
     engine.scrubAudioAtFrameFraction(fi, frac);
   };
@@ -469,22 +686,29 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   const hasLoopRange = !!range;
   const loopMin = range ? range.startFrame : 0;
   const loopMax = range ? range.endFrame : Math.max(0, snap.frameCount - 1);
-  const startLineX = range ? range.startFrame * colPitch : 0;
-  const endLineX = range ? range.endFrame * colPitch + colW : trackW;
+  const startRect = range ? timelineLayout.frameRects[range.startFrame] : undefined;
+  const endRect = range ? timelineLayout.frameRects[range.endFrame] : undefined;
+  const startLineX = startRect ? startRect.x : 0;
+  const endLineX = endRect ? endRect.x + endRect.w : trackW;
 
   const audioDrawerActive = activeDrawer === 'sound' || activeDrawer === 'sfx' || activeDrawer === 'multiaud' || activeDrawer === 'lipsync';
   const fxDrawerActive = activeDrawer === 'fx' || activeDrawer === 'camera' || activeDrawer === 'loop' || activeDrawer === 'templates' || activeDrawer === 'assets';
-  const castDrawerActive = activeDrawer === 'character' || activeDrawer === 'rig' || activeDrawer === 'script';
+  const castDrawerActive = activeDrawer === 'rig' || activeDrawer === 'script';
 
   const atFirst = snap.frameIndex <= 0;
   const atLast = snap.frameIndex >= snap.frameCount - 1;
   const hasAnyAudio = snap.hasAudio || snap.extraTracks.length > 0;
+  const anySelectedGrouped = snap.selectedFrameIndices.some((idx) => !!engine.frames[idx]?.groupId);
+
+  const activeGroupPopupData = groupPopup ? snap.frameGroups.find((g) => g.id === groupPopup.groupId) || null : null;
+  const activeGroupBounds = activeGroupPopupData ? engine.getGroupBounds(activeGroupPopupData.id) : null;
+  const popupFrameData = framePopup ? engine.frames[framePopup.index] : null;
+  const popupFrameGroup = popupFrameData?.groupId ? snap.frameGroups.find((g) => g.id === popupFrameData.groupId) || null : null;
 
   return (
     <footer className="bg-white/95 dark:bg-[#191b22]/95 border-t border-slate-200/70 dark:border-white/[0.06] shrink-0 select-none safe-bottom">
       {/* Row 1: Transport & Frame Controls */}
       <div className="px-2 sm:px-2.5 py-1.5 flex flex-wrap items-center gap-1.5 border-b border-slate-200/60 dark:border-white/[0.05] text-xs">
-        {/* Clean Playback Capsule */}
         <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100/85 dark:bg-white/[0.06] shrink-0">
           <button
             type="button"
@@ -561,7 +785,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           </button>
         </div>
 
-        {/* Loop Playback Toggle (visible everywhere) */}
+        {/* Loop Playback Toggle */}
         <button
           type="button"
           onClick={() => engine.setLoop(!snap.loop)}
@@ -572,7 +796,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           <span className="hidden sm:inline">{snap.loop ? 'Loop On' : 'Loop'}</span>
         </button>
 
-        {/* Playback Range Lines Toggle + Active Readout (visible everywhere) */}
+        {/* Playback Range Lines Toggle */}
         <div className="flex items-center rounded-lg overflow-hidden bg-slate-100/85 dark:bg-white/[0.06] shrink-0">
           <button
             type="button"
@@ -615,7 +839,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           )}
         </div>
 
-        {/* Waveform Style Switcher & Timeline Zoom */}
+        {/* Waveform Style Switcher */}
         <div className="hidden sm:flex items-center gap-1 bg-slate-100/85 dark:bg-white/[0.06] p-0.5 rounded-lg shrink-0" title="Timeline waveform display style">
           {WAVE_STYLES.map((ws) => (
             <button
@@ -633,6 +857,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           ))}
         </div>
 
+        {/* Timeline Zoom */}
         <div className="hidden md:flex items-center gap-0.5 bg-slate-100/85 dark:bg-white/[0.06] px-1 h-7 rounded-lg shrink-0" title="Zoom timeline columns">
           <button
             type="button"
@@ -666,7 +891,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           </button>
         </div>
 
-        {/* Quick + Frame button visible everywhere */}
+        {/* Quick + Frame */}
         <button type="button" onClick={() => engine.addBlankFrame()} className={btnCls} title="New blank frame (N)">
           <Plus className="w-3.5 h-3.5 text-[#e8472f]" />
           <span className="hidden sm:inline">Frame</span>
@@ -759,10 +984,21 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    engine.setAddFrameDragMode(true);
+                    setFrameMenuOpen(false);
+                  }}
+                  className={`${btnCls} justify-start h-9 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Drag Add Frames</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     engine.dupFrame();
                     setFrameMenuOpen(false);
                   }}
-                  className={`${btnCls} justify-start h-8`}
+                  className={`${btnCls} justify-start h-9`}
                 >
                   <CopyPlus className="w-3.5 h-3.5" />
                   <span>Duplicate</span>
@@ -773,7 +1009,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                     engine.deleteFrame();
                     setFrameMenuOpen(false);
                   }}
-                  className={`${btnCls} justify-start h-8 text-rose-600 dark:text-rose-400`}
+                  className={`${btnCls} justify-start h-9 text-rose-600 dark:text-rose-400`}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Delete</span>
@@ -782,7 +1018,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                   type="button"
                   disabled={snap.frameIndex <= 0}
                   onClick={() => engine.moveFrame(-1)}
-                  className={`${btnCls} justify-start h-8`}
+                  className={`${btnCls} justify-start h-9`}
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Move Left</span>
@@ -791,7 +1027,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                   type="button"
                   disabled={snap.frameIndex >= snap.frameCount - 1}
                   onClick={() => engine.moveFrame(1)}
-                  className={`${btnCls} justify-start h-8`}
+                  className={`${btnCls} justify-start h-9`}
                 >
                   <ArrowRight className="w-3.5 h-3.5" />
                   <span>Move Right</span>
@@ -802,7 +1038,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                     engine.setFrameSelectMode(!snap.frameSelectMode);
                     setFrameMenuOpen(false);
                   }}
-                  className={`${btnCls} justify-start h-8 ${snap.frameSelectMode ? 'ring-2 ring-[#e8472f] text-[#e8472f]' : ''}`}
+                  className={`${btnCls} justify-start h-9 ${snap.frameSelectMode ? 'ring-2 ring-[#e8472f] text-[#e8472f]' : ''}`}
                 >
                   <CheckSquare className="w-3.5 h-3.5" />
                   <span>Multi-Select</span>
@@ -813,7 +1049,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                     setShowXSheet((v) => !v);
                     setFrameMenuOpen(false);
                   }}
-                  className={`${btnCls} justify-start h-8 ${showXSheet ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300' : ''}`}
+                  className={`${btnCls} justify-start h-9 ${showXSheet ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300' : ''}`}
                 >
                   <Table2 className="w-3.5 h-3.5" />
                   <span>Tracks View</span>
@@ -835,7 +1071,6 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             <span>{snap.sessionPaused ? 'Resume' : 'Pause'}</span>
           </button>
 
-          {/* Hold */}
           <div
             className="flex items-center gap-1 bg-slate-100/85 dark:bg-white/[0.06] px-2 h-7 rounded-lg"
             title="Frame hold duration (ticks)"
@@ -930,6 +1165,27 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             </button>
             <button
               type="button"
+              disabled={snap.selectedFramesCount < 2}
+              onClick={() => engine.groupSelectedFrames()}
+              title="Group selected frames into a loop bracket"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Repeat2 className="w-3 h-3" />
+              <span>Group</span>
+            </button>
+            {anySelectedGrouped && (
+              <button
+                type="button"
+                onClick={() => engine.ungroupSelectedFrames()}
+                title="Ungroup selected frames"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Ungroup className="w-3 h-3" />
+                <span>Ungroup</span>
+              </button>
+            )}
+            <button
+              type="button"
               disabled={snap.selectedFramesCount < 1}
               onClick={() => engine.duplicateSelectedFrames()}
               title="Duplicate selected frames in sequence"
@@ -941,7 +1197,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
               type="button"
               disabled={snap.selectedFramesCount < 2}
               onClick={() => engine.reverseSelectedFrames()}
-              title="Reverse order of selected frames (great after Dup for ping-pong loops)"
+              title="Reverse order of selected frames"
               className="px-1.5 py-0.5 rounded bg-indigo-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
             >
               Reverse
@@ -954,9 +1210,41 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             >
               Delete
             </button>
+            <button
+              type="button"
+              onClick={() => engine.setFrameSelectMode(false)}
+              className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-white/10 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Done
+            </button>
           </div>
         )}
       </div>
+
+      {/* Add-Frame Drag Mode Banner (shown cleanly after clicking "Add frame") */}
+      {snap.addFrameDragMode && (
+        <div className="px-3 py-1.5 bg-cyan-500/12 border-b border-cyan-500/30 flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <Repeat2 className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" />
+            <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
+              {dragAddState
+                ? `Adding ${dragAddState.addedCount + 1} grouped frames (release to finish)`
+                : 'Touch & drag right on any frame to add & loop frames'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (dragAddState) engine.commitAddFrameDrag();
+              else engine.setAddFrameDragMode(false);
+              setDragAddState(null);
+            }}
+            className="px-2.5 h-7 rounded-lg bg-white dark:bg-[#252832] border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+          >
+            Done
+          </button>
+        </div>
+      )}
 
       {/* Multi-Track Layer Exposure Matrix (Collapsible X-Sheet) */}
       {showXSheet && (
@@ -1015,50 +1303,172 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         </div>
       )}
 
-      {/* Row 2: Unified Timeline (Frame Strip + Aligned Audio Waveform + Two Draggable Playback Range Lines) */}
+      {/* Row 2: Unified Timeline (Group Loop Brackets + Frame Strip + Aligned Audio Waveform + Range Lines) */}
       <div
         ref={stripRef}
-        className="px-2 sm:px-3 py-2 overflow-x-auto overflow-y-hidden studio-scroll bg-slate-50/70 dark:bg-[#141519]/70 border-b border-slate-200/60 dark:border-white/[0.05]"
+        className={`px-2 sm:px-3 py-1.5 overflow-x-auto overflow-y-hidden studio-scroll bg-slate-50/70 dark:bg-[#141519]/70 border-b border-slate-200/60 dark:border-white/[0.05] ${
+          snap.addFrameDragMode ? 'touch-none' : ''
+        }`}
       >
         <div className="inline-flex items-start min-w-full">
-          {/* Shared Coordinate Container for Frames, Audio Waveform, and Range Lines */}
           <div
             ref={trackWrapRef}
             style={{ width: trackW }}
-            className="relative shrink-0 pt-2.5 pb-1"
+            className={`relative shrink-0 pb-1 ${timelineLayout.groupRects.length > 0 ? 'pt-6' : 'pt-2.5'}`}
           >
-            {/* Frames Row */}
-            <div className="relative z-10 flex items-center" style={{ gap: COL_GAP }}>
-              {engine.frames.map((frame, i) => {
+            {/* Group Indicator Brackets & Clickable Loop Headers */}
+            {timelineLayout.groupRects.map((gr) => {
+              const g = gr.group;
+              return (
+                <div
+                  key={g.id}
+                  style={{ left: Math.max(0, gr.x - 2), width: gr.w + 4 }}
+                  className={`pointer-events-none absolute top-0.5 h-[78px] rounded-xl border-2 transition ${
+                    g.hidden
+                      ? 'border-slate-400/60 bg-slate-400/10 opacity-75'
+                      : 'border-cyan-500/80 bg-cyan-500/[0.07]'
+                  }`}
+                >
+                  <div className="pointer-events-auto absolute -top-0.5 left-1 max-w-[calc(100%-8px)] flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const r = e.currentTarget.getBoundingClientRect();
+                        openGroupPopupAt(g, r.left, r.top);
+                      }}
+                      title={`${g.name} · Tap to rename, open, hide, duration, repeat or opacity`}
+                      className={`min-w-0 h-5 px-1.5 rounded-l-md flex items-center gap-1 text-[10px] font-bold shadow-xs cursor-pointer transition ${
+                        g.hidden
+                          ? 'bg-slate-600 text-white'
+                          : 'bg-cyan-600 hover:bg-cyan-500 text-white'
+                      }`}
+                    >
+                      <Repeat2 className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{g.name}</span>
+                      {g.repeat > 1 && <span className="font-mono-num opacity-95">×{g.repeat}</span>}
+                      {g.hidden && <EyeOff className="w-2.5 h-2.5 shrink-0" />}
+                      {g.opacity < 0.99 && (
+                        <span className="font-mono-num opacity-90">{Math.round(g.opacity * 100)}%</span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        engine.ungroupFrameGroup(g.id);
+                        setGroupPopup(null);
+                      }}
+                      title={`Ungroup ${g.name}`}
+                      aria-label={`Ungroup ${g.name}`}
+                      className="h-5 px-1 rounded-r-md bg-slate-800/85 hover:bg-rose-600 text-white flex items-center justify-center shadow-xs cursor-pointer transition shrink-0"
+                    >
+                      <Ungroup className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* Frames Row (positioned accurately along shared slotX) */}
+            <div className="relative z-10 h-[54px]" style={{ width: trackW }}>
+              {timelineLayout.items.map((item) => {
+                if (item.kind === 'collapsed-group') {
+                  const g = item.group;
+                  const firstIdx = item.frameIndices[0];
+                  const firstFrame = engine.frames[firstIdx];
+                  const activeInGroup = item.frameIndices.includes(snap.frameIndex);
+                  const totalHolds = item.frameIndices.reduce((acc, idx) => acc + (engine.frames[idx]?.hold || 1), 0);
+                  const tickKey = `${snap.paperBg}_${snap.resumeSeq}_${firstFrame?.layers.map((l) => l._d || 0).join(',')}`;
+
+                  return (
+                    <div
+                      key={`cg_${g.id}`}
+                      data-frame-idx={firstIdx}
+                      style={{ left: item.slotX, width: item.slotW }}
+                      onClick={(e) => {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        openGroupPopupAt(g, r.left, r.top);
+                      }}
+                      className={`absolute top-0 h-[54px] rounded-xl overflow-hidden border-2 cursor-pointer transition bg-white dark:bg-[#1c1e24] ${
+                        activeInGroup
+                          ? 'border-cyan-500 ring-2 ring-cyan-400/40 shadow-sm'
+                          : 'border-cyan-500/70 hover:border-cyan-400'
+                      } ${g.hidden ? 'opacity-45' : ''}`}
+                    >
+                      {firstFrame && (
+                        <FrameThumb
+                          engine={engine}
+                          frame={firstFrame}
+                          index={firstIdx}
+                          width={snap.width}
+                          height={snap.height}
+                          tickKey={tickKey}
+                        />
+                      )}
+                      <div className="absolute inset-0 bg-cyan-950/20 pointer-events-none" />
+                      <span className="absolute top-0.5 left-1 px-1 rounded bg-cyan-600 text-white font-mono-num text-[9px] font-bold flex items-center gap-0.5">
+                        <Repeat2 className="w-2.5 h-2.5" />
+                        <span>{item.frameIndices.length}f</span>
+                      </span>
+                      <span className="absolute bottom-0.5 right-1 px-1 rounded bg-black/70 text-white font-mono-num text-[9px] font-semibold">
+                        {totalHolds}t
+                      </span>
+                    </div>
+                  );
+                }
+
+                const i = item.frameIdx;
+                const frame = engine.frames[i];
+                if (!frame) return null;
                 const active = i === snap.frameIndex;
                 const sel = snap.selectedFrameIndices.includes(i);
                 const inLoop = hasLoopRange && i >= loopMin && i <= loopMax;
+                const isThumb = snap.thumbnailFrameIndex === i;
+                const isHiddenGrp = !!item.group?.hidden;
                 const camKey = !!frame.cam;
                 const fxKey = frame.fx ? JSON.stringify(frame.fx) : '';
-                const tickKey = `${snap.paperBg}_${snap.resumeSeq}_${snap.frameIndex === i ? snap.memMb.toFixed(2) : ''}_${frame.hold}_${fxKey}_${camKey}_${frame.layers.map((l) => l._d || 0).join(',')}`;
+                const grpKey = item.group ? `${item.group.hidden ? 'h' : 'v'}_${Math.round(item.group.opacity * 100)}` : '';
+                const tickKey = `${snap.paperBg}_${snap.resumeSeq}_${snap.frameIndex === i ? snap.memMb.toFixed(2) : ''}_${frame.hold}_${fxKey}_${camKey}_${grpKey}_${frame.layers.map((l) => l._d || 0).join(',')}`;
 
                 return (
                   <div
                     key={i}
                     data-frame-idx={i}
-                    style={{ width: colW }}
+                    style={{ left: item.slotX, width: item.slotW }}
+                    onPointerDown={(e) => {
+                      if (!snap.addFrameDragMode || e.button !== 0) return;
+                      e.stopPropagation();
+                      e.preventDefault();
+                      engine.beginAddFrameDrag(i);
+                      setDragAddState({
+                        baseIdx: i,
+                        startClientX: e.clientX,
+                        addedCount: 0,
+                      });
+                    }}
                     onClick={(e) => {
+                      if (snap.addFrameDragMode) return;
                       if (snap.frameSelectMode || e.shiftKey) {
                         engine.toggleFrameSelected(i);
                         return;
                       }
                       if (active && !snap.playing) {
                         const r = e.currentTarget.getBoundingClientRect();
-                        setCtxMenu({ index: i, x: r.left, y: r.top - 10 });
+                        openFramePopupAt(i, r.left, r.top);
                       } else {
+                        setFramePopup(null);
+                        setGroupPopup(null);
                         engine.selectFrame(i);
                       }
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      setCtxMenu({ index: i, x: e.clientX, y: e.clientY });
+                      openFramePopupAt(i, e.clientX, e.clientY);
                     }}
-                    className={`relative h-[54px] rounded-xl overflow-hidden shrink-0 border-2 cursor-pointer transition bg-white dark:bg-[#1c1e24] ${
+                    className={`absolute top-0 h-[54px] rounded-xl overflow-hidden border-2 transition bg-white dark:bg-[#1c1e24] ${
+                      snap.addFrameDragMode ? 'cursor-ew-resize ring-1 ring-cyan-400/50' : 'cursor-pointer'
+                    } ${isHiddenGrp ? 'opacity-45' : ''} ${
                       sel
                         ? 'border-amber-500 ring-2 ring-amber-400/50'
                         : active
@@ -1078,6 +1488,14 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                     <span className="absolute top-0.5 left-1 px-1 rounded bg-black/60 text-white font-mono-num text-[10px] font-semibold">
                       {i + 1}
                     </span>
+                    {isThumb && (
+                      <span
+                        title="Project Thumbnail Frame"
+                        className="absolute bottom-0.5 left-1 px-1 rounded bg-amber-500 text-slate-950 font-bold text-[9px] flex items-center gap-0.5"
+                      >
+                        <ImageIcon className="w-2.5 h-2.5" />
+                      </span>
+                    )}
                     {(frame.hold || 1) > 1 && (
                       <span className="absolute bottom-0.5 right-1 px-1 rounded bg-[#e8472f] text-white font-mono-num text-[10px] font-bold">
                         ×{frame.hold}
@@ -1088,7 +1506,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                         CAM
                       </span>
                     )}
-                    {fxKey && (
+                    {fxKey && !isThumb && (
                       <span className="absolute bottom-0.5 left-1 px-1 rounded bg-purple-600 text-white text-[9px] font-bold">
                         FX
                       </span>
@@ -1136,22 +1554,19 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
               )}
             </div>
 
-            {/* Two Draggable Playback Range Lines & Selected Region Overlay */}
+            {/* Two Draggable Playback Range Lines Overlay */}
             {range && (
               <div className="pointer-events-none absolute inset-y-0 left-0 right-0 z-20">
-                {/* Outside dimmed region left */}
                 {startLineX > 0 && (
                   <div
                     style={{ left: 0, width: startLineX }}
                     className="absolute top-2 bottom-0.5 bg-slate-900/20 dark:bg-black/40 rounded-l-lg"
                   />
                 )}
-                {/* Highlighted active range region */}
                 <div
-                  style={{ left: startLineX, width: Math.max(colW, endLineX - startLineX) }}
+                  style={{ left: startLineX, width: Math.max(24, endLineX - startLineX) }}
                   className="absolute top-2 bottom-0.5 bg-emerald-500/12 border-y border-emerald-500/45"
                 />
-                {/* Outside dimmed region right */}
                 {endLineX < trackW && (
                   <div
                     style={{ left: endLineX, width: trackW - endLineX }}
@@ -1159,7 +1574,6 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                   />
                 )}
 
-                {/* Draggable Start Range Line */}
                 <div
                   role="slider"
                   aria-label="Playback range start frame"
@@ -1182,7 +1596,6 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                   <span className="w-3 h-2 rounded-sm bg-emerald-600 border border-white/80 shadow-sm" />
                 </div>
 
-                {/* Draggable End Range Line */}
                 <div
                   role="slider"
                   aria-label="Playback range end frame"
@@ -1208,111 +1621,630 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             )}
           </div>
 
-          {/* FlipaClip-style quick + frame card at end of strip */}
+          {/* Quick + Frame button */}
           <button
             type="button"
             onClick={() => engine.addBlankFrame(engine.frames.length)}
             title="Add blank frame at end"
             aria-label="Add blank frame at end"
-            className="mt-2.5 ml-2 w-12 h-[54px] rounded-xl border-2 border-dashed border-slate-300/90 dark:border-white/15 hover:border-[#e8472f] hover:text-[#e8472f] hover:bg-[#e8472f]/5 flex items-center justify-center text-slate-400 dark:text-slate-500 shrink-0 cursor-pointer transition"
+            className={`${timelineLayout.groupRects.length > 0 ? 'mt-6' : 'mt-2.5'} ml-2 w-12 h-[54px] rounded-xl border-2 border-dashed border-slate-300/90 dark:border-white/15 hover:border-[#e8472f] hover:text-[#e8472f] hover:bg-[#e8472f]/5 flex items-center justify-center text-slate-400 dark:text-slate-500 shrink-0 cursor-pointer transition`}
           >
             <Plus className="w-5 h-5" />
           </button>
         </div>
       </div>
 
-      {/* Frame Context Menu */}
-      {ctxMenu && (
+      {/* FlipaClip-Style Frame Tap Popup */}
+      {framePopup && popupFrameData && (
         <div
-          ref={ctxMenuRef}
+          ref={framePopupRef}
           style={{
-            left: Math.min(window.innerWidth - 184, Math.max(8, ctxMenu.x)),
-            top: Math.min(window.innerHeight - 260, Math.max(8, ctxMenu.y - 220)),
+            left: Math.min(window.innerWidth - 280, Math.max(8, framePopup.x)),
+            top: Math.max(8, Math.min(window.innerHeight - 360, framePopup.y - 310)),
           }}
-          className="fixed z-50 w-44 max-h-[calc(100dvh-16px)] overflow-y-auto studio-scroll p-1 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl flex flex-col gap-0.5 text-xs"
+          className="fixed z-50 w-[268px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto studio-scroll p-2.5 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl space-y-2 text-xs"
         >
-          <button
-            type="button"
-            onClick={() => {
-              engine.addBlankFrame(ctxMenu.index + 1);
-              setCtxMenu(null);
-            }}
-            className="text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
-          >
-            Insert blank after
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              engine.dupFrame(ctxMenu.index);
-              setCtxMenu(null);
-            }}
-            className="text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
-          >
-            Duplicate frame
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              engine.selectFrame(ctxMenu.index);
-              engine.moveFrame(-1);
-              setCtxMenu(null);
-            }}
-            className="text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
-          >
-            Move left
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              engine.selectFrame(ctxMenu.index);
-              engine.moveFrame(1);
-              setCtxMenu(null);
-            }}
-            className="text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
-          >
-            Move right
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              engine.setLoopRange(ctxMenu.index, range?.endFrame ?? null);
-              setCtxMenu(null);
-            }}
-            className="text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
-          >
-            Set Range In ([)
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              engine.setLoopRange(range?.startFrame ?? null, ctxMenu.index);
-              setCtxMenu(null);
-            }}
-            className="text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
-          >
-            Set Range Out (])
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              engine.clearFrameArt(ctxMenu.index);
-              setCtxMenu(null);
-            }}
-            className="text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
-          >
-            Clear frame art
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              engine.deleteFrame(ctxMenu.index);
-              setCtxMenu(null);
-            }}
-            className="text-left px-2.5 py-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
-          >
-            Delete frame
-          </button>
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/80 dark:border-white/[0.08]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="font-bold text-slate-900 dark:text-white">
+                Frame {framePopup.index + 1}
+              </span>
+              <span className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
+                · {popupFrameData.hold || 1}f ({((popupFrameData.hold || 1) / Math.max(1, snap.fps)).toFixed(2)}s)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFramePopup(null)}
+              aria-label="Close frame menu"
+              className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 text-slate-400 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {frameDurSubOpen ? (
+            <div className="space-y-2.5 pt-0.5">
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setFrameDurSubOpen(false)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Back</span>
+                </button>
+                <span className="text-[11px] font-bold text-slate-500">Set Duration</span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-[#141519]">
+                {(['frames', 'seconds'] as const).map((unit) => (
+                  <button
+                    key={unit}
+                    type="button"
+                    onClick={() => {
+                      const curVal = Math.max(0.05, Number(frameDurDraft) || 1);
+                      const fps = Math.max(1, snap.fps);
+                      if (unit === 'seconds' && frameDurUnit === 'frames') {
+                        setFrameDurDraft((curVal / fps).toFixed(2));
+                      } else if (unit === 'frames' && frameDurUnit === 'seconds') {
+                        setFrameDurDraft(String(Math.max(1, Math.round(curVal * fps))));
+                      }
+                      setFrameDurUnit(unit);
+                    }}
+                    className={`h-8 rounded-lg text-xs font-semibold capitalize cursor-pointer transition ${
+                      frameDurUnit === unit
+                        ? 'bg-white dark:bg-[#252832] text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {unit}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fps = Math.max(1, snap.fps);
+                    const curTicks =
+                      frameDurUnit === 'frames'
+                        ? Math.max(1, Math.round(Number(frameDurDraft) || 1))
+                        : Math.max(1, Math.round((Number(frameDurDraft) || 0) * fps));
+                    const nextTicks = Math.max(1, curTicks - 1);
+                    engine.setFrameHoldAt(framePopup.index, nextTicks);
+                    setFrameDurDraft(frameDurUnit === 'frames' ? String(nextTicks) : (nextTicks / fps).toFixed(2));
+                  }}
+                  className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-white/[0.06] font-bold text-base hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  -
+                </button>
+                <input
+                  type="number"
+                  min={frameDurUnit === 'frames' ? 1 : 0.05}
+                  step={frameDurUnit === 'frames' ? 1 : 0.1}
+                  value={frameDurDraft}
+                  onChange={(e) => {
+                    setFrameDurDraft(e.target.value);
+                    const num = Number(e.target.value);
+                    if (!Number.isFinite(num) || num <= 0) return;
+                    const fps = Math.max(1, snap.fps);
+                    const ticks = frameDurUnit === 'frames' ? Math.round(num) : Math.round(num * fps);
+                    engine.setFrameHoldAt(framePopup.index, Math.max(1, ticks));
+                  }}
+                  className="flex-1 min-w-0 h-10 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#141519] text-center font-mono-num font-bold text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fps = Math.max(1, snap.fps);
+                    const curTicks =
+                      frameDurUnit === 'frames'
+                        ? Math.max(1, Math.round(Number(frameDurDraft) || 1))
+                        : Math.max(1, Math.round((Number(frameDurDraft) || 0) * fps));
+                    const nextTicks = Math.min(240, curTicks + 1);
+                    engine.setFrameHoldAt(framePopup.index, nextTicks);
+                    setFrameDurDraft(frameDurUnit === 'frames' ? String(nextTicks) : (nextTicks / fps).toFixed(2));
+                  }}
+                  className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-white/[0.06] font-bold text-base hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.setFrameHoldAt(framePopup.index, 1);
+                    setFrameDurDraft(frameDurUnit === 'frames' ? '1' : (1 / Math.max(1, snap.fps)).toFixed(2));
+                  }}
+                  className="flex-1 h-9 rounded-xl border border-slate-200 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/10 font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFrameDurSubOpen(false)}
+                  className="flex-1 h-9 rounded-xl bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* 3 Core FlipaClip Frame Actions */}
+              <div className="flex flex-col gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const hold = popupFrameData.hold || 1;
+                    setFrameDurUnit('frames');
+                    setFrameDurDraft(String(hold));
+                    setFrameDurSubOpen(true);
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between bg-slate-100/80 dark:bg-white/[0.06] hover:bg-slate-200/80 dark:hover:bg-white/[0.12] font-semibold text-slate-800 dark:text-slate-100 cursor-pointer transition"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Clock className="w-4 h-4 text-[#e8472f]" />
+                    <span>Set duration</span>
+                  </span>
+                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFramePopup(null);
+                    engine.setAddFrameDragMode(true);
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between bg-cyan-500/12 hover:bg-cyan-500/20 font-semibold text-cyan-700 dark:text-cyan-300 cursor-pointer transition"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Layers className="w-4 h-4" />
+                    <span>Add frame</span>
+                  </span>
+                  <span className="text-[10px] opacity-80">Drag to add</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.setThumbnailFrame(framePopup.index);
+                    setFramePopup(null);
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between bg-slate-100/80 dark:bg-white/[0.06] hover:bg-slate-200/80 dark:hover:bg-white/[0.12] font-semibold text-slate-800 dark:text-slate-100 cursor-pointer transition"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ImageIcon className="w-4 h-4 text-amber-500" />
+                    <span>Set as thumbnail</span>
+                  </span>
+                  {snap.thumbnailFrameIndex === framePopup.index && (
+                    <Check className="w-4 h-4 text-emerald-500" />
+                  )}
+                </button>
+
+                {popupFrameGroup && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openGroupPopupAt(popupFrameGroup, framePopup.x, framePopup.y)}
+                      className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl flex items-center justify-between border border-cyan-500/35 bg-cyan-500/8 hover:bg-cyan-500/15 font-semibold text-cyan-700 dark:text-cyan-300 cursor-pointer transition"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Repeat2 className="w-4 h-4 shrink-0" />
+                        <span className="truncate">Group: {popupFrameGroup.name}</span>
+                      </span>
+                      <ChevronRight className="w-4 h-4 shrink-0" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        engine.ungroupFrameGroup(popupFrameGroup.id);
+                        setFramePopup(null);
+                      }}
+                      title={`Ungroup ${popupFrameGroup.name}`}
+                      className="min-h-[40px] px-2.5 rounded-xl flex items-center gap-1 border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 font-semibold text-rose-600 dark:text-rose-300 cursor-pointer shrink-0 transition"
+                    >
+                      <Ungroup className="w-3.5 h-3.5" />
+                      <span>Ungroup</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Frame Tools */}
+              <div className="pt-1.5 border-t border-slate-200/70 dark:border-white/[0.07] grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.addBlankFrame(framePopup.index + 1);
+                    setFramePopup(null);
+                  }}
+                  className="h-8 px-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 text-left font-medium cursor-pointer"
+                >
+                  Insert blank
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.dupFrame(framePopup.index);
+                    setFramePopup(null);
+                  }}
+                  className="h-8 px-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 text-left font-medium cursor-pointer"
+                >
+                  Duplicate
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.setLoopRange(framePopup.index, range?.endFrame ?? null);
+                    setFramePopup(null);
+                  }}
+                  className="h-8 px-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 text-left font-medium cursor-pointer"
+                >
+                  Range Start ([)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.setLoopRange(range?.startFrame ?? null, framePopup.index);
+                    setFramePopup(null);
+                  }}
+                  className="h-8 px-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 text-left font-medium cursor-pointer"
+                >
+                  Range End (])
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.clearFrameArt(framePopup.index);
+                    setFramePopup(null);
+                  }}
+                  className="h-8 px-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 text-left font-medium cursor-pointer"
+                >
+                  Clear art
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.deleteFrame(framePopup.index);
+                    setFramePopup(null);
+                  }}
+                  className="h-8 px-2 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-left font-medium cursor-pointer"
+                >
+                  Delete frame
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* FlipaClip-Style Frame Group Popup (Rename, Open, Hide, Duration w/ Frames|Seconds + Reset, Repeat, Opacity Slider) */}
+      {groupPopup && activeGroupPopupData && activeGroupBounds && (
+        <div
+          ref={groupPopupRef}
+          style={{
+            left: Math.min(window.innerWidth - 296, Math.max(8, groupPopup.x)),
+            top: Math.max(8, Math.min(window.innerHeight - 400, groupPopup.y - 340)),
+          }}
+          className="fixed z-50 w-[284px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto studio-scroll p-3 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl space-y-2.5 text-xs"
+        >
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/80 dark:border-white/[0.08]">
+            <div className="min-w-0">
+              <div className="font-bold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                <Repeat2 className="w-4 h-4 text-cyan-500 shrink-0" />
+                <span className="truncate">{activeGroupPopupData.name}</span>
+              </div>
+              <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400">
+                F{activeGroupBounds.start + 1}–F{activeGroupBounds.end + 1} · {activeGroupBounds.count} frames
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGroupPopup(null)}
+              aria-label="Close group menu"
+              className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 text-slate-400 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {groupSubView === 'rename' && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setGroupSubView('main')}
+                  className="inline-flex items-center gap-1 font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Back</span>
+                </button>
+                <span className="font-bold text-slate-500">Rename Group</span>
+              </div>
+              <input
+                autoFocus
+                type="text"
+                value={groupRenameDraft}
+                onChange={(e) => setGroupRenameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    engine.renameFrameGroup(activeGroupPopupData.id, groupRenameDraft);
+                    setGroupSubView('main');
+                  }
+                }}
+                placeholder="Group name..."
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#141519] text-sm font-medium outline-none focus:border-cyan-500"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  engine.renameFrameGroup(activeGroupPopupData.id, groupRenameDraft);
+                  setGroupSubView('main');
+                }}
+                className="w-full h-10 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold cursor-pointer"
+              >
+                Save Name
+              </button>
+            </div>
+          )}
+
+          {groupSubView === 'duration' && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setGroupSubView('main')}
+                  className="inline-flex items-center gap-1 font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Back</span>
+                </button>
+                <span className="font-bold text-slate-500">Group Duration</span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-[#141519]">
+                {(['frames', 'seconds'] as const).map((unit) => (
+                  <button
+                    key={unit}
+                    type="button"
+                    onClick={() => {
+                      const curVal = Math.max(0.05, Number(groupDurDraft) || activeGroupBounds.totalTicks);
+                      const fps = Math.max(1, snap.fps);
+                      if (unit === 'seconds' && groupDurUnit === 'frames') {
+                        setGroupDurDraft((curVal / fps).toFixed(2));
+                      } else if (unit === 'frames' && groupDurUnit === 'seconds') {
+                        setGroupDurDraft(String(Math.max(activeGroupBounds.count, Math.round(curVal * fps))));
+                      }
+                      setGroupDurUnit(unit);
+                    }}
+                    className={`h-9 rounded-lg text-xs font-semibold capitalize cursor-pointer transition ${
+                      groupDurUnit === unit
+                        ? 'bg-white dark:bg-[#252832] text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {unit}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fps = Math.max(1, snap.fps);
+                    const nextTicks = Math.max(activeGroupBounds.count, activeGroupBounds.totalTicks - 1);
+                    engine.setFrameGroupDurationTicks(activeGroupPopupData.id, nextTicks);
+                    setGroupDurDraft(groupDurUnit === 'frames' ? String(nextTicks) : (nextTicks / fps).toFixed(2));
+                  }}
+                  className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-white/[0.06] font-bold text-base hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  -
+                </button>
+                <input
+                  type="number"
+                  min={groupDurUnit === 'frames' ? activeGroupBounds.count : Number((activeGroupBounds.count / Math.max(1, snap.fps)).toFixed(2))}
+                  step={groupDurUnit === 'frames' ? 1 : 0.1}
+                  value={groupDurDraft}
+                  onChange={(e) => {
+                    setGroupDurDraft(e.target.value);
+                    const num = Number(e.target.value);
+                    if (!Number.isFinite(num) || num <= 0) return;
+                    const fps = Math.max(1, snap.fps);
+                    const ticks = groupDurUnit === 'frames' ? Math.round(num) : Math.round(num * fps);
+                    engine.setFrameGroupDurationTicks(activeGroupPopupData.id, ticks);
+                  }}
+                  className="flex-1 min-w-0 h-10 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#141519] text-center font-mono-num font-bold text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fps = Math.max(1, snap.fps);
+                    const nextTicks = activeGroupBounds.totalTicks + 1;
+                    engine.setFrameGroupDurationTicks(activeGroupPopupData.id, nextTicks);
+                    setGroupDurDraft(groupDurUnit === 'frames' ? String(nextTicks) : (nextTicks / fps).toFixed(2));
+                  }}
+                  className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-white/[0.06] font-bold text-base hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+
+              <div className="text-center font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
+                Total: {activeGroupBounds.totalTicks} frames · {(activeGroupBounds.totalTicks / Math.max(1, snap.fps)).toFixed(2)}s
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.resetFrameGroupDuration(activeGroupPopupData.id);
+                    const fps = Math.max(1, snap.fps);
+                    const resetTicks = activeGroupBounds.count;
+                    setGroupDurDraft(groupDurUnit === 'frames' ? String(resetTicks) : (resetTicks / fps).toFixed(2));
+                  }}
+                  className="flex-1 h-9 rounded-xl border border-slate-200 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/10 font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGroupSubView('main')}
+                  className="flex-1 h-9 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          )}
+
+          {groupSubView === 'main' && (
+            <div className="space-y-1.5">
+              {/* Rename */}
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupRenameDraft(activeGroupPopupData.name);
+                  setGroupSubView('rename');
+                }}
+                className="w-full min-h-[40px] px-3 rounded-xl flex items-center justify-between bg-slate-100/80 dark:bg-white/[0.06] hover:bg-slate-200/80 dark:hover:bg-white/[0.12] font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Pencil className="w-4 h-4 text-slate-500" />
+                  <span>Rename</span>
+                </span>
+                <ChevronRight className="w-4 h-4 text-slate-400" />
+              </button>
+
+              {/* Open / Collapse */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.setFrameGroupOpen(activeGroupPopupData.id, true);
+                    setGroupPopup(null);
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl flex items-center justify-center gap-1.5 bg-cyan-500/15 hover:bg-cyan-500/25 font-semibold text-cyan-700 dark:text-cyan-300 cursor-pointer"
+                >
+                  <FolderOpen className="w-4 h-4" />
+                  <span>Open</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.setFrameGroupOpen(activeGroupPopupData.id, !!activeGroupPopupData.collapsed);
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl flex items-center justify-center gap-1.5 bg-slate-100/80 dark:bg-white/[0.06] hover:bg-slate-200/80 dark:hover:bg-white/[0.12] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <Minimize2 className="w-4 h-4" />
+                  <span>{activeGroupPopupData.collapsed ? 'Expand' : 'Fold'}</span>
+                </button>
+              </div>
+
+              {/* Hide / Show */}
+              <button
+                type="button"
+                onClick={() => engine.toggleFrameGroupHidden(activeGroupPopupData.id)}
+                className={`w-full min-h-[40px] px-3 rounded-xl flex items-center justify-between font-semibold cursor-pointer transition ${
+                  activeGroupPopupData.hidden
+                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : 'bg-slate-100/80 dark:bg-white/[0.06] hover:bg-slate-200/80 dark:hover:bg-white/[0.12] text-slate-800 dark:text-slate-100'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  {activeGroupPopupData.hidden ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4 text-slate-500" />}
+                  <span>{activeGroupPopupData.hidden ? 'Show group' : 'Hide'}</span>
+                </span>
+                <span className="text-[11px] opacity-80">{activeGroupPopupData.hidden ? 'Hidden' : 'Visible'}</span>
+              </button>
+
+              {/* Duration */}
+              <button
+                type="button"
+                onClick={() => {
+                  const fps = Math.max(1, snap.fps);
+                  setGroupDurDraft(
+                    groupDurUnit === 'frames'
+                      ? String(activeGroupBounds.totalTicks)
+                      : (activeGroupBounds.totalTicks / fps).toFixed(2),
+                  );
+                  setGroupSubView('duration');
+                }}
+                className="w-full min-h-[40px] px-3 rounded-xl flex items-center justify-between bg-slate-100/80 dark:bg-white/[0.06] hover:bg-slate-200/80 dark:hover:bg-white/[0.12] font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Clock className="w-4 h-4 text-[#e8472f]" />
+                  <span>Duration</span>
+                </span>
+                <span className="flex items-center gap-1 font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>{activeGroupBounds.totalTicks}f</span>
+                  <ChevronRight className="w-4 h-4" />
+                </span>
+              </button>
+
+              {/* Repeat Stepper */}
+              <div className="min-h-[42px] px-3 rounded-xl flex items-center justify-between bg-slate-100/80 dark:bg-white/[0.06]">
+                <span className="flex items-center gap-2.5 font-semibold text-slate-800 dark:text-slate-100">
+                  <Repeat2 className="w-4 h-4 text-cyan-500" />
+                  <span>Repeat</span>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={activeGroupPopupData.repeat <= 1}
+                    onClick={() => engine.setFrameGroupRepeat(activeGroupPopupData.id, activeGroupPopupData.repeat - 1)}
+                    className="w-7 h-7 rounded-lg bg-white dark:bg-[#252832] border border-slate-200 dark:border-white/10 font-bold disabled:opacity-40 cursor-pointer"
+                  >
+                    -
+                  </button>
+                  <span className="font-mono-num font-bold w-7 text-center">{activeGroupPopupData.repeat}×</span>
+                  <button
+                    type="button"
+                    onClick={() => engine.setFrameGroupRepeat(activeGroupPopupData.id, activeGroupPopupData.repeat + 1)}
+                    className="w-7 h-7 rounded-lg bg-white dark:bg-[#252832] border border-slate-200 dark:border-white/10 font-bold cursor-pointer"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              {/* Opacity Slider */}
+              <div className="px-3 py-2 rounded-xl bg-slate-100/80 dark:bg-white/[0.06] space-y-1.5">
+                <div className="flex items-center justify-between font-semibold text-slate-800 dark:text-slate-100">
+                  <span>Opacity</span>
+                  <span className="font-mono-num text-[11px]">{Math.round(activeGroupPopupData.opacity * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(activeGroupPopupData.opacity * 100)}
+                  onChange={(e) => engine.setFrameGroupOpacity(activeGroupPopupData.id, Number(e.target.value) / 100)}
+                  aria-label="Frame group opacity"
+                  className="w-full accent-cyan-600 cursor-pointer h-2"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  engine.ungroupFrameGroup(activeGroupPopupData.id);
+                  setGroupPopup(null);
+                }}
+                className="w-full min-h-[38px] px-3 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition"
+              >
+                <Ungroup className="w-4 h-4" />
+                <span>Ungroup frames</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -1477,7 +2409,6 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             data-wheel-scope="true"
             className="absolute right-2 bottom-full mb-2 w-56 max-w-[calc(100vw-16px)] p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl z-50 grid grid-cols-1 gap-1.5"
           >
-            {studioBtn('character', 'Character', <User className="w-3.5 h-3.5" />, true)}
             {studioBtn('rig', 'Stick Rig', <Users className="w-3.5 h-3.5" />, true)}
             {studioBtn('script', 'Script Studio', <Video className="w-3.5 h-3.5" />, true)}
           </div>
@@ -1552,7 +2483,6 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         {studioBtn('loop', 'Loop Tween', <RefreshCw className="w-3.5 h-3.5" />)}
         {studioBtn('templates', 'Templates', <Film className="w-3.5 h-3.5" />)}
         {studioBtn('rig', 'Stick Rig', <Users className="w-3.5 h-3.5" />)}
-        {studioBtn('character', 'Character', <User className="w-3.5 h-3.5" />)}
         {studioBtn('script', 'Script Studio', <Video className="w-3.5 h-3.5" />)}
         {studioBtn('ai', 'AI Bridge', <Bot className={`w-3.5 h-3.5 ${activeDrawer === 'ai' ? 'text-white' : 'text-[#e8472f]'}`} />)}
       </div>

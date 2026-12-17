@@ -73,6 +73,9 @@ async function requestGemini<T>(
   }
 
   if (!res.ok || parsed.ok === false) {
+    if (res.status === 504) {
+      throw new Error('AI request timed out (504). Try again or use a shorter clip/prompt.');
+    }
     const msg =
       typeof parsed.error === 'string' && parsed.error.trim()
         ? parsed.error.trim()
@@ -95,12 +98,20 @@ export async function generateGeminiScript(
   description: string,
   scriptSpec: string,
   fps: number,
+  extra?: { width?: number; height?: number; commandPrompt?: string },
 ): Promise<{
   ok: boolean;
-  script: { fps?: number; background?: string; actions?: ScriptAction[] };
+  script: Record<string, unknown>;
   model: string;
 }> {
-  return requestGemini('script', { description, scriptSpec, fps });
+  return requestGemini('script', {
+    description,
+    scriptSpec,
+    fps,
+    ...(extra?.width ? { width: extra.width } : {}),
+    ...(extra?.height ? { height: extra.height } : {}),
+    ...(extra?.commandPrompt ? { commandPrompt: extra.commandPrompt } : {}),
+  });
 }
 
 export async function generateGeminiSpeech(opts: {

@@ -1,6 +1,7 @@
 import type {
   AudioTrackClip,
   FrameData,
+  FrameGroup,
   LayerCanvas,
   LayerMeta,
   PaperBgMode,
@@ -50,11 +51,14 @@ export interface SerializedProject {
   audTrim?: number;
   audName?: string;
   paperBg?: PaperBgMode;
+  thumbFrameIdx?: number;
+  frameGroups?: FrameGroup[];
   refs?: Record<string, string>;
   frames: {
     hold: number;
     fx: FrameData['fx'];
     cam?: FrameData['cam'];
+    groupId?: string | null;
     meta: LayerMeta[];
     layers: string[];
     objs?: SerializedNode[][];
@@ -220,6 +224,8 @@ export function serializeProject(
     audTrim: number;
     audName: string;
     paperBg: PaperBgMode;
+    thumbFrameIdx?: number;
+    frameGroups?: FrameGroup[];
     frames: FrameData[];
   },
   withAudio?: { audData: string | null; extraAudios?: { name: string; vol: number; offset: number; trim: number; trimEnd: number; data: string }[] },
@@ -262,6 +268,7 @@ export function serializeProject(
       hold: f.hold || 1,
       fx: cloneFx(f.fx),
       cam: f.cam ? Object.assign({}, f.cam) : null,
+      groupId: f.groupId || null,
       meta: f.meta.map((m) => Object.assign({}, m)),
       layers,
       objs,
@@ -311,6 +318,8 @@ export function serializeProject(
     audTrim: params.audTrim,
     audName: params.audName,
     paperBg: params.paperBg,
+    thumbFrameIdx: params.thumbFrameIdx ?? 0,
+    frameGroups: params.frameGroups && params.frameGroups.length ? params.frameGroups.map((g) => ({ ...g })) : undefined,
     frames: fSer,
   };
   if (urlToRef.size > 0) out.refs = refs;
@@ -379,6 +388,7 @@ export async function deserializeFrames(
           hold: f.hold || 1,
           fx: f.fx ? cloneFx(f.fx) : null,
           cam: f.cam ? Object.assign({}, f.cam) : null,
+          groupId: f.groupId || null,
         };
       }),
     );

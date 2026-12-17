@@ -38,7 +38,7 @@ function getClients(): { ai: GoogleGenAI; audioAi: GoogleGenAI } {
       apiKey,
       httpOptions: {
         headers: { 'User-Agent': 'aistudio-build' },
-        timeout: 22000,
+        timeout: 55000,
       },
     });
     sharedAudioAi = new GoogleGenAI({
@@ -46,7 +46,7 @@ function getClients(): { ai: GoogleGenAI; audioAi: GoogleGenAI } {
       apiVersion: 'v1beta',
       httpOptions: {
         headers: { 'User-Agent': 'aistudio-build' },
-        timeout: 28000,
+        timeout: 60000,
       },
     });
   }
@@ -202,9 +202,11 @@ async function handleAnimate(body: Record<string, unknown>): Promise<Record<stri
   }
   const { ai } = getClients();
   const interaction = await runTextInteractionWithFallback(ai, {
-    thinkingLevel: 'medium',
-    system_instruction:
+    thinkingLevel: 'low',
+    system_instruction: [
       'You are Tween Studio Animation Director. Return ONLY valid JSON with {"summary": string, "commands": [...]} matching the schema in the prompt. Do not include markdown fences or prose.',
+      'Craft visually clean, high-contrast 2D animations: place static scenery on Layer 1, add a foreground Action layer with allFrames: true, use explicit frame: 1 (or select_frame) whenever animating parallel objects, and keep linked parts synchronized across identical frame counts and eases.',
+    ].join(' '),
     input: promptText,
     response_format: {
       type: 'text',
@@ -221,54 +223,70 @@ async function handleAnimate(body: Record<string, unknown>): Promise<Record<stri
 
 async function handleScript(body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const description = asString(body.description, 4000);
+  const commandPrompt = asString(body.commandPrompt, 40000);
   const scriptSpec = asString(body.scriptSpec, 12000);
   const fps = Math.max(4, Math.min(30, Math.round(Number(body.fps) || 12)));
+  const width = Math.max(160, Math.min(3840, Math.round(Number(body.width) || 960)));
+  const height = Math.max(160, Math.min(2160, Math.round(Number(body.height) || 540)));
   if (!description) {
     throw new GeminiRouteError(400, 'Please enter a plain-English scene description.');
   }
 
   const { ai } = getClients();
+  const useStoryboard = Boolean(commandPrompt);
   const interaction = await runTextInteractionWithFallback(ai, {
-    thinkingLevel: 'medium',
-    system_instruction:
-      'Convert the user story into a deterministic Tween Studio Script Studio JSON object. Follow every action name, place ("door", "table", "chair", "left", "center", "right"), emotion, and gesture strictly from the provided specification. Output compact, entertaining choreography that runs ~4-14 seconds.',
-    input: `${scriptSpec ? `### Script Studio Format Specification\n${scriptSpec}\n\n` : ''}Target FPS: ${fps}\nUser Story Request: ${description}`,
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: {
-        type: 'object',
-        properties: {
-          fps: { type: 'integer' },
-          background: { type: 'string' },
-          actions: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                do: { type: 'string' },
-                to: { type: 'string' },
-                run: { type: 'boolean' },
-                sec: { type: 'number' },
-                text: { type: 'string' },
-                emotion: { type: 'string' },
-                gesture: { type: 'string' },
-                state: { type: 'string' },
-                pages: { type: 'integer' },
-                name: { type: 'string' },
-                eyes: { type: 'string' },
-                mouth: { type: 'string' },
-                brow: { type: 'number' },
-                kind: { type: 'string' },
-                scale: { type: 'number' },
+    thinkingLevel: 'low',
+    system_instruction: useStoryboard
+      ? [
+          'You are Tween Studio Storyboard & Script Director. Convert ANY user story into a faithful, vivid, visually coherent animation storyboard JSON object {"summary": string, "commands": [...]} following the exact op schema provided.',
+          `Target canvas is ${width}x${height} at ${fps} FPS. Build a real setting/background on Layer 1 matching the story (sky, ground, stars, field, stage, etc.), add an Action layer with allFrames: true, draw clear recognizable subjects & dialogue bubbles/titles, and synchronize parallel tweens with frame: 1.`,
+          'Return ONLY valid JSON with no markdown fences or extra prose.',
+        ].join(' ')
+      : 'Convert the user story into a deterministic Tween Studio Script Studio JSON object. Follow every action name, place ("door", "table", "chair", "left", "center", "right"), emotion, and gesture strictly from the provided specification. Output compact choreography that runs ~4-14 seconds.',
+    input: useStoryboard
+      ? commandPrompt
+      : `${scriptSpec ? `### Script Studio Format Specification\n${scriptSpec}\n\n` : ''}Target FPS: ${fps}\nUser Story Request: ${description}`,
+    response_format: useStoryboard
+      ? {
+          type: 'text',
+          mime_type: 'application/json',
+        }
+      : {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              fps: { type: 'integer' },
+              background: { type: 'string' },
+              actions: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    do: { type: 'string' },
+                    to: { type: 'string' },
+                    run: { type: 'boolean' },
+                    sec: { type: 'number' },
+                    text: { type: 'string' },
+                    emotion: { type: 'string' },
+                    gesture: { type: 'string' },
+                    state: { type: 'string' },
+                    pages: { type: 'integer' },
+                    name: { type: 'string' },
+                    eyes: { type: 'string' },
+                    mouth: { type: 'string' },
+                    brow: { type: 'number' },
+                    kind: { type: 'string' },
+                    scale: { type: 'number' },
+                  },
+                  required: ['do'],
+                },
               },
-              required: ['do'],
             },
+            required: ['fps', 'background', 'actions'],
           },
         },
-        required: ['fps', 'background', 'actions'],
-      },
-    },
   });
 
   const jsonStr = interaction.output_text?.trim() || '';

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AudioWaveform, Bookmark, Plus, Trash2, User, Volume2 } from 'lucide-react';
+import { AudioWaveform, Bookmark, Plus, Trash2, Volume2 } from 'lucide-react';
 import type { EngineSnapshot, SavedAsset } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
 import { deleteSavedAsset, listSavedAssets } from '../../engine/bubbleAndAssets';
@@ -12,12 +12,7 @@ interface DrawerProps {
   onClose: () => void;
 }
 
-export const AssetsDrawer: React.FC<DrawerProps & { onOpenCharacterStudio?: () => void }> = ({
-  engine,
-  snap,
-  onClose,
-  onOpenCharacterStudio,
-}) => {
+export const AssetsDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
   const [items, setItems] = useState<SavedAsset[]>([]);
   const [filter, setFilter] = useState<'all' | 'character' | 'object'>('all');
   const [query, setQuery] = useState('');
@@ -83,7 +78,7 @@ export const AssetsDrawer: React.FC<DrawerProps & { onOpenCharacterStudio?: () =
           <div className="p-6 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center text-slate-500 dark:text-slate-400 space-y-1">
             <div className="font-semibold text-slate-700 dark:text-slate-200">No saved assets yet</div>
             <p className="text-[11px]">
-              Select any object on stage and click <strong>Save Asset</strong>, or save your custom cast member from <strong>Character Studio</strong>.
+              Select any object on stage and click <strong>Save Asset</strong> to store reusable artwork across projects.
             </p>
           </div>
         ) : (
@@ -103,33 +98,14 @@ export const AssetsDrawer: React.FC<DrawerProps & { onOpenCharacterStudio?: () =
                   </span>
                 </div>
                 <div className="flex items-center gap-1">
-                  {a.kind === 'character' && a.look && onOpenCharacterStudio ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        try {
-                          localStorage.setItem('tw-char', JSON.stringify(a.look));
-                          if (a.pose) localStorage.setItem('tw-char-pose', JSON.stringify(a.pose));
-                        } catch {
-                          // ignore
-                        }
-                        onOpenCharacterStudio();
-                      }}
-                      className="flex-1 h-7 px-2 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <User className="w-3 h-3" />
-                      <span>Load Rig</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void engine.insertSavedAsset(a)}
-                      className="flex-1 h-7 px-2 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Insert</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => void engine.insertSavedAsset(a)}
+                    className="flex-1 h-7 px-2 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Insert</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => void deleteSavedAsset(a.id).then(refresh)}

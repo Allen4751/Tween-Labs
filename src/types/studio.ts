@@ -183,12 +183,22 @@ export interface CameraKey {
   e: string;
 }
 
+export interface FrameGroup {
+  id: string;
+  name: string;
+  collapsed?: boolean;
+  hidden?: boolean;
+  opacity: number;
+  repeat: number;
+}
+
 export interface FrameData {
   layers: LayerCanvas[];
   meta: LayerMeta[];
   hold: number;
   fx: FrameFx | null;
   cam?: CameraKey | null;
+  groupId?: string | null;
 }
 
 export interface FloatingSelection {
@@ -454,6 +464,9 @@ export interface EngineSnapshot {
   gridMode: GridMode;
   soloLayerIndex: number | null;
   exportState: ExportProgressState | null;
+  frameGroups: FrameGroup[];
+  thumbnailFrameIndex: number;
+  addFrameDragMode: boolean;
   resumeSeq: number;
   diskFileName: string | null;
   desktopMode: 'electron' | 'pwa' | 'web';

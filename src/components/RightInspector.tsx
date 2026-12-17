@@ -10,22 +10,16 @@ import {
   ArrowUpToLine,
   ChevronDown,
   ChevronUp,
-  Copy,
   CopyPlus,
   Crosshair,
   Eye,
   EyeOff,
-  FlipHorizontal2,
-  FlipVertical2,
   Group,
   Layers,
   Layers2,
   Lock,
-  MoveHorizontal,
-  MoveVertical,
   Plus,
   RotateCcw,
-  RotateCw,
   Spline,
   Trash2,
   Ungroup,
@@ -375,32 +369,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             ))}
           </div>
 
-          <div className="grid grid-cols-4 gap-1">
-            <button type="button" onClick={() => engine.rotateSelectionBy(-90)} className={smBtn} title="Rotate -90°">
-              <RotateCcw className="w-3 h-3" />
-              <span>90°</span>
-            </button>
-            <button type="button" onClick={() => engine.rotateSelectionBy(90)} className={smBtn} title="Rotate +90°">
-              <RotateCw className="w-3 h-3" />
-              <span>90°</span>
-            </button>
-            <button type="button" onClick={() => engine.alignSelectionOrientation('horizontal')} className={smBtn} title="Make Horizontal">
-              <MoveHorizontal className="w-3.5 h-3.5" />
-              <span>H</span>
-            </button>
-            <button type="button" onClick={() => engine.alignSelectionOrientation('vertical')} className={smBtn} title="Make Vertical">
-              <MoveVertical className="w-3.5 h-3.5" />
-              <span>V</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-4 gap-1">
-            <button type="button" onClick={() => engine.flipSelection('h')} className={smBtn} title="Flip horizontal">
-              <FlipHorizontal2 className="w-3.5 h-3.5" />
-            </button>
-            <button type="button" onClick={() => engine.flipSelection('v')} className={smBtn} title="Flip vertical">
-              <FlipVertical2 className="w-3.5 h-3.5" />
-            </button>
+          {/* Stroke Weight & Z-Order Extremes */}
+          <div className="grid grid-cols-2 gap-1">
             <button type="button" onClick={() => engine.thickenSelection(1)} className={smBtn} title="Thicken strokes">
               +Bold
             </button>
@@ -409,9 +379,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </button>
           </div>
 
-          {/* Arrange Z-Order & Stage Alignment */}
           <div className="space-y-1">
-            <div className="grid grid-cols-4 gap-1">
+            <div className="grid grid-cols-2 gap-1">
               <button
                 type="button"
                 disabled={sel.zCount <= 1 || sel.zIndex <= 0}
@@ -420,24 +389,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 title="Send to Back"
               >
                 <ArrowDownToLine className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                disabled={sel.zCount <= 1 || sel.zIndex <= 0}
-                onClick={() => engine.reorderSelection('backward')}
-                className={`${smBtn} disabled:opacity-35 disabled:pointer-events-none`}
-                title="Send Backward"
-              >
-                <ChevronDown className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                disabled={sel.zCount <= 1 || sel.zIndex >= sel.zCount - 1}
-                onClick={() => engine.reorderSelection('forward')}
-                className={`${smBtn} disabled:opacity-35 disabled:pointer-events-none`}
-                title="Bring Forward"
-              >
-                <ChevronUp className="w-3.5 h-3.5" />
+                <span>To Back</span>
               </button>
               <button
                 type="button"
@@ -447,6 +399,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 title="Bring to Front"
               >
                 <ArrowUpToLine className="w-3.5 h-3.5" />
+                <span>To Front</span>
               </button>
             </div>
             <div className="grid grid-cols-6 gap-1">
@@ -485,12 +438,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
             )}
-            <button type="button" onClick={() => engine.duplicateSelection()} className={smBtn} title="Duplicate">
-              <Copy className="w-3.5 h-3.5" />
-            </button>
-            <button type="button" onClick={() => engine.deleteSelection()} className={smBtn} title="Delete">
-              <Trash2 className="w-3.5 h-3.5 text-rose-500" />
-            </button>
           </div>
 
           {/* Object Tween Box + Visual Easing Curve & Arc Motion Path */}

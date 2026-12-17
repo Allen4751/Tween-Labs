@@ -119,7 +119,7 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
   const [running, setRunning] = useState(false);
   const [generatingAnim, setGeneratingAnim] = useState(false);
   const [animError, setAnimError] = useState<string | null>(null);
-  const [replaceTimeline, setReplaceTimeline] = useState(false);
+  const [replaceTimeline, setReplaceTimeline] = useState(true);
 
   // Frame Critic & Palette state
   const [criticFocus, setCriticFocus] = useState('');
@@ -279,7 +279,8 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
         });
         return;
       }
-      const res = await engine.executeAiBundle(rawOrText, { resetTimeline: replaceTimeline });
+      const shouldReset = scope === 'frame' ? false : replaceTimeline;
+      const res = await engine.executeAiBundle(rawOrText, { resetTimeline: shouldReset });
       if (res.ok) {
         setExecResult({
           ok: true,

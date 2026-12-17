@@ -256,6 +256,7 @@ export function cloneFrame(src: FrameData, w: number, h: number): FrameData {
     fx: cloneFx(src.fx),
   };
   if (src.cam) f.cam = Object.assign({}, src.cam);
+  if (src.groupId) f.groupId = src.groupId;
   return f;
 }
 
@@ -422,17 +423,74 @@ export function pointInPoly(pt: Point, poly: Point[]): boolean {
 }
 
 export function nodeIntersectsPoly(n: SceneNode, poly: Point[]): boolean {
-  if (pointInPoly({ x: n.cx, y: n.cy }, poly)) return true;
+  if (poly.length < 3) return false;
+  let px0 = Infinity;
+  let py0 = Infinity;
+  let px1 = -Infinity;
+  let py1 = -Infinity;
+  for (const pt of poly) {
+    if (pt.x < px0) px0 = pt.x;
+    if (pt.y < py0) py0 = pt.y;
+    if (pt.x > px1) px1 = pt.x;
+    if (pt.y > py1) py1 = pt.y;
+  }
+
   const b = nodeBounds(n);
-  const corners: Point[] = [
-    { x: b.x0, y: b.y0 },
-    { x: b.x1, y: b.y0 },
-    { x: b.x1, y: b.y1 },
-    { x: b.x0, y: b.y1 },
+  if (px1 < b.x0 || px0 > b.x1 || py1 < b.y0 || py0 > b.y1) {
+    return false;
+  }
+
+  const rb = getNodeRenderBitmap(n);
+  const sx = n.sx || 1;
+  const sy = n.sy || 1;
+  const c = Math.cos(n.rot || 0);
+  const s = Math.sin(n.rot || 0);
+
+  // Map polygon bounding box corners into local bitmap coordinates [0..rb.w, 0..rb.h]
+  const bxPts: Point[] = [
+    { x: Math.max(b.x0, px0), y: Math.max(b.y0, py0) },
+    { x: Math.min(b.x1, px1), y: Math.max(b.y0, py0) },
+    { x: Math.min(b.x1, px1), y: Math.min(b.y1, py1) },
+    { x: Math.max(b.x0, px0), y: Math.min(b.y1, py1) },
   ];
-  for (const c of corners) if (pointInPoly(c, poly)) return true;
-  for (const p of poly) {
-    if (p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1) return true;
+  let u0 = Infinity;
+  let v0 = Infinity;
+  let u1 = -Infinity;
+  let v1 = -Infinity;
+  for (const pt of bxPts) {
+    const dx = pt.x - n.cx;
+    const dy = pt.y - n.cy;
+    const u = (dx * c + dy * s) / sx + rb.w / 2;
+    const v = (-dx * s + dy * c) / sy + rb.h / 2;
+    if (u < u0) u0 = u;
+    if (v < v0) v0 = v;
+    if (u > u1) u1 = u;
+    if (v > v1) v1 = v;
+  }
+
+  const x0 = Math.max(0, Math.floor(u0) - 1);
+  const y0 = Math.max(0, Math.floor(v0) - 1);
+  const x1 = Math.min(rb.w, Math.ceil(u1) + 1);
+  const y1 = Math.min(rb.h, Math.ceil(v1) + 1);
+  const sw = x1 - x0;
+  const sh = y1 - y0;
+  if (sw <= 0 || sh <= 0) return false;
+
+  const data = rb.bmp.getContext('2d')!.getImageData(x0, y0, sw, sh).data;
+  const area = sw * sh;
+  const step = area > 40000 ? Math.max(2, Math.ceil(Math.sqrt(area / 20000))) : 1;
+
+  for (let ly = 0; ly < sh; ly += step) {
+    const vOff = (y0 + ly + 0.5 - rb.h / 2) * sy;
+    for (let lx = 0; lx < sw; lx += step) {
+      if (data[(ly * sw + lx) * 4 + 3] <= 20) continue;
+      const uOff = (x0 + lx + 0.5 - rb.w / 2) * sx;
+      const wx = n.cx + uOff * c - vOff * s;
+      const wy = n.cy + uOff * s + vOff * c;
+      if (wx >= px0 && wx <= px1 && wy >= py0 && wy <= py1 && pointInPoly({ x: wx, y: wy }, poly)) {
+        return true;
+      }
+    }
   }
   return false;
 }

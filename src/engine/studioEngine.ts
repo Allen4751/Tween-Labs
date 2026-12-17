@@ -12,6 +12,7 @@ import type {
   FloatingSelection,
   FrameData,
   FrameFx,
+  FrameGroup,
   GridMode,
   LayerBlendMode,
   LayerCanvas,
@@ -179,7 +180,7 @@ const PT_MAP: Record<ToolId, string> = {
 type UndoEntry =
   | { kind: 'layer'; f: number; l: number; d: ImageData; b?: SceneNode[]; bytes?: number }
   | { kind: 'objs'; f: number; l: number; b: SceneNode[]; a?: SceneNode[]; bytes?: number }
-  | { kind: 'struct'; frames: FrameData[]; fi: number; li: number; bytes?: number };
+  | { kind: 'struct'; frames: FrameData[]; frameGroups?: FrameGroup[]; fi: number; li: number; bytes?: number };
 
 interface DragState {
   mode: string;
@@ -240,6 +241,11 @@ export class StudioEngine {
   snapGuidesOn = true;
   private activeSnapLines: { x?: number; y?: number } = {};
   playbackRange: PlaybackRange | null = null;
+  frameGroups: FrameGroup[] = [];
+  thumbFrameIdx = 0;
+  addFrameDragMode = false;
+  private dragAddSession: { baseIdx: number; insertStart: number; addedCount: number } | null = null;
+  private groupRepeatTracker: { groupId: string; remaining: number } | null = null;
   audioScrubOn = true;
   private scrubAudioCtx: AudioContext | null = null;
   motionArcOn = false;
@@ -293,7 +299,15 @@ export class StudioEngine {
   panStart: { sx: number; sy: number; px: number; py: number } | null = null;
 
   drag: DragState | null = null;
-  private rightCarryPt: Point | null = null;
+  private rightCarryState: {
+    anchor: Point;
+    p0: Point;
+    last: Point;
+    rawLast?: Point;
+    pts: Point[];
+    rulerAnchor?: Point;
+    samples: { x: number; y: number; w: number }[];
+  } | null = null;
   private penDragSamples: { x: number; y: number; w: number }[] = [];
   hoverPt: Point | null = null;
   floatSel: FloatingSelection | null = null;
@@ -502,7 +516,7 @@ export class StudioEngine {
         zCount: siblingLen + 1,
       };
     }
-    const totalTicks = this.frames.reduce((a, fr) => a + (fr.hold || 1), 0);
+    const totalTicks = this.getEffectiveTotalTicks();
     const camKeys: number[] = [];
     this.frames.forEach((fr, idx) => {
       if (fr.cam) camKeys.push(idx + 1);
@@ -613,6 +627,9 @@ export class StudioEngine {
       gridMode: this.gridMode,
       soloLayerIndex: this.soloLi,
       exportState: this.exportState ? Object.assign({}, this.exportState) : null,
+      frameGroups: this.frameGroups.map((g) => ({ ...g })),
+      thumbnailFrameIndex: clamp(this.thumbFrameIdx, 0, Math.max(0, this.frames.length - 1)),
+      addFrameDragMode: this.addFrameDragMode,
       resumeSeq: this.resumeSeq,
       diskFileName: getLinkedDiskFileName(),
       desktopMode: detectDesktopMode(),
@@ -934,7 +951,7 @@ export class StudioEngine {
     this.pinchStart = null;
     this.panStart = null;
     this.drag = null;
-    this.rightCarryPt = null;
+    this.rightCarryState = null;
     this.penDragSamples = [];
     this.rigDragJoint = null;
     this.rulerDrag = null;
@@ -1156,13 +1173,18 @@ export class StudioEngine {
       g.fillStyle = bgHex;
       g.fillRect(0, 0, this.W, this.H);
     }
+    const grp = f.groupId ? this.getFrameGroup(f.groupId) : null;
+    if (grp && grp.hidden) {
+      return;
+    }
+    const grpAlpha = grp && grp.opacity != null ? clamp(grp.opacity, 0, 1) : 1;
     const fx = f.fx;
     const applyFx = !edit || this.fxPreviewActive;
     const camNow =
       !edit && frameIdx != null && this.frames.some((fr) => fr.cam) ? this.camFor(frameIdx) : null;
     const useSolo = edit && this.soloLi != null && this.soloLi >= 0 && this.soloLi < f.layers.length;
 
-    if (applyFx && fx && (fx.op !== 100 || colorFxActive(fx))) {
+    if ((applyFx && fx && (fx.op !== 100 || colorFxActive(fx))) || grpAlpha < 1) {
       const buf = this.ensureScratch('fx', this.W, this.H);
       const bg = buf.getContext('2d')!;
       f.layers.forEach((_l, i) => {
@@ -1175,13 +1197,14 @@ export class StudioEngine {
       });
       g.save();
       g.translate(this.W / 2, this.H / 2);
-      if (fx.rot) g.rotate((fx.rot * Math.PI) / 180);
-      if (fx.zoom !== 100 || fx.fh || fx.fv) {
+      if (applyFx && fx && fx.rot) g.rotate((fx.rot * Math.PI) / 180);
+      if (applyFx && fx && (fx.zoom !== 100 || fx.fh || fx.fv)) {
         const z = fx.zoom / 100;
         g.scale((fx.fh ? -1 : 1) * z, (fx.fv ? -1 : 1) * z);
       }
-      g.globalAlpha = fx.op / 100;
-      if (this.filterSupported) g.filter = this.filterStr(fx);
+      const fxOp = applyFx && fx ? fx.op / 100 : 1;
+      g.globalAlpha = clamp(fxOp * grpAlpha, 0, 1);
+      if (applyFx && fx && this.filterSupported) g.filter = this.filterStr(fx);
       g.drawImage(buf, -this.W / 2, -this.H / 2);
       g.restore();
       return;
@@ -1705,16 +1728,21 @@ export class StudioEngine {
     const c = Math.cos(s.rot || 0);
     const sn = Math.sin(s.rot || 0);
     const dir = s.sy >= 0 ? 1 : -1;
-    out.rot = { x: tm.x + (sn * 26 * dir) / this.zoom, y: tm.y - (c * 26 * dir) / this.zoom };
+    out.rot = { x: tm.x + (sn * 20 * dir) / this.zoom, y: tm.y - (c * 20 * dir) / this.zoom };
     return out;
   }
 
   private drawHandles(g: CanvasRenderingContext2D, s: FloatingSelection): void {
     const u = 1 / this.zoom;
     const hp = this.handlePos(s);
+    const pad = this.floatPad(s);
+    const screenW = (s.w + pad * 2) * Math.abs(s.sx) * this.zoom;
+    const screenH = (s.h + pad * 2) * Math.abs(s.sy) * this.zoom;
+    const compact = clamp(Math.min(screenW, screenH) / 42, 0.58, 1);
+
     g.save();
     g.strokeStyle = '#2d6cdf';
-    g.lineWidth = 1.6 * u;
+    g.lineWidth = 1.4 * u;
     g.setLineDash([4 * u, 3 * u]);
     g.beginPath();
     g.moveTo(hp.tl.x, hp.tl.y);
@@ -1729,34 +1757,35 @@ export class StudioEngine {
     g.lineTo(hp.rot.x, hp.rot.y);
     g.stroke();
 
-    const rc = 7.5 * u;
+    const rc = 5 * u * compact;
     ['tl', 'tr', 'br', 'bl'].forEach((k) => {
       const p = hp[k];
       g.fillStyle = '#ffffff';
       g.strokeStyle = '#2d6cdf';
-      g.lineWidth = 1.8 * u;
+      g.lineWidth = 1.5 * u;
       g.fillRect(p.x - rc / 2, p.y - rc / 2, rc, rc);
       g.strokeRect(p.x - rc / 2, p.y - rc / 2, rc, rc);
     });
 
-    // Edge midpoint handles (aligned with box rotation)
+    // Edge midpoint handles (only when edge is long enough so small objects stay uncluttered)
     const rot = s.rot || 0;
-    const edgeSpecs: { k: string; horiz: boolean }[] = [
-      { k: 'tm', horiz: true },
-      { k: 'bm', horiz: true },
-      { k: 'lm', horiz: false },
-      { k: 'mr', horiz: false },
+    const edgeSpecs: { k: string; horiz: boolean; show: boolean }[] = [
+      { k: 'tm', horiz: true, show: screenW >= 28 },
+      { k: 'bm', horiz: true, show: screenW >= 28 },
+      { k: 'lm', horiz: false, show: screenH >= 28 },
+      { k: 'mr', horiz: false, show: screenH >= 28 },
     ];
-    edgeSpecs.forEach(({ k, horiz }) => {
+    edgeSpecs.forEach(({ k, horiz, show }) => {
+      if (!show) return;
       const p = hp[k];
-      const bw = (horiz ? 10 : 5.5) * u;
-      const bh = (horiz ? 5.5 : 10) * u;
+      const bw = (horiz ? 7.5 : 3.8) * u * compact;
+      const bh = (horiz ? 3.8 : 7.5) * u * compact;
       g.save();
       g.translate(p.x, p.y);
       g.rotate(rot);
       g.fillStyle = '#ffffff';
       g.strokeStyle = '#2d6cdf';
-      g.lineWidth = 1.6 * u;
+      g.lineWidth = 1.4 * u;
       g.fillRect(-bw / 2, -bh / 2, bw, bh);
       g.strokeRect(-bw / 2, -bh / 2, bw, bh);
       g.restore();
@@ -1764,27 +1793,27 @@ export class StudioEngine {
 
     g.fillStyle = '#e8472f';
     g.strokeStyle = '#ffffff';
-    g.lineWidth = 1.5 * u;
+    g.lineWidth = 1.4 * u;
     g.beginPath();
-    g.arc(hp.rot.x, hp.rot.y, 5 * u, 0, Math.PI * 2);
+    g.arc(hp.rot.x, hp.rot.y, 3.8 * u * compact, 0, Math.PI * 2);
     g.fill();
     g.stroke();
     if (s.pivot) {
       const pv = this.fPt(s, s.pivot.u, s.pivot.v);
-      const q = 5 * u;
+      const q = 4.5 * u;
       g.strokeStyle = '#fff';
-      g.lineWidth = 3 * u;
+      g.lineWidth = 2.6 * u;
       g.beginPath();
       g.arc(pv.x, pv.y, q, 0, Math.PI * 2);
       g.stroke();
       g.strokeStyle = '#e8472f';
-      g.lineWidth = 1.5 * u;
+      g.lineWidth = 1.4 * u;
       g.beginPath();
       g.arc(pv.x, pv.y, q, 0, Math.PI * 2);
-      g.moveTo(pv.x - q * 1.5, pv.y);
-      g.lineTo(pv.x + q * 1.5, pv.y);
-      g.moveTo(pv.x, pv.y - q * 1.5);
-      g.lineTo(pv.x, pv.y + q * 1.5);
+      g.moveTo(pv.x - q * 1.4, pv.y);
+      g.lineTo(pv.x + q * 1.4, pv.y);
+      g.moveTo(pv.x, pv.y - q * 1.4);
+      g.lineTo(pv.x, pv.y + q * 1.4);
       g.stroke();
     }
     g.restore();
@@ -1792,21 +1821,46 @@ export class StudioEngine {
 
   private hitHandle(p: Point, s: FloatingSelection, pointerType?: string): string | null {
     const hp = this.handlePos(s);
-    const tol = (pointerType === 'touch' ? 22 : 13) / this.zoom;
-    for (const k of ['rot', 'tl', 'tr', 'br', 'bl', 'tm', 'mr', 'bm', 'lm']) {
-      if (Math.hypot(p.x - hp[k].x, p.y - hp[k].y) <= tol) return k;
-    }
+    const isTouch = pointerType === 'touch';
     const pad = this.floatPad(s);
+    const absSx = Math.max(0.05, Math.abs(s.sx));
+    const absSy = Math.max(0.05, Math.abs(s.sy));
+    const visHalfW = (s.w / 2 + pad) * absSx;
+    const visHalfH = (s.h / 2 + pad) * absSy;
+    const screenW = visHalfW * 2 * this.zoom;
+    const screenH = visHalfH * 2 * this.zoom;
+
     const c = Math.cos(s.rot || 0);
     const sn = Math.sin(s.rot || 0);
     const dx = p.x - s.cx;
     const dy = p.y - s.cy;
-    const u = (dx * c + dy * sn) / s.sx;
-    const v = (-dx * sn + dy * c) / s.sy;
-    if (
-      Math.abs(u) <= s.w / 2 + pad + tol / Math.abs(s.sx) &&
-      Math.abs(v) <= s.h / 2 + pad + tol / Math.abs(s.sy)
-    ) {
+    const uLocal = (dx * c + dy * sn) / (s.sx || 1);
+    const vLocal = (-dx * sn + dy * c) / (s.sy || 1);
+    const sxDist = Math.abs(uLocal) * absSx;
+    const syDist = Math.abs(vLocal) * absSy;
+
+    // Rotation knob sits outside top-center
+    const rotTol = (isTouch ? 13 : 6.5) / this.zoom;
+    if (Math.hypot(p.x - hp.rot.x, p.y - hp.rot.y) <= rotTol) return 'rot';
+
+    // Prioritize moving when clicking inside the body of a small object
+    const baseTol = (isTouch ? 13 : 6.5) / this.zoom;
+    const cornerTol = clamp(baseTol, 2.5 / this.zoom, Math.max(2.5 / this.zoom, Math.min(visHalfW, visHalfH) * 0.34));
+    const moveInsetX = Math.min(cornerTol, visHalfW * 0.42);
+    const moveInsetY = Math.min(cornerTol, visHalfH * 0.42);
+    if (sxDist <= Math.max(0, visHalfW - moveInsetX) && syDist <= Math.max(0, visHalfH - moveInsetY)) {
+      return 'move';
+    }
+
+    const keys = ['tl', 'tr', 'br', 'bl'];
+    if (screenW >= 28) keys.push('tm', 'bm');
+    if (screenH >= 28) keys.push('mr', 'lm');
+    for (const k of keys) {
+      if (Math.hypot(p.x - hp[k].x, p.y - hp[k].y) <= cornerTol) return k;
+    }
+
+    const movePad = (isTouch ? 12 : 5) / this.zoom;
+    if (sxDist <= visHalfW + movePad && syDist <= visHalfH + movePad) {
       return 'move';
     }
     return null;
@@ -1891,6 +1945,7 @@ export class StudioEngine {
     this.pushUndo({
       kind: 'struct',
       frames: this.frames.map((f) => cloneFrame(f, this.W, this.H)),
+      frameGroups: this.frameGroups.map((g) => ({ ...g })),
       fi: this.fi,
       li: this.li,
     });
@@ -2104,6 +2159,7 @@ export class StudioEngine {
       const redoEntry: UndoEntry = {
         kind: 'struct',
         frames: this.frames.map((f) => cloneFrame(f, this.W, this.H)),
+        frameGroups: this.frameGroups.map((g) => ({ ...g })),
         fi: this.fi,
         li: this.li,
       };
@@ -2111,6 +2167,8 @@ export class StudioEngine {
       this.redoStack.push(redoEntry);
       this.frames.forEach((f) => disposeFrame(f));
       this.frames = a.frames;
+      if (a.frameGroups) this.frameGroups = a.frameGroups.map((g) => ({ ...g }));
+      this.pruneUnusedFrameGroups();
       this.fi = Math.min(a.fi, this.frames.length - 1);
       this.li = Math.min(a.li, this.curF().layers.length - 1);
       this.clampLoopRange();
@@ -2165,6 +2223,7 @@ export class StudioEngine {
       const undoEntry: UndoEntry = {
         kind: 'struct',
         frames: this.frames.map((f) => cloneFrame(f, this.W, this.H)),
+        frameGroups: this.frameGroups.map((g) => ({ ...g })),
         fi: this.fi,
         li: this.li,
       };
@@ -2172,6 +2231,8 @@ export class StudioEngine {
       this.undoStack.push(undoEntry);
       this.frames.forEach((f) => disposeFrame(f));
       this.frames = a.frames;
+      if (a.frameGroups) this.frameGroups = a.frameGroups.map((g) => ({ ...g }));
+      this.pruneUnusedFrameGroups();
       this.fi = Math.min(a.fi, this.frames.length - 1);
       this.li = Math.min(a.li, this.curF().layers.length - 1);
       this.clampLoopRange();
@@ -2268,7 +2329,7 @@ export class StudioEngine {
     if (this.playing) return;
     if (e.button === 2 && this.drag) {
       e.preventDefault();
-      this.rightCarryPt = this.toStage(e.clientX, e.clientY);
+      this.beginRightCarry(this.toStage(e.clientX, e.clientY));
       if (this.viewEl) this.viewEl.style.cursor = 'move';
       return;
     }
@@ -2370,7 +2431,7 @@ export class StudioEngine {
       }
       if (this.tool === 'sel' && e.shiftKey) {
         const L = this.curL();
-        const hitObj = this.hitObjects(L, p);
+        const hitObj = this.hitObjects(L, p, e.pointerType);
         if (hitObj) {
           const prevZi = this.floatSel.zi;
           const curNodes =
@@ -2503,7 +2564,7 @@ export class StudioEngine {
     // Object selection when in 'sel'
     if (this.tool === 'sel') {
       const f = this.curF();
-      const obj = this.hitObjects(f.layers[this.li], p);
+      const obj = this.hitObjects(f.layers[this.li], p, e.pointerType);
       if (obj) {
         const L = f.layers[this.li];
         const preObjs = snapObjs(L);
@@ -2532,8 +2593,8 @@ export class StudioEngine {
         this.drag = {
           mode: 'tr',
           h: 'move',
-          p0: p,
-          last: p,
+          p0: { x: p.x, y: p.y },
+          last: { x: p.x, y: p.y },
           pts: [],
           a0: 0,
           start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, alpha: s.alpha, w: s.w, h: s.h },
@@ -2554,8 +2615,8 @@ export class StudioEngine {
             this.drag = {
               mode: 'tr',
               h: 'move',
-              p0: p,
-              last: p,
+              p0: { x: p.x, y: p.y },
+              last: { x: p.x, y: p.y },
               pts: [],
               a0: 0,
               start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, alpha: s.alpha, w: s.w, h: s.h },
@@ -2565,7 +2626,7 @@ export class StudioEngine {
         }
       }
       // Fall back to marquee drag in 'sel' so user can drag a box around objects
-      this.drag = { mode: 'marq', p0: p, last: p, pts: [], a0: 0 };
+      this.drag = { mode: 'marq', p0: { x: p.x, y: p.y }, last: { x: p.x, y: p.y }, pts: [], a0: 0 };
       return;
     }
 
@@ -2609,7 +2670,13 @@ export class StudioEngine {
     }
 
     if (this.tool === 'lasso' || this.tool === 'marq') {
-      this.drag = { mode: this.tool, p0: p, last: p, pts: [p], a0: 0 };
+      this.drag = {
+        mode: this.tool,
+        p0: { x: p.x, y: p.y },
+        last: { x: p.x, y: p.y },
+        pts: this.tool === 'lasso' ? [{ x: p.x, y: p.y }] : [],
+        a0: 0,
+      };
       return;
     }
 
@@ -2620,7 +2687,15 @@ export class StudioEngine {
 
     const ruled = this.ruler.on && (this.tool === 'pen' || this.tool === 'eraser') && nearRuler(this.ruler, p, this.zoom);
     const sp = ruled ? projectOnRuler(this.ruler, p) : p;
-    this.drag = { mode: this.tool, p0: sp, last: sp, rawLast: sp, pts: [sp], a0: 0, ruled };
+    this.drag = {
+      mode: this.tool,
+      p0: { x: sp.x, y: sp.y },
+      last: { x: sp.x, y: sp.y },
+      rawLast: { x: sp.x, y: sp.y },
+      pts: [{ x: sp.x, y: sp.y }],
+      a0: 0,
+      ruled,
+    };
 
     if (this.tool === 'pen' || this.tool === 'eraser') {
       if (this.shiftDown) {
@@ -2878,60 +2953,67 @@ export class StudioEngine {
       return;
     }
 
+    if (e.pointerType === 'mouse' && (e.buttons & 1) === 0) {
+      this.onStagePointerUp(e);
+      return;
+    }
+
     let p = rawP;
     const carryModes = ['line', 'rect', 'ellipse', 'pen', 'marq', 'lasso', 'loopPick'];
     const rightHeld = (e.buttons & 2) !== 0;
     if (rightHeld && carryModes.includes(this.drag.mode)) {
-      if (!this.rightCarryPt) {
-        this.rightCarryPt = rawP;
+      if (!this.rightCarryState) {
+        this.beginRightCarry(rawP);
       } else {
-        const dx = rawP.x - this.rightCarryPt.x;
-        const dy = rawP.y - this.rightCarryPt.y;
-        this.rightCarryPt = rawP;
-        if (dx !== 0 || dy !== 0) {
-          this.drag.p0.x += dx;
-          this.drag.p0.y += dy;
-          this.drag.last.x += dx;
-          this.drag.last.y += dy;
-          if (this.drag.rawLast) {
-            this.drag.rawLast.x += dx;
-            this.drag.rawLast.y += dy;
-          }
-          for (const pt of this.drag.pts) {
-            pt.x += dx;
-            pt.y += dy;
-          }
-          if (this.rulerAnchor) {
-            this.rulerAnchor.x += dx;
-            this.rulerAnchor.y += dy;
-          }
-          for (const smp of this.penDragSamples) {
-            smp.x += dx;
-            smp.y += dy;
-          }
-          if (this.drag.mode === 'marq' || this.drag.mode === 'lasso') {
-            this.drawUI();
-          } else if (this.drag.mode === 'loopPick') {
-            const g = this.liveC!.getContext('2d')!;
-            g.clearRect(0, 0, this.W, this.H);
-            g.save();
-            g.strokeStyle = '#ff6a4d';
-            g.lineWidth = 2 / this.zoom;
-            g.setLineDash([6 / this.zoom, 4 / this.zoom]);
-            g.strokeRect(
-              Math.min(this.drag.p0.x, this.drag.last.x),
-              Math.min(this.drag.p0.y, this.drag.last.y),
-              Math.abs(this.drag.last.x - this.drag.p0.x),
-              Math.abs(this.drag.last.y - this.drag.p0.y),
-            );
-            g.restore();
-          } else if (this.drag.mode === 'line' || this.drag.mode === 'rect' || this.drag.mode === 'ellipse') {
-            if (this.liveC) this.liveC.style.opacity = String(this.penState.alpha);
-            const g = this.liveC!.getContext('2d')!;
-            g.clearRect(0, 0, this.W, this.H);
-            g.save();
-            g.globalAlpha = 1;
-            paintShape(
+        const st = this.rightCarryState;
+        const dx = rawP.x - st.anchor.x;
+        const dy = rawP.y - st.anchor.y;
+        this.drag.p0 = { x: st.p0.x + dx, y: st.p0.y + dy };
+        this.drag.last = { x: st.last.x + dx, y: st.last.y + dy };
+        if (st.rawLast) {
+          this.drag.rawLast = { x: st.rawLast.x + dx, y: st.rawLast.y + dy };
+        }
+        this.drag.pts = st.pts.map((pt) => ({ x: pt.x + dx, y: pt.y + dy }));
+        if (st.rulerAnchor && this.rulerAnchor) {
+          this.rulerAnchor = { x: st.rulerAnchor.x + dx, y: st.rulerAnchor.y + dy };
+        }
+        this.penDragSamples = st.samples.map((smp) => ({ x: smp.x + dx, y: smp.y + dy, w: smp.w }));
+
+        if (this.drag.mode === 'marq' || this.drag.mode === 'lasso') {
+          this.drawUI();
+        } else if (this.drag.mode === 'loopPick') {
+          const g = this.liveC!.getContext('2d')!;
+          g.clearRect(0, 0, this.W, this.H);
+          g.save();
+          g.strokeStyle = '#ff6a4d';
+          g.lineWidth = 2 / this.zoom;
+          g.setLineDash([6 / this.zoom, 4 / this.zoom]);
+          g.strokeRect(
+            Math.min(this.drag.p0.x, this.drag.last.x),
+            Math.min(this.drag.p0.y, this.drag.last.y),
+            Math.abs(this.drag.last.x - this.drag.p0.x),
+            Math.abs(this.drag.last.y - this.drag.p0.y),
+          );
+          g.restore();
+        } else if (this.drag.mode === 'line' || this.drag.mode === 'rect' || this.drag.mode === 'ellipse') {
+          if (this.liveC) this.liveC.style.opacity = String(this.penState.alpha);
+          const g = this.liveC!.getContext('2d')!;
+          g.clearRect(0, 0, this.W, this.H);
+          g.save();
+          g.globalAlpha = 1;
+          paintShape(
+            g,
+            this.drag.mode,
+            this.drag.p0,
+            this.drag.last,
+            this.penState.size,
+            this.color,
+            this.fillShape,
+            this.fillColor,
+            this.outlineShape,
+          );
+          if (this.symmetryOn) {
+            this.paintMirroredShape(
               g,
               this.drag.mode,
               this.drag.p0,
@@ -2942,52 +3024,39 @@ export class StudioEngine {
               this.fillColor,
               this.outlineShape,
             );
-            if (this.symmetryOn) {
-              this.paintMirroredShape(
-                g,
-                this.drag.mode,
-                this.drag.p0,
-                this.drag.last,
-                this.penState.size,
-                this.color,
-                this.fillShape,
-                this.fillColor,
-                this.outlineShape,
-              );
-            }
-            g.restore();
-          } else if (this.drag.mode === 'pen') {
-            if (this.rulerAnchor) {
-              const g = this.liveC!.getContext('2d')!;
-              g.clearRect(0, 0, this.W, this.H);
-              const st = this.curToolState();
-              const drawSeg = (aPt: Point, bPt: Point) => {
-                g.save();
-                g.globalAlpha = 1;
-                if (st.brush === 'round') {
-                  g.strokeStyle = this.color;
-                  g.fillStyle = this.color;
-                  paintSeg(g, aPt, bPt, st.size);
-                } else {
-                  brushSeg(g, aPt, bPt, st.size, this.color, st.brush);
-                }
-                g.restore();
-              };
-              drawSeg(this.rulerAnchor, this.drag.last);
-              if (this.symmetryOn) {
-                drawSeg(this.mirrorPoint(this.rulerAnchor), this.mirrorPoint(this.drag.last));
+          }
+          g.restore();
+        } else if (this.drag.mode === 'pen') {
+          if (this.rulerAnchor) {
+            const g = this.liveC!.getContext('2d')!;
+            g.clearRect(0, 0, this.W, this.H);
+            const toolSt = this.curToolState();
+            const drawSeg = (aPt: Point, bPt: Point) => {
+              g.save();
+              g.globalAlpha = 1;
+              if (toolSt.brush === 'round') {
+                g.strokeStyle = this.color;
+                g.fillStyle = this.color;
+                paintSeg(g, aPt, bPt, toolSt.size);
+              } else {
+                brushSeg(g, aPt, bPt, toolSt.size, this.color, toolSt.brush);
               }
-            } else {
-              this.redrawLivePenSamples();
+              g.restore();
+            };
+            drawSeg(this.rulerAnchor, this.drag.last);
+            if (this.symmetryOn) {
+              drawSeg(this.mirrorPoint(this.rulerAnchor), this.mirrorPoint(this.drag.last));
             }
+          } else {
+            this.redrawLivePenSamples();
           }
         }
       }
       if (this.viewEl) this.viewEl.style.cursor = 'move';
       return;
     }
-    if (!rightHeld && this.rightCarryPt) {
-      this.rightCarryPt = null;
+    if (!rightHeld && this.rightCarryState) {
+      this.rightCarryState = null;
       this.updateHoverCursor(rawP, e.pointerType);
     }
 
@@ -3290,15 +3359,28 @@ export class StudioEngine {
     }
   }
 
+  private beginRightCarry(anchor: Point): void {
+    if (!this.drag) return;
+    this.rightCarryState = {
+      anchor: { x: anchor.x, y: anchor.y },
+      p0: { x: this.drag.p0.x, y: this.drag.p0.y },
+      last: { x: this.drag.last.x, y: this.drag.last.y },
+      rawLast: this.drag.rawLast ? { x: this.drag.rawLast.x, y: this.drag.rawLast.y } : undefined,
+      pts: this.drag.pts.map((pt) => ({ x: pt.x, y: pt.y })),
+      rulerAnchor: this.rulerAnchor ? { x: this.rulerAnchor.x, y: this.rulerAnchor.y } : undefined,
+      samples: this.penDragSamples.map((s) => ({ x: s.x, y: s.y, w: s.w })),
+    };
+  }
+
   onStagePointerUp(e: PointerEvent): void {
     if (e.button === 2) {
-      this.rightCarryPt = null;
+      this.rightCarryState = null;
       if ((e.buttons & 1) !== 0 && this.drag) {
         this.updateHoverCursor(this.toStage(e.clientX, e.clientY), e.pointerType);
         return;
       }
     }
-    this.rightCarryPt = null;
+    this.rightCarryState = null;
     try {
       if (this.viewEl?.hasPointerCapture?.(e.pointerId)) {
         this.viewEl.releasePointerCapture(e.pointerId);
@@ -3739,7 +3821,7 @@ export class StudioEngine {
     }
     if (!cursor && this.tool === 'sel') {
       const f = this.curF();
-      cursor = f && f.layers[this.li] && this.hitObjects(f.layers[this.li], p) ? 'move' : 'default';
+      cursor = f && f.layers[this.li] && this.hitObjects(f.layers[this.li], p, pointerType) ? 'move' : 'default';
     } else if (!cursor && this.tool === 'bspline' && this.bsplineNodes.length > 0) {
       const hitTol = (pointerType === 'touch' ? 16 : 10) / this.zoom;
       cursor = this.hitBSplineNode(p, hitTol) !== -1 ? 'move' : 'crosshair';
@@ -4226,10 +4308,10 @@ export class StudioEngine {
     }
   }
 
-  private hitObjects(L: LayerCanvas, p: Point): SceneNode | null {
+  private hitObjects(L: LayerCanvas, p: Point, pointerType?: string): SceneNode | null {
     const a = L._objs;
     if (!a || !a.length) return null;
-    const tol = 8 / this.zoom;
+    const tol = (pointerType === 'touch' ? 12 : 3.5) / this.zoom;
     for (let i = a.length - 1; i >= 0; i--) {
       if (hitNode(a[i], p, tol)) return a[i];
     }
@@ -6319,6 +6401,8 @@ export class StudioEngine {
     disposeFrame(removed);
     if (this.fi >= this.frames.length) this.fi = this.frames.length - 1;
     if (this.li >= this.curF().layers.length) this.li = this.curF().layers.length - 1;
+    this.thumbFrameIdx = clamp(this.thumbFrameIdx, 0, this.frames.length - 1);
+    this.pruneUnusedFrameGroups();
     this.clampLoopRange();
     this.render();
     this.dirty();
@@ -6344,6 +6428,8 @@ export class StudioEngine {
     this.frameSelMode = false;
     this.fi = clamp(this.fi, 0, this.frames.length - 1);
     this.li = clamp(this.li, 0, this.curF().layers.length - 1);
+    this.thumbFrameIdx = clamp(this.thumbFrameIdx, 0, this.frames.length - 1);
+    this.pruneUnusedFrameGroups();
     this.clampLoopRange();
     this.render();
     this.dirty();
@@ -6439,6 +6525,293 @@ export class StudioEngine {
     this.emit();
   }
 
+  setFrameHoldAt(idx: number, hold: number): void {
+    const f = this.frames[idx];
+    if (!f) return;
+    f.hold = clamp(Math.round(hold), 1, 240);
+    this.invalidateWaveCache();
+    this.dirty();
+    this.emit();
+  }
+
+  setThumbnailFrame(idx: number): void {
+    const safeIdx = clamp(idx, 0, Math.max(0, this.frames.length - 1));
+    this.thumbFrameIdx = safeIdx;
+    this.emit();
+    void this.saveNow();
+    this.toast(`Frame ${safeIdx + 1} set as project thumbnail`);
+  }
+
+  setAddFrameDragMode(on: boolean): void {
+    if (!on && this.dragAddSession) {
+      this.cancelAddFrameDrag();
+    }
+    this.addFrameDragMode = on;
+    this.emit();
+  }
+
+  getFrameGroup(id: string | null | undefined): FrameGroup | null {
+    if (!id) return null;
+    return this.frameGroups.find((g) => g.id === id) || null;
+  }
+
+  getGroupBounds(groupId: string): { start: number; end: number; count: number; totalTicks: number } | null {
+    let start = -1;
+    let end = -1;
+    let count = 0;
+    let totalTicks = 0;
+    for (let i = 0; i < this.frames.length; i++) {
+      if (this.frames[i].groupId === groupId) {
+        if (start < 0) start = i;
+        end = i;
+        count++;
+        totalTicks += this.frames[i].hold || 1;
+      }
+    }
+    if (start < 0) return null;
+    return { start, end, count, totalTicks };
+  }
+
+  private pruneUnusedFrameGroups(): void {
+    const used = new Set<string>();
+    this.frames.forEach((f) => {
+      if (f.groupId) used.add(f.groupId);
+    });
+    this.frameGroups = this.frameGroups.filter((g) => used.has(g.id));
+  }
+
+  beginAddFrameDrag(baseIdx: number): void {
+    this.commitFloat();
+    this.saveStructUndo();
+    const safeBase = clamp(baseIdx, 0, Math.max(0, this.frames.length - 1));
+    this.fi = safeBase;
+    this.dragAddSession = {
+      baseIdx: safeBase,
+      insertStart: safeBase + 1,
+      addedCount: 0,
+    };
+    this.emit();
+  }
+
+  updateAddFrameDragCount(targetCount: number): number {
+    if (!this.dragAddSession) return 0;
+    const next = clamp(Math.round(targetCount), 0, 48);
+    const cur = this.dragAddSession.addedCount;
+    const { baseIdx, insertStart } = this.dragAddSession;
+    const srcFrame = this.frames[baseIdx];
+    if (!srcFrame) return cur;
+
+    if (next > cur) {
+      const toAdd = next - cur;
+      const clones: FrameData[] = [];
+      for (let k = 0; k < toAdd; k++) {
+        const cloned = cloneFrame(srcFrame, this.W, this.H);
+        cloned.groupId = null;
+        clones.push(cloned);
+      }
+      this.frames.splice(insertStart + cur, 0, ...clones);
+    } else if (next < cur) {
+      const toDel = cur - next;
+      const removed = this.frames.splice(insertStart + next, toDel);
+      removed.forEach((rf) => disposeFrame(rf));
+    }
+
+    this.dragAddSession.addedCount = next;
+    this.fi = next > 0 ? insertStart + next - 1 : baseIdx;
+    this.clampLoopRange();
+    this.invalidateWaveCache();
+    this.render();
+    this.emit();
+    return next;
+  }
+
+  commitAddFrameDrag(): FrameGroup | null {
+    const sess = this.dragAddSession;
+    this.dragAddSession = null;
+    this.addFrameDragMode = false;
+    if (!sess || sess.addedCount <= 0) {
+      if (sess && sess.addedCount === 0) {
+        const top = this.undoStack[this.undoStack.length - 1];
+        if (top && top.kind === 'struct') this.undoStack.pop();
+      }
+      this.emit();
+      return null;
+    }
+
+    const gid = 'fg_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const grp: FrameGroup = {
+      id: gid,
+      name: `Loop ${this.frameGroups.length + 1}`,
+      collapsed: false,
+      hidden: false,
+      opacity: 1,
+      repeat: 1,
+    };
+    this.frameGroups.push(grp);
+
+    const endIdx = Math.min(this.frames.length - 1, sess.insertStart + sess.addedCount - 1);
+    for (let i = sess.baseIdx; i <= endIdx; i++) {
+      if (this.frames[i]) this.frames[i].groupId = gid;
+    }
+    this.pruneUnusedFrameGroups();
+    this.dirty();
+    this.emit();
+    this.toast(`${grp.name} · ${endIdx - sess.baseIdx + 1} frames grouped`);
+    return grp;
+  }
+
+  cancelAddFrameDrag(): void {
+    const sess = this.dragAddSession;
+    this.dragAddSession = null;
+    this.addFrameDragMode = false;
+    if (sess && sess.addedCount > 0) {
+      const removed = this.frames.splice(sess.insertStart, sess.addedCount);
+      removed.forEach((rf) => disposeFrame(rf));
+      const top = this.undoStack[this.undoStack.length - 1];
+      if (top && top.kind === 'struct') this.undoStack.pop();
+      this.fi = clamp(sess.baseIdx, 0, Math.max(0, this.frames.length - 1));
+      this.clampLoopRange();
+      this.invalidateWaveCache();
+      this.render();
+    }
+    this.emit();
+  }
+
+  renameFrameGroup(groupId: string, name: string): void {
+    const g = this.getFrameGroup(groupId);
+    if (!g) return;
+    g.name = name.trim() || g.name;
+    this.dirty();
+    this.emit();
+  }
+
+  setFrameGroupOpen(groupId: string, open: boolean): void {
+    const g = this.getFrameGroup(groupId);
+    if (!g) return;
+    g.collapsed = !open;
+    if (open) {
+      const b = this.getGroupBounds(groupId);
+      if (b) {
+        this.fi = b.start;
+        this.render();
+      }
+    }
+    this.dirty();
+    this.emit();
+  }
+
+  toggleFrameGroupHidden(groupId: string): void {
+    const g = this.getFrameGroup(groupId);
+    if (!g) return;
+    g.hidden = !g.hidden;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  setFrameGroupOpacity(groupId: string, opacity: number): void {
+    const g = this.getFrameGroup(groupId);
+    if (!g) return;
+    g.opacity = clamp(opacity, 0, 1);
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  setFrameGroupRepeat(groupId: string, repeat: number): void {
+    const g = this.getFrameGroup(groupId);
+    if (!g) return;
+    g.repeat = clamp(Math.round(repeat), 1, 20);
+    this.dirty();
+    this.emit();
+  }
+
+  setFrameGroupDurationTicks(groupId: string, targetTotalTicks: number): void {
+    const indices: number[] = [];
+    for (let i = 0; i < this.frames.length; i++) {
+      if (this.frames[i].groupId === groupId) indices.push(i);
+    }
+    if (!indices.length) return;
+    const target = clamp(Math.round(targetTotalTicks), indices.length, indices.length * 120);
+    const base = Math.floor(target / indices.length);
+    const rem = target % indices.length;
+    indices.forEach((fi, k) => {
+      this.frames[fi].hold = base + (k < rem ? 1 : 0);
+    });
+    this.invalidateWaveCache();
+    this.dirty();
+    this.emit();
+  }
+
+  resetFrameGroupDuration(groupId: string): void {
+    for (let i = 0; i < this.frames.length; i++) {
+      if (this.frames[i].groupId === groupId) {
+        this.frames[i].hold = 1;
+      }
+    }
+    this.invalidateWaveCache();
+    this.dirty();
+    this.emit();
+    this.toast('Group duration reset to 1 frame each');
+  }
+
+  groupSelectedFrames(): FrameGroup | null {
+    const indices = [...this.frameSel].filter((i) => i >= 0 && i < this.frames.length).sort((a, b) => a - b);
+    if (indices.length < 2) {
+      this.toast('Select at least 2 frames to group');
+      return null;
+    }
+    this.saveStructUndo();
+    const gid = 'fg_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const grp: FrameGroup = {
+      id: gid,
+      name: `Loop ${this.frameGroups.length + 1}`,
+      collapsed: false,
+      hidden: false,
+      opacity: 1,
+      repeat: 1,
+    };
+    this.frameGroups.push(grp);
+    indices.forEach((i) => {
+      if (this.frames[i]) this.frames[i].groupId = gid;
+    });
+    this.pruneUnusedFrameGroups();
+    this.dirty();
+    this.emit();
+    this.toast(`Grouped ${indices.length} frames into "${grp.name}"`);
+    return grp;
+  }
+
+  ungroupSelectedFrames(): void {
+    const gids = new Set<string>();
+    this.frameSel.forEach((i) => {
+      const gid = this.frames[i]?.groupId;
+      if (gid) gids.add(gid);
+    });
+    if (!gids.size) return;
+    this.saveStructUndo();
+    for (let i = 0; i < this.frames.length; i++) {
+      if (this.frames[i].groupId && gids.has(this.frames[i].groupId!)) {
+        this.frames[i].groupId = null;
+      }
+    }
+    this.frameGroups = this.frameGroups.filter((g) => !gids.has(g.id));
+    this.dirty();
+    this.emit();
+    this.toast('Ungrouped selected frames');
+  }
+
+  ungroupFrameGroup(groupId: string): void {
+    this.saveStructUndo();
+    for (let i = 0; i < this.frames.length; i++) {
+      if (this.frames[i].groupId === groupId) this.frames[i].groupId = null;
+    }
+    this.frameGroups = this.frameGroups.filter((g) => g.id !== groupId);
+    this.dirty();
+    this.emit();
+    this.toast('Frames ungrouped');
+  }
+
   setFps(fps: number): void {
     this.fps = clamp(fps, 1, 60);
     this.invalidateWaveCache();
@@ -6520,6 +6893,7 @@ export class StudioEngine {
     if (this.playing) return;
     const { minF, maxF } = this.getEffectivePlaybackBounds();
     if (this.fi < minF || this.fi > maxF) this.fi = minF;
+    this.groupRepeatTracker = null;
     this.playing = true;
     this.pausedSession = false;
     this.tickHold = 0;
@@ -6539,17 +6913,48 @@ export class StudioEngine {
         if (this.tickIndex >= hold) {
           this.tickIndex = 0;
           const bounds = this.getEffectivePlaybackBounds();
-          if (this.fi < bounds.minF) {
-            this.fi = bounds.minF;
-            this.startAllAudioAt(bounds.minF);
-          } else if (this.fi + 1 <= bounds.maxF) {
-            this.fi++;
-          } else if (this.loop) {
-            this.fi = bounds.minF;
-            this.startAllAudioAt(bounds.minF);
-          } else {
-            this.stop();
-            return;
+          const curGid = f?.groupId || null;
+          const nextIdx = this.fi + 1;
+          const leavingGroup =
+            !!curGid &&
+            (nextIdx > bounds.maxF || this.frames[nextIdx]?.groupId !== curGid);
+
+          let handledRepeat = false;
+          if (leavingGroup && curGid) {
+            const grp = this.getFrameGroup(curGid);
+            if (grp && grp.repeat > 1) {
+              if (!this.groupRepeatTracker || this.groupRepeatTracker.groupId !== curGid) {
+                this.groupRepeatTracker = { groupId: curGid, remaining: grp.repeat - 1 };
+              }
+              if (this.groupRepeatTracker.remaining > 0) {
+                this.groupRepeatTracker.remaining--;
+                let gStart = this.fi;
+                while (gStart > bounds.minF && this.frames[gStart - 1]?.groupId === curGid) {
+                  gStart--;
+                }
+                this.fi = gStart;
+                handledRepeat = true;
+              } else {
+                this.groupRepeatTracker = null;
+              }
+            }
+          }
+
+          if (!handledRepeat) {
+            if (this.fi < bounds.minF) {
+              this.fi = bounds.minF;
+              this.groupRepeatTracker = null;
+              this.startAllAudioAt(bounds.minF);
+            } else if (this.fi + 1 <= bounds.maxF) {
+              this.fi++;
+            } else if (this.loop) {
+              this.fi = bounds.minF;
+              this.groupRepeatTracker = null;
+              this.startAllAudioAt(bounds.minF);
+            } else {
+              this.stop();
+              return;
+            }
           }
           this.render();
           this.emit();
@@ -6564,6 +6969,7 @@ export class StudioEngine {
     if (this.rafId != null) cancelAnimationFrame(this.rafId);
     this.rafId = null;
     this.playing = false;
+    this.groupRepeatTracker = null;
     this.stopAllAudio();
     this.render();
     this.emit();
@@ -7861,10 +8267,64 @@ export class StudioEngine {
     return opaqueFallback ? '#ffffff' : null;
   }
 
-  private makeExportRenderFn(opaqueFallback: boolean) {
+  private getEffectiveTotalTicks(): number {
+    let ticks = 0;
+    let i = 0;
+    while (i < this.frames.length) {
+      const gid = this.frames[i]?.groupId || null;
+      if (gid) {
+        let j = i;
+        let runTicks = 0;
+        while (j < this.frames.length && this.frames[j]?.groupId === gid) {
+          runTicks += this.frames[j].hold || 1;
+          j++;
+        }
+        const grp = this.getFrameGroup(gid);
+        const rep = grp ? clamp(Math.round(grp.repeat || 1), 1, 20) : 1;
+        ticks += runTicks * rep;
+        i = j;
+      } else {
+        ticks += this.frames[i]?.hold || 1;
+        i++;
+      }
+    }
+    return ticks;
+  }
+
+  private getExpandedFramesForExport(): { frames: FrameData[]; origIndices: number[] } {
+    const frames: FrameData[] = [];
+    const origIndices: number[] = [];
+    let i = 0;
+    while (i < this.frames.length) {
+      const gid = this.frames[i]?.groupId || null;
+      if (gid) {
+        let j = i;
+        while (j < this.frames.length && this.frames[j]?.groupId === gid) {
+          j++;
+        }
+        const grp = this.getFrameGroup(gid);
+        const rep = grp ? clamp(Math.round(grp.repeat || 1), 1, 20) : 1;
+        for (let r = 0; r < rep; r++) {
+          for (let k = i; k < j; k++) {
+            frames.push(this.frames[k]);
+            origIndices.push(k);
+          }
+        }
+        i = j;
+      } else {
+        frames.push(this.frames[i]);
+        origIndices.push(i);
+        i++;
+      }
+    }
+    return { frames, origIndices };
+  }
+
+  private makeExportRenderFn(opaqueFallback: boolean, origIndices?: number[]) {
     const bgHex = this.paperExportHex(opaqueFallback);
     return (f: FrameData, i: number, cv: HTMLCanvasElement, edit: boolean) => {
-      this.drawFrame(f, i, cv, edit, bgHex);
+      const realIdx = origIndices ? (origIndices[i] ?? i) : i;
+      this.drawFrame(f, realIdx, cv, edit, bgHex);
     };
   }
 
@@ -7915,13 +8375,14 @@ export class StudioEngine {
 
   async exportGif(): Promise<void> {
     this.commitFloat();
+    const { frames: expFrames, origIndices } = this.getExpandedFramesForExport();
     this.exportCancelled = false;
-    this.exportState = { label: 'Building GIF', pct: 0, detail: `Frame 1 / ${this.frames.length}` };
+    this.exportState = { label: 'Building GIF', pct: 0, detail: `Frame 1 / ${expFrames.length}` };
     this.emit();
     try {
       const ok = await exportGifFromFrames(
-        this.frames,
-        this.makeExportRenderFn(true),
+        expFrames,
+        this.makeExportRenderFn(true, origIndices),
         this.W,
         this.H,
         this.fps,
@@ -7947,13 +8408,14 @@ export class StudioEngine {
 
   async exportPngZip(): Promise<void> {
     this.commitFloat();
+    const { frames: expFrames, origIndices } = this.getExpandedFramesForExport();
     this.exportCancelled = false;
-    this.exportState = { label: 'Packing PNG Sequence', pct: 0, detail: `Frame 1 / ${this.frames.length}` };
+    this.exportState = { label: 'Packing PNG Sequence', pct: 0, detail: `Frame 1 / ${expFrames.length}` };
     this.emit();
     try {
       const ok = await exportPngZipFromFrames(
-        this.frames,
-        this.makeExportRenderFn(false),
+        expFrames,
+        this.makeExportRenderFn(false, origIndices),
         this.W,
         this.H,
         this.projName,
@@ -7978,13 +8440,14 @@ export class StudioEngine {
 
   async exportSpriteSheet(): Promise<void> {
     this.commitFloat();
+    const { frames: expFrames, origIndices } = this.getExpandedFramesForExport();
     this.exportCancelled = false;
-    this.exportState = { label: 'Building Sprite Sheet', pct: 0, detail: `Frame 1 / ${this.frames.length}` };
+    this.exportState = { label: 'Building Sprite Sheet', pct: 0, detail: `Frame 1 / ${expFrames.length}` };
     this.emit();
     try {
       const res = await exportSpriteSheetFromFrames(
-        this.frames,
-        this.makeExportRenderFn(false),
+        expFrames,
+        this.makeExportRenderFn(false, origIndices),
         this.W,
         this.H,
         this.projName,
@@ -8009,20 +8472,21 @@ export class StudioEngine {
 
   async exportVideo(fmt: 'webm' | 'mp4'): Promise<void> {
     this.commitFloat();
+    const { frames: expFrames, origIndices } = this.getExpandedFramesForExport();
     this.exportCancelled = false;
     const useNativeFfmpeg = fmt === 'mp4' && hasNativeFfmpeg();
     const recordFmt: 'webm' | 'mp4' = useNativeFfmpeg ? 'webm' : fmt;
     this.exportState = {
       label: `Rendering ${fmt.toUpperCase()}`,
       pct: 0,
-      detail: `Frame 1 / ${this.frames.length}`,
+      detail: `Frame 1 / ${expFrames.length}`,
     };
     this.emit();
     try {
       const res = await exportVideoFromFrames({
         fmt: recordFmt,
-        frames: this.frames,
-        renderFn: this.makeExportRenderFn(true),
+        frames: expFrames,
+        renderFn: this.makeExportRenderFn(true, origIndices),
         w: this.W,
         h: this.H,
         fps: this.fps,
@@ -8104,6 +8568,8 @@ export class StudioEngine {
         audTrim: this.audTrim,
         audName: this.audName,
         paperBg: this.paperBg,
+        thumbFrameIdx: this.thumbFrameIdx,
+        frameGroups: this.frameGroups,
         frames: this.frames,
       },
       { audData, extraAudios },
@@ -8274,9 +8740,12 @@ export class StudioEngine {
       audTrim: this.audTrim,
       audName: this.audName,
       paperBg: this.paperBg,
+      thumbFrameIdx: this.thumbFrameIdx,
+      frameGroups: this.frameGroups,
       frames: this.frames,
     });
-    const thumb = makeFrameThumb(this.frames[0], this.drawFrame, this.W, this.H, this.paperBg);
+    const thumbIdx = clamp(this.thumbFrameIdx, 0, Math.max(0, this.frames.length - 1));
+    const thumb = makeFrameThumb(this.frames[thumbIdx] || this.frames[0], this.drawFrame, this.W, this.H, this.paperBg);
     const ok = await saveProjectToIDB(ser, thumb, this.audBlob, this.audName, this.extraTracks);
     this.saveStatus = ok ? 'saved' : 'unsaved';
     if (ok) {
@@ -8293,6 +8762,9 @@ export class StudioEngine {
     this.floatSel = null;
     this.soloLi = null;
     this.playbackRange = null;
+    this.addFrameDragMode = false;
+    this.dragAddSession = null;
+    this.groupRepeatTracker = null;
     this.rigOverlay = null;
     this.rigDragJoint = null;
     this.curveAnchors = [];
@@ -8338,11 +8810,14 @@ export class StudioEngine {
     this.audStartFrame = d.audStartFrame || 1;
     this.audVol = d.audVol == null ? 1 : d.audVol;
     this.audTrim = d.audTrim || 0;
+    this.frameGroups = Array.isArray(d.frameGroups) ? d.frameGroups.map((g) => ({ ...g })) : [];
     this.frames = await deserializeFrames(d.frames, this.W, this.H, d.refs, (broken) => {
       this.toast(`Warning: ${broken} bitmap${broken > 1 ? 's' : ''} failed to decode while loading`);
     });
+    this.thumbFrameIdx = clamp(d.thumbFrameIdx || 0, 0, Math.max(0, this.frames.length - 1));
     this.fi = clamp(d.fi || 0, 0, this.frames.length - 1);
     this.li = clamp(d.li || 0, 0, this.curF().layers.length - 1);
+    this.pruneUnusedFrameGroups();
     this.render();
     this.emit();
   }
@@ -8396,6 +8871,8 @@ export class StudioEngine {
     releaseCharScratch();
     this.projId = makeUniqueProjId();
     this.projName = name;
+    this.thumbFrameIdx = 0;
+    this.frameGroups = [];
     this.frames = [
       {
         layers: [makeCanvas(this.W, this.H), makeCanvas(this.W, this.H)],
@@ -9423,6 +9900,13 @@ export class StudioEngine {
       fx: null,
     });
 
+    const jumpToCmdFrame = (frameOpt?: number) => {
+      if (frameOpt == null || !Number.isFinite(frameOpt)) return;
+      const idx = clamp(Math.round(frameOpt) - 1, 0, this.frames.length - 1);
+      this.fi = idx;
+      this.li = clamp(this.li, 0, this.curF().layers.length - 1);
+    };
+
     try {
       for (const cmd of commands) {
         switch (cmd.op) {
@@ -9558,6 +10042,7 @@ export class StudioEngine {
           }
 
           case 'draw_shape': {
+            jumpToCmdFrame(cmd.frame);
             let a: Point;
             let b: Point;
             if (cmd.x1 != null && cmd.y1 != null && cmd.x2 != null && cmd.y2 != null) {
@@ -9618,6 +10103,7 @@ export class StudioEngine {
           }
 
           case 'draw_stroke': {
+            jumpToCmdFrame(cmd.frame);
             const pts = cmd.points.map(([x, y]) => ({ x, y }));
             if (pts.length >= 2) {
               const tmp = makeCanvas(this.W, this.H);
@@ -9665,6 +10151,7 @@ export class StudioEngine {
           }
 
           case 'add_text': {
+            jumpToCmdFrame(cmd.frame);
             const spec: TextSpec = {
               text: cmd.text,
               fontSize: clamp(Math.round(cmd.fontSize ?? 40), 10, 220),
@@ -9698,6 +10185,7 @@ export class StudioEngine {
           }
 
           case 'add_bubble': {
+            jumpToCmdFrame(cmd.frame);
             const spec: SpeechBubbleSpec = {
               text: cmd.text,
               style: cmd.style || 'speech',
@@ -9721,6 +10209,7 @@ export class StudioEngine {
           }
 
           case 'edit_object': {
+            jumpToCmdFrame(cmd.frame);
             const layerIdx = resolveLayerIdx(cmd.layer);
             const L = this.curF().layers[layerIdx];
             const node = resolveObjectInLayer(L, cmd.target);
@@ -9799,6 +10288,7 @@ export class StudioEngine {
           }
 
           case 'delete_object': {
+            jumpToCmdFrame(cmd.frame);
             const layerIdx = resolveLayerIdx(cmd.layer);
             const L = this.curF().layers[layerIdx];
             const node = resolveObjectInLayer(L, cmd.target);
@@ -9814,6 +10304,7 @@ export class StudioEngine {
           }
 
           case 'tween_object': {
+            jumpToCmdFrame(cmd.frame);
             const layerIdx = resolveLayerIdx(cmd.layer);
             const startFi = this.fi;
             const L = this.curF().layers[layerIdx];
@@ -9897,6 +10388,7 @@ export class StudioEngine {
           }
 
           case 'place_character': {
+            jumpToCmdFrame(cmd.frame);
             const look = resolveLook(cmd.preset, cmd.look);
             let pose: CharacterPose = Object.assign({}, POSE0);
             if (typeof cmd.pose === 'string') {
@@ -9927,6 +10419,7 @@ export class StudioEngine {
           }
 
           case 'walk_character': {
+            jumpToCmdFrame(cmd.frame);
             const look = resolveLook(cmd.preset, cmd.look);
             const x1 = cmd.x1 ?? this.W * 0.2;
             const x2 = cmd.x2 ?? this.W * 0.8;

@@ -67,6 +67,7 @@ export type AiCommand =
     }
   | {
       op: 'draw_shape';
+      frame?: number;
       shape: AiShapeKind;
       x?: number;
       y?: number;
@@ -89,6 +90,7 @@ export type AiCommand =
     }
   | {
       op: 'draw_stroke';
+      frame?: number;
       points: [number, number][];
       color?: string;
       size?: number;
@@ -104,6 +106,7 @@ export type AiCommand =
     }
   | {
       op: 'add_text';
+      frame?: number;
       text: string;
       x?: number;
       y?: number;
@@ -121,6 +124,7 @@ export type AiCommand =
     }
   | {
       op: 'add_bubble';
+      frame?: number;
       text: string;
       style?: 'speech' | 'thought' | 'shout' | 'caption';
       tail?: 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
@@ -135,6 +139,7 @@ export type AiCommand =
     }
   | {
       op: 'edit_object';
+      frame?: number;
       target: string | number;
       layer?: number | string;
       x?: number;
@@ -159,11 +164,13 @@ export type AiCommand =
     }
   | {
       op: 'delete_object';
+      frame?: number;
       target: string | number;
       layer?: number | string;
     }
   | {
       op: 'tween_object';
+      frame?: number;
       target?: string | number;
       layer?: number | string;
       frames: number;
@@ -184,6 +191,7 @@ export type AiCommand =
     }
   | {
       op: 'place_character';
+      frame?: number;
       preset?: string;
       look?: Partial<CharacterLook>;
       pose?: string | Partial<CharacterPose>;
@@ -195,6 +203,7 @@ export type AiCommand =
     }
   | {
       op: 'walk_character';
+      frame?: number;
       preset?: string;
       look?: Partial<CharacterLook>;
       x1?: number;
@@ -505,6 +514,7 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
     if (obj.color != null && !color) warnings.push(`Step #${index + 1}: Ignored invalid hex color "${String(obj.color)}".`);
     return {
       op: 'draw_shape',
+      frame: numOpt(obj.frame),
       shape,
       x: numOpt(obj.x),
       y: numOpt(obj.y),
@@ -535,6 +545,7 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
     }
     return {
       op: 'draw_stroke',
+      frame: numOpt(obj.frame),
       points: pts,
       color: normalizeHexOpt(obj.color),
       size: numOpt(obj.size) ?? numOpt(obj.strokeWidth),
@@ -558,6 +569,7 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
     }
     return {
       op: 'add_text',
+      frame: numOpt(obj.frame),
       text,
       x: numOpt(obj.x),
       y: numOpt(obj.y),
@@ -583,6 +595,7 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
     }
     return {
       op: 'add_bubble',
+      frame: numOpt(obj.frame),
       text,
       style:
         obj.style === 'thought' || obj.style === 'shout' || obj.style === 'caption' || obj.style === 'speech'
@@ -611,6 +624,7 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
     }
     return {
       op: 'edit_object',
+      frame: numOpt(obj.frame),
       target,
       layer: typeof obj.layer === 'string' || typeof obj.layer === 'number' ? obj.layer : undefined,
       x: numOpt(obj.x),
@@ -646,6 +660,7 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
     }
     return {
       op: 'delete_object',
+      frame: numOpt(obj.frame),
       target,
       layer: typeof obj.layer === 'string' || typeof obj.layer === 'number' ? obj.layer : undefined,
     };
@@ -665,6 +680,7 @@ function normalizeCommand(raw: unknown, index: number, errors: string[], warning
     const toObj = toRaw as Record<string, unknown>;
     return {
       op: 'tween_object',
+      frame: numOpt(obj.frame),
       target: typeof obj.target === 'string' || typeof obj.target === 'number' ? obj.target : 'last',
       layer: typeof obj.layer === 'string' || typeof obj.layer === 'number' ? obj.layer : undefined,
       frames,
@@ -1010,9 +1026,14 @@ Top level:
 Conventions & Critical Rules:
 - Coordinates: \`x\` in \`0..${engine.W}\`, \`y\` in \`0..${engine.H}\` (center is \`${Math.round(engine.W / 2)}, ${Math.round(engine.H / 2)}\`).
 - Frame numbers and layer indices are **1-based** (\`frame: 1\` is the first frame).
-- **Multi-layer rule (important!)**: Put static scenery/backgrounds on Layer 1 (\`Ground\`), then call \`add_layer\` (\`"allFrames": true\`) for characters or foreground moving elements so backgrounds remain visible during walks/tweens.
-- **Timeline rule (important!)**: \`tween_object\` and \`walk_character\` **automatically create and advance frames** (\`frames\` steps forward from the current frame). Do NOT pre-create empty frames with \`add_frame\` before calling \`tween_object\` or \`walk_character\`. Use \`set_hold\` for pauses instead of adding lots of empty frames.
-- Give created shapes/strokes/text a clear \`"name"\` so later \`tween_object\` / \`edit_object\` steps can target them by name (always pass \`"target"\` in \`tween_object\`!).
+- **Scene Quality & Staging (important!)**:
+  1. In \`scene\` mode, start with \`set_canvas\` (choosing \`paperBg\` that contrasts well with your subject, e.g. \`slate\` for night/space/neon, \`cream\` for warm cartoons, \`white\` for bright outdoor scenes) and \`select_frame: 1\`, \`clear_frame: 1\`.
+  2. Put static scenery (sky backdrop rectangle, ground strip, hills, clouds, stars) on Layer 1 (\`Ground\`). Note: background shapes must cover their area with clean solid \`fill: true\` colors and stay stationary unless the camera moves.
+  3. Call \`add_layer\` (\`"allFrames": true\`) BEFORE placing characters or animated foreground props so the scenery remains cleanly visible behind every frame!
+  4. Use crisp silhouettes: closed polygons (\`draw_stroke\` with \`"closed": true, "fill": true\`), solid shapes (\`draw_shape\`), or built-in animated characters (\`place_character\` / \`walk_character\`). Give shapes clean contrast & outlines (\`strokeWidth: 3..4\`). Keep total scene commands focused and cohesive (~8–20 commands across \`10..24\` frames).
+- **CRITICAL Parallel Timing Rule**: \`tween_object\` and \`walk_character\` **automatically create frames and advance the active frame cursor to the end of the tween**. Whenever you draw/tween a **second** simultaneous object on the same beat, you MUST pass \`"frame": 1\` (or call \`select_frame: 1\`) so it animates alongside the first object instead of starting after it!
+- For multi-part vehicles/items (e.g., car body + 2 wheels), give every part the same \`frame\`, \`frames\`, \`ease\`, and \`dx\`/\`dy\` offsets so they move together as one solid unit.
+- Give created shapes/strokes/text a unique \`"name"\` so \`tween_object\` / \`edit_object\` can target them reliably.
 - \`alpha\` is \`0..1\`. Colors are 6-digit hex like \`"#e8472f"\`.
 
 Available \`op\` commands:
@@ -1020,19 +1041,19 @@ Available \`op\` commands:
 2. \`{ "op": "select_frame", "frame": 1 }\`
 3. \`{ "op": "add_frame", "count": 1, "duplicate": false, "hold": 1 }\` (use \`duplicate: true\` when continuing a scene into the next beat, or \`duplicate: false\` when cutting to a brand-new setting)
 4. \`{ "op": "delete_frame", "frame": 1 }\` | \`{ "op": "clear_frame", "frame": 1 }\` | \`{ "op": "set_hold", "frame": 1, "hold": 6 }\`
-5. \`{ "op": "add_layer", "name": "Character", "allFrames": true }\` | \`{ "op": "select_layer", "layer": 2 }\` (or layer name) | \`{ "op": "set_layer", "name": "Sky", "opacity": 80, "blendMode": "source-over|multiply|screen|overlay|darken|lighten", "visible": true }\`
-6. \`{ "op": "draw_shape", "shape": "rect|ellipse|line", "x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H / 2)}, "w": 120, "h": 120, "color": "#1b1f2a", "fill": true, "fillColor": "#e8472f", "stroke": true, "strokeWidth": 4, "rotDeg": 0, "alpha": 1, "name": "Ball" }\` (or \`x1,y1,x2,y2\` for lines)
-7. \`{ "op": "draw_stroke", "points": [[100,${Math.round(engine.H * 0.74)}],[${Math.round(engine.W * 0.31)},${Math.round(engine.H * 0.6)}],[${Math.round(engine.W * 0.52)},${Math.round(engine.H * 0.74)}]], "color": "#2d6cdf", "size": 6, "brush": "round|pencil|soft|chalk|chisel|calli", "closed": false, "fill": false, "fillColor": "#ffffff", "outlineColor": "#1b1f2a", "outlineWidth": 3, "name": "Hill" }\`
-8. \`{ "op": "add_text", "text": "HELLO", "x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H * 0.28)}, "fontSize": 52, "bold": true, "italic": false, "align": "center", "color": "#ffffff", "outlineColor": "#1b1f2a", "outlineWidth": 5, "name": "Title" }\`
-9. \`{ "op": "add_bubble", "text": "Whoa!", "style": "speech|thought|shout|caption", "tail": "bottom-left|bottom-right|top-left|top-right", "x": ${Math.round(engine.W * 0.56)}, "y": ${Math.round(engine.H * 0.33)}, "fontSize": 22, "name": "Bubble1" }\`
-10. \`{ "op": "edit_object", "target": "Ball", "dx": 20, "dy": -10, "w": 140, "h": 140, "rotDeg": 15, "alpha": 0.9, "color": "#...", "fillColor": "#...", "zOrder": "front|forward|backward|back" }\`
-11. \`{ "op": "delete_object", "target": "Ball" }\`
-12. \`{ "op": "tween_object", "target": "Ball", "frames": 12, "to": { "x": ${Math.round(engine.W * 0.8)}, "y": ${Math.round(engine.H * 0.78)}, "rotDeg": 360, "sx": 1.15, "sy": 0.85, "alpha": 1 }, "ease": "linear|inout|in|out|back|bounce|elastic", "arc": true }\` (or \`arc: {"x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H * 0.16)}}\`)
-13. \`{ "op": "place_character", "preset": "${charList}", "pose": "${poseList}", "x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H * 0.85)}, "scale": 0.95, "prop": "${propList}" }\` (Note: \`place_character\` places on the CURRENT frame only; if cutting to a new frame, call \`add_frame\` with \`duplicate: false\` or \`duplicate: true\` without extra characters)
-14. \`{ "op": "walk_character", "preset": "Alex", "x1": ${Math.round(engine.W * 0.16)}, "x2": ${Math.round(engine.W * 0.82)}, "y": ${Math.round(engine.H * 0.85)}, "scale": 0.95, "frames": 18, "run": false }\` (automatically draws each walk frame onto the active layer)
+5. \`{ "op": "add_layer", "name": "Action", "allFrames": true }\` | \`{ "op": "select_layer", "layer": 2 }\` (or layer name) | \`{ "op": "set_layer", "name": "Sky", "opacity": 80, "blendMode": "source-over|multiply|screen|overlay|darken|lighten", "visible": true }\`
+6. \`{ "op": "draw_shape", "frame": 1, "shape": "rect|ellipse|line", "x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H / 2)}, "w": 120, "h": 120, "color": "#1b1f2a", "fill": true, "fillColor": "#e8472f", "stroke": true, "strokeWidth": 4, "rotDeg": 0, "alpha": 1, "name": "Ball" }\` (or \`x1,y1,x2,y2\` for lines)
+7. \`{ "op": "draw_stroke", "frame": 1, "points": [[100,${Math.round(engine.H * 0.74)}],[${Math.round(engine.W * 0.31)},${Math.round(engine.H * 0.6)}],[${Math.round(engine.W * 0.52)},${Math.round(engine.H * 0.74)}]], "color": "#2d6cdf", "size": 6, "brush": "round|pencil|soft|chalk|chisel|calli", "closed": false, "fill": false, "fillColor": "#ffffff", "outlineColor": "#1b1f2a", "outlineWidth": 3, "name": "Hill" }\`
+8. \`{ "op": "add_text", "frame": 1, "text": "HELLO", "x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H * 0.28)}, "fontSize": 52, "bold": true, "italic": false, "align": "center", "color": "#ffffff", "outlineColor": "#1b1f2a", "outlineWidth": 5, "name": "Title" }\`
+9. \`{ "op": "add_bubble", "frame": 1, "text": "Whoa!", "style": "speech|thought|shout|caption", "tail": "bottom-left|bottom-right|top-left|top-right", "x": ${Math.round(engine.W * 0.56)}, "y": ${Math.round(engine.H * 0.33)}, "fontSize": 22, "name": "Bubble1" }\`
+10. \`{ "op": "edit_object", "frame": 1, "target": "Ball", "dx": 20, "dy": -10, "w": 140, "h": 140, "rotDeg": 15, "alpha": 0.9, "color": "#...", "fillColor": "#...", "zOrder": "front|forward|backward|back" }\`
+11. \`{ "op": "delete_object", "frame": 1, "target": "Ball" }\`
+12. \`{ "op": "tween_object", "frame": 1, "target": "Ball", "frames": 12, "to": { "x": ${Math.round(engine.W * 0.8)}, "y": ${Math.round(engine.H * 0.78)}, "rotDeg": 360, "sx": 1.15, "sy": 0.85, "alpha": 1 }, "ease": "linear|inout|in|out|back|bounce|elastic", "arc": true }\` (or \`arc: {"x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H * 0.16)}}\`)
+13. \`{ "op": "place_character", "frame": 1, "preset": "${charList}", "pose": "${poseList}", "x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H * 0.85)}, "scale": 0.95, "prop": "${propList}" }\` (Note: \`place_character\` places on that frame only; combine with \`tween_object\` to animate a character smoothly across frames, or \`walk_character\` for full leg-stride walk cycles)
+14. \`{ "op": "walk_character", "frame": 1, "preset": "Alex", "x1": ${Math.round(engine.W * 0.16)}, "x2": ${Math.round(engine.W * 0.82)}, "y": ${Math.round(engine.H * 0.85)}, "scale": 0.95, "frames": 16, "run": false }\`
 15. \`{ "op": "run_script", "fps": 12, "background": "nightroom|blank", "replaceAll": false, "preset": "Maya", "actions": [{"do":"enter","to":"table"},{"do":"say","text":"Hi!","emotion":"happy","gesture":"hands"}] }\`
-16. \`{ "op": "set_camera", "frame": 1, "x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H / 2)}, "z": 1.25, "ease": "inout" }\` (\`x,y\` is the camera focal center; canvas center is \`${Math.round(engine.W / 2)}, ${Math.round(engine.H / 2)}\`, \`z\` zoom \`0.5..3\`. Set a neutral key \`z: 1\` on an earlier frame before zooming!)
-17. \`{ "op": "set_fx", "frame": 1, "bri": 100, "con": 105, "sat": 120, "hue": 0, "blur": 0, "fxOpacity": 100, "zoom": 100, "inv": false }\` (neutral defaults: bri/con/sat/fxOpacity/zoom = 100)
+16. \`{ "op": "set_camera", "frame": 1, "x": ${Math.round(engine.W / 2)}, "y": ${Math.round(engine.H / 2)}, "z": 1.25, "ease": "inout" }\` (Always set a neutral key \`z: 1\` on Frame 1 before zooming later!)
+17. \`{ "op": "set_fx", "frame": 1, "bri": 100, "con": 105, "sat": 120, "hue": 0, "blur": 0, "fxOpacity": 100, "zoom": 100, "inv": false }\`
 18. \`{ "op": "add_sfx", "frame": 1, "sfxId": "${sfxList}" }\`
 
 ### User Request
