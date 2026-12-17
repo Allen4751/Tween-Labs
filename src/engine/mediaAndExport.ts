@@ -120,11 +120,44 @@ export async function shrinkAudioBlob(blob: Blob): Promise<Blob> {
   }
 }
 
-export async function decodeAudioAndPeaks(blob: Blob, bins = 400): Promise<{ buf: AudioBuffer | null; peaks: Float32Array | null }> {
+export function analyzeAudioEnvelope(dec: AudioBuffer, samplesPerSec = 240): Float32Array {
+  const dur = dec.duration || 0;
+  const sr = dec.sampleRate || 44100;
+  const totalBins = Math.max(1, Math.ceil(dur * samplesPerSec));
+  const env = new Float32Array(totalBins);
+  const numCh = Math.max(1, dec.numberOfChannels);
+  const channels: Float32Array[] = [];
+  for (let c = 0; c < numCh; c++) channels.push(dec.getChannelData(c));
+  const chLen = channels[0]?.length || 0;
+  if (!chLen) return env;
+  const samplesPerBin = Math.max(1, sr / samplesPerSec);
+  for (let i = 0; i < totalBins; i++) {
+    const start = Math.floor(i * samplesPerBin);
+    const end = Math.min(chLen, Math.max(start + 1, Math.floor((i + 1) * samplesPerBin)));
+    let peak = 0;
+    // Stride large bins cleanly for O(1)-bounded fast scanning while capturing loud peaks
+    const stride = Math.max(1, Math.floor((end - start) / 48));
+    for (let c = 0; c < numCh; c++) {
+      const ch = channels[c];
+      for (let k = start; k < end; k += stride) {
+        const v = Math.abs(ch[k]);
+        if (v > peak) peak = v;
+      }
+    }
+    env[i] = Math.min(1, peak);
+  }
+  return env;
+}
+
+export async function decodeAudioAndPeaks(
+  blob: Blob,
+  bins = 400,
+  envelopeRate = 240,
+): Promise<{ buf: AudioBuffer | null; peaks: Float32Array | null; envelope: Float32Array | null; envelopeRate: number }> {
   const Ctx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  if (!Ctx) return { buf: null, peaks: null };
+  if (!Ctx) return { buf: null, peaks: null, envelope: null, envelopeRate };
   const cx = new Ctx();
   try {
     const dec = await cx.decodeAudioData(await blob.arrayBuffer());
@@ -140,12 +173,130 @@ export async function decodeAudioAndPeaks(blob: Blob, bins = 400): Promise<{ buf
       }
       pk[i] = m;
     }
-    return { buf: dec, peaks: pk };
+    const envelope = analyzeAudioEnvelope(dec, envelopeRate);
+    return { buf: dec, peaks: pk, envelope, envelopeRate };
   } catch {
-    return { buf: null, peaks: null };
+    return { buf: null, peaks: null, envelope: null, envelopeRate };
   } finally {
     cx.close().catch(() => {});
   }
+}
+
+export async function decodeBlobEnvelope(
+  blob: Blob,
+  envelopeRate = 240,
+): Promise<{ duration: number; envelope: Float32Array | null; envelopeRate: number }> {
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  if (!Ctx) return { duration: 0, envelope: null, envelopeRate };
+  const cx = new Ctx();
+  try {
+    const dec = await cx.decodeAudioData(await blob.arrayBuffer());
+    return {
+      duration: dec.duration || 0,
+      envelope: analyzeAudioEnvelope(dec, envelopeRate),
+      envelopeRate,
+    };
+  } catch {
+    return { duration: 0, envelope: null, envelopeRate };
+  } finally {
+    cx.close().catch(() => {});
+  }
+}
+
+function sampleEnvelopePeak(
+  env: Float32Array,
+  rate: number,
+  duration: number,
+  t0Sec: number,
+  t1Sec: number,
+): number {
+  const lo = Math.max(0, t0Sec);
+  const hi = Math.min(duration, t1Sec);
+  if (hi <= lo || env.length === 0) return 0;
+  const i0 = Math.max(0, Math.min(env.length - 1, Math.floor(lo * rate)));
+  const i1 = Math.max(i0, Math.min(env.length - 1, Math.floor(hi * rate)));
+  let peak = 0;
+  for (let i = i0; i <= i1; i++) {
+    if (env[i] > peak) peak = env[i];
+  }
+  return peak;
+}
+
+export function buildFrameWaveformData(opts: {
+  frames: FrameData[];
+  fps: number;
+  samplesPerFrame: number;
+  mainEnvelope: Float32Array | null;
+  mainEnvelopeRate: number;
+  mainDuration: number;
+  mainVol: number;
+  mainStartFrame: number;
+  mainTrim: number;
+  extraTracks: AudioTrackClip[];
+}): Float32Array {
+  const {
+    frames,
+    fps,
+    samplesPerFrame,
+    mainEnvelope,
+    mainEnvelopeRate,
+    mainDuration,
+    mainVol,
+    mainStartFrame,
+    mainTrim,
+    extraTracks,
+  } = opts;
+  const safeFps = Math.max(1, fps);
+  const out = new Float32Array(frames.length * samplesPerFrame);
+  const hasMain = !!mainEnvelope && mainEnvelope.length > 0 && mainDuration > 0 && mainVol > 0.001;
+  const activeExtras = extraTracks.filter(
+    (tr) => tr.envelope && tr.envelope.length > 0 && (tr.duration || 0) > 0 && tr.vol > 0.001,
+  );
+  if (!hasMain && activeExtras.length === 0) return out;
+
+  const mainStartSec = (mainStartFrame - 1) / safeFps;
+  let tickAcc = 0;
+
+  for (let fi = 0; fi < frames.length; fi++) {
+    const hold = frames[fi]?.hold || 1;
+    const animF0 = tickAcc / safeFps;
+    const animF1 = (tickAcc + hold) / safeFps;
+    tickAcc += hold;
+    const span = animF1 - animF0;
+
+    for (let s = 0; s < samplesPerFrame; s++) {
+      const a0 = animF0 + (s / samplesPerFrame) * span;
+      const a1 = animF0 + ((s + 1) / samplesPerFrame) * span;
+      let amp = 0;
+
+      if (hasMain && mainEnvelope) {
+        const m0 = a0 - mainStartSec + mainTrim;
+        const m1 = a1 - mainStartSec + mainTrim;
+        if (m1 > 0 && m0 < mainDuration) {
+          amp = Math.max(amp, sampleEnvelopePeak(mainEnvelope, mainEnvelopeRate, mainDuration, m0, m1) * mainVol);
+        }
+      }
+
+      for (let ti = 0; ti < activeExtras.length; ti++) {
+        const tr = activeExtras[ti];
+        const dur = tr.duration || 0;
+        const maxEnd = Math.max(tr.trim, dur - (tr.trimEnd || 0));
+        const e0 = Math.max(tr.trim, a0 - tr.offset + tr.trim);
+        const e1 = Math.min(maxEnd, a1 - tr.offset + tr.trim);
+        if (e1 > e0 && tr.envelope) {
+          amp = Math.max(
+            amp,
+            sampleEnvelopePeak(tr.envelope, tr.envelopeRate || 240, dur, e0, e1) * tr.vol,
+          );
+        }
+      }
+
+      out[fi * samplesPerFrame + s] = Math.min(1, amp);
+    }
+  }
+  return out;
 }
 
 export function computeVisemes(

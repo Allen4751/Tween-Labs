@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Layers, Loader2, WifiOff } from 'lucide-react';
+import { Layers, Loader2, SlidersHorizontal, WifiOff } from 'lucide-react';
 import { StudioEngine } from './engine/studioEngine';
 import type { Point, ThemeMode, VideoImportInfo } from './types/studio';
 import { useOnlineStatus } from './hooks/usePWAInstall';
@@ -14,7 +14,7 @@ import { installGlobalWheelScroll } from './utils/wheelScroll';
 import { TopBar } from './components/TopBar';
 import { ToolRail } from './components/ToolRail';
 import { CanvasStage } from './components/CanvasStage';
-import { RightInspector } from './components/RightInspector';
+import { RightInspector, type InspectorTab } from './components/RightInspector';
 import { TimelineDock, type ActiveDrawer } from './components/TimelineDock';
 import { LipSyncDrawer, MultiAudioDrawer, SoundDrawer } from './components/panels/SoundAndAudioDrawers';
 import { CameraDrawer, FxDrawer, LoopTweenDrawer, TemplatesDrawer } from './components/panels/AnimationToolDrawers';
@@ -58,7 +58,12 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [desktopModalOpen, setDesktopModalOpen] = useState(false);
   const [clearAllOpen, setClearAllOpen] = useState(false);
-  const [mobileInspector, setMobileInspector] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 768 ? 'split' : 'layers'
+  );
   const [textModalPos, setTextModalPos] = useState<Point | null>(null);
   const [bubbleModalPos, setBubbleModalPos] = useState<Point | null>(null);
   const [videoPrompt, setVideoPrompt] = useState<{
@@ -236,13 +241,20 @@ export default function App() {
   }, [engine]);
 
   useEffect(() => {
-    if (!mobileInspector) return;
+    if (!inspectorOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobileInspector(false);
+      if (e.key === 'Escape' && typeof window !== 'undefined' && window.innerWidth < 768) {
+        setInspectorOpen(false);
+      }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [mobileInspector]);
+  }, [inspectorOpen]);
+
+  const openInspectorTab = (tab: InspectorTab) => {
+    setInspectorTab(tab);
+    setInspectorOpen(true);
+  };
 
   return (
     <div className="h-[100dvh] w-screen flex flex-col bg-slate-50 dark:bg-[#141519] text-slate-900 dark:text-slate-100 overflow-hidden">
@@ -262,33 +274,62 @@ export default function App() {
       <main className="flex-1 min-h-0 flex relative overflow-hidden">
         <ToolRail engine={engine} snap={snap} />
 
-        <CanvasStage engine={engine} snap={snap} />
+        <CanvasStage
+          engine={engine}
+          snap={snap}
+          inspectorOpen={inspectorOpen}
+          onOpenInspectorProps={() => openInspectorTab(typeof window !== 'undefined' && window.innerWidth >= 768 ? 'split' : 'properties')}
+        />
 
-        {/* Desktop Right Inspector */}
-        <div className="hidden md:flex">
-          <RightInspector engine={engine} snap={snap} />
-        </div>
-
-        {/* Compact Viewport Inspector Drawer Toggle */}
-        <button
-          type="button"
-          onClick={() => setMobileInspector((v) => !v)}
-          title="Layers & Properties"
-          className="md:hidden absolute right-2.5 bottom-2.5 z-20 inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-slate-700/80 shadow-md backdrop-blur-md text-xs font-semibold cursor-pointer"
-        >
-          <Layers className="w-3.5 h-3.5 text-[#e8472f]" />
-          <span>Layers</span>
-        </button>
-
-        {mobileInspector && (
-          <div className="md:hidden fixed inset-0 z-40 flex justify-end">
-            <div
-              className="absolute inset-0 bg-black/45 backdrop-blur-[1px]"
-              onClick={() => setMobileInspector(false)}
+        {/* Desktop (md+) In-Flow Closeable Inspector */}
+        {inspectorOpen && (
+          <div className="hidden md:flex h-full shrink-0">
+            <RightInspector
+              engine={engine}
+              snap={snap}
+              activeTab={inspectorTab}
+              onChangeTab={setInspectorTab}
+              onClose={() => setInspectorOpen(false)}
             />
-            <div className="relative z-10 h-full flex shadow-2xl">
-              <RightInspector engine={engine} snap={snap} onClose={() => setMobileInspector(false)} />
-            </div>
+          </div>
+        )}
+
+        {/* Compact (< md) Non-Blocking Slide-Over Inspector (no backdrop blocking other tabs) */}
+        {inspectorOpen && (
+          <div className="md:hidden absolute right-0 top-0 bottom-0 z-20 flex shadow-2xl pointer-events-auto">
+            <RightInspector
+              engine={engine}
+              snap={snap}
+              activeTab={inspectorTab === 'split' ? 'properties' : inspectorTab}
+              onChangeTab={setInspectorTab}
+              onClose={() => setInspectorOpen(false)}
+            />
+          </div>
+        )}
+
+        {/* Non-Blocking Reopen Controls when Inspector is closed */}
+        {!inspectorOpen && (
+          <div className="absolute right-2.5 bottom-2.5 z-20 flex items-center gap-1.5">
+            {snap.hasSelection && (
+              <button
+                type="button"
+                onClick={() => openInspectorTab('properties')}
+                title="Open Object Properties"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/95 dark:bg-[#1c1e24]/95 border border-[#e8472f]/40 shadow-md backdrop-blur-md text-xs font-semibold text-[#e8472f] cursor-pointer hover:bg-[#e8472f]/10 transition"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Properties</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => openInspectorTab('layers')}
+              title="Open Layers"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-slate-700/80 shadow-md backdrop-blur-md text-xs font-semibold cursor-pointer hover:border-slate-300 dark:hover:border-slate-600 transition"
+            >
+              <Layers className="w-3.5 h-3.5 text-[#e8472f]" />
+              <span>Layers</span>
+            </button>
           </div>
         )}
       </main>

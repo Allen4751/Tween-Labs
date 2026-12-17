@@ -33,6 +33,13 @@ export type PaperBgMode = 'white' | 'cream' | 'slate' | 'checker';
 
 export type GridMode = 'off' | 'grid' | 'thirds';
 
+export type WaveformStyle = 'bars' | 'line' | 'mirrored';
+
+export interface PlaybackRange {
+  startFrame: number;
+  endFrame: number;
+}
+
 export type ThemeMode = 'dark' | 'light';
 
 export interface ExportProgressState {
@@ -223,6 +230,9 @@ export interface AudioTrackClip {
   offset: number;
   trim: number;
   trimEnd: number;
+  duration?: number;
+  envelope?: Float32Array | null;
+  envelopeRate?: number;
   _delayTimer?: ReturnType<typeof setTimeout> | null;
   _endTimer?: ReturnType<typeof setTimeout> | null;
 }
@@ -428,6 +438,9 @@ export interface EngineSnapshot {
   layerBlendMode: LayerBlendMode;
   loopIn: number | null;
   loopOut: number | null;
+  playbackRange: PlaybackRange | null;
+  waveformStyle: WaveformStyle;
+  audioAnalysisVersion: number;
   audioScrubOn: boolean;
   motionArcOn: boolean;
   curveAnchorCount: number;

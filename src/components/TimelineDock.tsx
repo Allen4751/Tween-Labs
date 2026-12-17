@@ -34,8 +34,11 @@ import {
   Volume2,
   VolumeX,
   Wand2,
+  X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
-import type { EngineSnapshot, FrameData } from '../types/studio';
+import type { EngineSnapshot, FrameData, WaveformStyle } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
 
 export type ActiveDrawer =
@@ -60,6 +63,17 @@ interface TimelineDockProps {
   activeDrawer: ActiveDrawer;
   onToggleDrawer: (d: ActiveDrawer) => void;
 }
+
+const COL_GAP = 6;
+const COL_WIDTHS = [64, 80, 96, 116, 140];
+const SAMPLES_PER_FRAME = 16;
+const WAVE_ROW_HEIGHT = 36;
+
+const WAVE_STYLES: { id: WaveformStyle; label: string }[] = [
+  { id: 'bars', label: 'Bars' },
+  { id: 'line', label: 'Line' },
+  { id: 'mirrored', label: 'Mirror' },
+];
 
 const FrameThumb: React.FC<{
   engine: StudioEngine;
@@ -96,16 +110,26 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
 }) => {
   const waveRef = useRef<HTMLCanvasElement>(null);
   const mobileWaveRef = useRef<HTMLCanvasElement>(null);
+  const timelineWaveRef = useRef<HTMLCanvasElement>(null);
+  const trackWrapRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
   const audInputRef = useRef<HTMLInputElement>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
   const frameMenuRef = useRef<HTMLDivElement>(null);
   const row3MenuRef = useRef<HTMLDivElement>(null);
+
   const [ctxMenu, setCtxMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const [frameMenuOpen, setFrameMenuOpen] = useState(false);
   const [row3Menu, setRow3Menu] = useState<'audio' | 'fx' | 'cast' | null>(null);
   const [bulkHold, setBulkHold] = useState(2);
   const [showXSheet, setShowXSheet] = useState(false);
+  const [colWidthIdx, setColWidthIdx] = useState(2); // 96px default
+  const [dragHandle, setDragHandle] = useState<'start' | 'end' | null>(null);
+  const waveScrubbingRef = useRef(false);
+
+  const colW = COL_WIDTHS[colWidthIdx] ?? 96;
+  const colPitch = colW + COL_GAP;
+  const trackW = Math.max(0, snap.frameCount * colPitch - (snap.frameCount > 0 ? COL_GAP : 0));
 
   useEffect(() => {
     const target =
@@ -115,7 +139,9 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     engine.setWaveCanvas(target);
   }, [engine, snap.hasAudio, row3Menu]);
 
+  // Auto-scroll timeline to active frame without interrupting range dragging
   useEffect(() => {
+    if (dragHandle) return;
     const strip = stripRef.current;
     if (!strip) return;
     const behavior: ScrollBehavior = snap.playing ? 'auto' : 'smooth';
@@ -141,7 +167,187 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         strip.scrollTo({ left: nextLeft, behavior });
       }
     }
-  }, [snap.frameIndex, snap.frameCount, snap.playing]);
+  }, [snap.frameIndex, snap.frameCount, snap.playing, colW, dragHandle]);
+
+  // Render pre-analyzed frame-aligned audio waveform canvas under frame thumbnails
+  useEffect(() => {
+    const cv = timelineWaveRef.current;
+    if (!cv || trackW <= 0) return;
+
+    const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+    const pw = Math.max(1, Math.round(trackW * dpr));
+    const ph = Math.max(1, Math.round(WAVE_ROW_HEIGHT * dpr));
+    if (cv.width !== pw || cv.height !== ph) {
+      cv.width = pw;
+      cv.height = ph;
+    }
+
+    const g = cv.getContext('2d');
+    if (!g) return;
+    g.save();
+    g.scale(dpr, dpr);
+    g.clearRect(0, 0, trackW, WAVE_ROW_HEIGHT);
+
+    const hasAnyAudio = snap.hasAudio || snap.extraTracks.length > 0;
+    const waveData = engine.getTimelineWaveformData(SAMPLES_PER_FRAME);
+    const range = snap.playbackRange;
+    const style = snap.waveformStyle;
+    const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+
+    // Frame column backgrounds & subtle vertical column dividers
+    for (let i = 0; i < snap.frameCount; i++) {
+      const colX = i * colPitch;
+      const isActive = i === snap.frameIndex;
+      const inRange = !range || (i >= range.startFrame && i <= range.endFrame);
+
+      if (isActive) {
+        g.fillStyle = isDark ? 'rgba(232, 71, 47, 0.14)' : 'rgba(232, 71, 47, 0.09)';
+        g.fillRect(colX, 0, colW, WAVE_ROW_HEIGHT);
+      } else if (range && inRange) {
+        g.fillStyle = isDark ? 'rgba(16, 185, 129, 0.07)' : 'rgba(16, 185, 129, 0.06)';
+        g.fillRect(colX, 0, colW, WAVE_ROW_HEIGHT);
+      }
+
+      if (i > 0) {
+        g.fillStyle = isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.08)';
+        g.fillRect(colX - COL_GAP / 2, 3, 1, WAVE_ROW_HEIGHT - 6);
+      }
+    }
+
+    // Center or bottom baseline
+    const midY = WAVE_ROW_HEIGHT / 2;
+    const baseY = style === 'mirrored' ? midY : WAVE_ROW_HEIGHT - 4;
+    g.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.10)';
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(0, baseY);
+    g.lineTo(trackW, baseY);
+    g.stroke();
+
+    if (hasAnyAudio && waveData.length >= snap.frameCount * SAMPLES_PER_FRAME) {
+      if (style === 'bars') {
+        const usableH = WAVE_ROW_HEIGHT - 7;
+        const barSlot = colW / SAMPLES_PER_FRAME;
+        const barW = Math.max(1.5, Math.min(3.5, barSlot - 1.2));
+        for (let i = 0; i < snap.frameCount; i++) {
+          const colX = i * colPitch;
+          const inRange = !range || (i >= range.startFrame && i <= range.endFrame);
+          const isActive = i === snap.frameIndex;
+          g.fillStyle = isActive
+            ? '#e8472f'
+            : inRange
+              ? isDark
+                ? '#38bdf8'
+                : '#0284c7'
+              : isDark
+                ? 'rgba(148, 163, 184, 0.32)'
+                : 'rgba(100, 116, 139, 0.32)';
+
+          const baseIdx = i * SAMPLES_PER_FRAME;
+          for (let s = 0; s < SAMPLES_PER_FRAME; s++) {
+            const amp = Math.min(1, Math.max(0, waveData[baseIdx + s] || 0));
+            const h = Math.max(1.5, amp * usableH);
+            const bx = colX + s * barSlot + (barSlot - barW) * 0.5;
+            const by = WAVE_ROW_HEIGHT - 4 - h;
+            g.fillRect(bx, by, barW, h);
+          }
+        }
+      } else if (style === 'mirrored') {
+        const halfUsable = (WAVE_ROW_HEIGHT - 6) * 0.48;
+        const barSlot = colW / SAMPLES_PER_FRAME;
+        const barW = Math.max(1.5, Math.min(3.5, barSlot - 1.2));
+        for (let i = 0; i < snap.frameCount; i++) {
+          const colX = i * colPitch;
+          const inRange = !range || (i >= range.startFrame && i <= range.endFrame);
+          const isActive = i === snap.frameIndex;
+          g.fillStyle = isActive
+            ? '#e8472f'
+            : inRange
+              ? isDark
+                ? '#38bdf8'
+                : '#0284c7'
+              : isDark
+                ? 'rgba(148, 163, 184, 0.32)'
+                : 'rgba(100, 116, 139, 0.32)';
+
+          const baseIdx = i * SAMPLES_PER_FRAME;
+          for (let s = 0; s < SAMPLES_PER_FRAME; s++) {
+            const amp = Math.min(1, Math.max(0, waveData[baseIdx + s] || 0));
+            const halfH = Math.max(1, amp * halfUsable);
+            const bx = colX + s * barSlot + (barSlot - barW) * 0.5;
+            g.fillRect(bx, midY - halfH, barW, halfH * 2);
+          }
+        }
+      } else {
+        // Continuous line style
+        const usableH = WAVE_ROW_HEIGHT - 7;
+        const pts: { x: number; y: number }[] = [];
+        for (let i = 0; i < snap.frameCount; i++) {
+          const colX = i * colPitch;
+          const baseIdx = i * SAMPLES_PER_FRAME;
+          for (let s = 0; s < SAMPLES_PER_FRAME; s++) {
+            const amp = Math.min(1, Math.max(0, waveData[baseIdx + s] || 0));
+            const x = colX + ((s + 0.5) / SAMPLES_PER_FRAME) * colW;
+            const y = WAVE_ROW_HEIGHT - 4 - amp * usableH;
+            pts.push({ x, y });
+          }
+        }
+
+        if (pts.length > 0) {
+          g.beginPath();
+          g.moveTo(pts[0].x, WAVE_ROW_HEIGHT - 4);
+          for (let p = 0; p < pts.length; p++) {
+            g.lineTo(pts[p].x, pts[p].y);
+          }
+          g.lineTo(pts[pts.length - 1].x, WAVE_ROW_HEIGHT - 4);
+          g.closePath();
+          g.fillStyle = isDark ? 'rgba(56, 189, 248, 0.18)' : 'rgba(2, 132, 199, 0.14)';
+          g.fill();
+
+          g.beginPath();
+          for (let p = 0; p < pts.length; p++) {
+            if (p === 0) g.moveTo(pts[p].x, pts[p].y);
+            else g.lineTo(pts[p].x, pts[p].y);
+          }
+          g.strokeStyle = isDark ? '#38bdf8' : '#0284c7';
+          g.lineWidth = 1.6;
+          g.lineJoin = 'round';
+          g.stroke();
+
+          // Highlight active frame segment on continuous line
+          const ai = snap.frameIndex;
+          const aStart = ai * SAMPLES_PER_FRAME;
+          const aEnd = Math.min(pts.length, aStart + SAMPLES_PER_FRAME);
+          if (aEnd > aStart) {
+            g.beginPath();
+            for (let p = aStart; p < aEnd; p++) {
+              if (p === aStart) g.moveTo(pts[p].x, pts[p].y);
+              else g.lineTo(pts[p].x, pts[p].y);
+            }
+            g.strokeStyle = '#e8472f';
+            g.lineWidth = 2;
+            g.stroke();
+          }
+        }
+      }
+    }
+
+    g.restore();
+  }, [
+    engine,
+    trackW,
+    colW,
+    colPitch,
+    snap.frameCount,
+    snap.frameIndex,
+    snap.hasAudio,
+    snap.extraTracks.length,
+    snap.audioAnalysisVersion,
+    snap.waveformStyle,
+    snap.playbackRange,
+    snap.fps,
+    snap.memMb,
+  ]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -185,10 +391,54 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     };
   }, [frameMenuOpen, row3Menu]);
 
+  // Real-time window dragging for Start / End playback range lines
+  useEffect(() => {
+    if (!dragHandle) return;
+    const onPointerMove = (e: PointerEvent) => {
+      const wrap = trackWrapRef.current;
+      const curRange = engine.playbackRange;
+      if (!wrap || !curRange) return;
+      const rect = wrap.getBoundingClientRect();
+      const relX = e.clientX - rect.left;
+      const maxI = Math.max(0, engine.frames.length - 1);
+      if (dragHandle === 'start') {
+        const nextStart = Math.max(0, Math.min(curRange.endFrame, Math.round(relX / colPitch)));
+        if (nextStart !== curRange.startFrame) {
+          engine.setPlaybackRange({ startFrame: nextStart, endFrame: curRange.endFrame });
+        }
+      } else {
+        const nextEnd = Math.max(curRange.startFrame, Math.min(maxI, Math.round((relX - colW) / colPitch)));
+        if (nextEnd !== curRange.endFrame) {
+          engine.setPlaybackRange({ startFrame: curRange.startFrame, endFrame: nextEnd });
+        }
+      }
+    };
+    const onPointerUp = () => setDragHandle(null);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, [dragHandle, engine, colW, colPitch]);
+
   const handleToggleDrawer = (next: ActiveDrawer) => {
     setFrameMenuOpen(false);
     setRow3Menu(null);
     onToggleDrawer(next);
+  };
+
+  const scrubTimelineAtPointer = (clientX: number) => {
+    const cv = timelineWaveRef.current;
+    if (!cv || snap.frameCount <= 0) return;
+    const rect = cv.getBoundingClientRect();
+    const x = Math.max(0, Math.min(trackW, clientX - rect.left));
+    const fi = Math.max(0, Math.min(snap.frameCount - 1, Math.floor(x / colPitch)));
+    const frac = Math.max(0, Math.min(1, (x - fi * colPitch) / colW));
+    if (fi !== snap.frameIndex) engine.selectFrame(fi);
+    engine.scrubAudioAtFrameFraction(fi, frac);
   };
 
   const btnCls =
@@ -215,9 +465,12 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     );
   };
 
-  const hasLoopRange = snap.loopIn != null || snap.loopOut != null;
-  const loopMin = snap.loopIn ?? 0;
-  const loopMax = snap.loopOut ?? snap.frameCount - 1;
+  const range = snap.playbackRange;
+  const hasLoopRange = !!range;
+  const loopMin = range ? range.startFrame : 0;
+  const loopMax = range ? range.endFrame : Math.max(0, snap.frameCount - 1);
+  const startLineX = range ? range.startFrame * colPitch : 0;
+  const endLineX = range ? range.endFrame * colPitch + colW : trackW;
 
   const audioDrawerActive = activeDrawer === 'sound' || activeDrawer === 'sfx' || activeDrawer === 'multiaud' || activeDrawer === 'lipsync';
   const fxDrawerActive = activeDrawer === 'fx' || activeDrawer === 'camera' || activeDrawer === 'loop' || activeDrawer === 'templates' || activeDrawer === 'assets';
@@ -225,6 +478,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
 
   const atFirst = snap.frameIndex <= 0;
   const atLast = snap.frameIndex >= snap.frameCount - 1;
+  const hasAnyAudio = snap.hasAudio || snap.extraTracks.length > 0;
 
   return (
     <footer className="bg-white/95 dark:bg-[#191b22]/95 border-t border-slate-200/70 dark:border-white/[0.06] shrink-0 select-none safe-bottom">
@@ -265,7 +519,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           <button
             type="button"
             onClick={() => engine.togglePlay()}
-            title="Play / Stop (Shift+Space)"
+            title={hasLoopRange ? `Play range F${loopMin + 1}–F${loopMax + 1} (Shift+Space)` : 'Play / Stop (Shift+Space)'}
             className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors shrink-0 ${
               snap.playing
                 ? 'bg-rose-600 text-white shadow-sm'
@@ -307,6 +561,99 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           </button>
         </div>
 
+        {/* Loop Playback Toggle (visible everywhere) */}
+        <button
+          type="button"
+          onClick={() => engine.setLoop(!snap.loop)}
+          title={hasLoopRange ? 'Loop continuously within playback range' : 'Loop playback'}
+          className={`${btnCls} ${snap.loop ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-500/30' : ''}`}
+        >
+          <Repeat className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">{snap.loop ? 'Loop On' : 'Loop'}</span>
+        </button>
+
+        {/* Playback Range Lines Toggle + Active Readout (visible everywhere) */}
+        <div className="flex items-center rounded-lg overflow-hidden bg-slate-100/85 dark:bg-white/[0.06] shrink-0">
+          <button
+            type="button"
+            onClick={() => engine.ensurePlaybackRange()}
+            title="Place / toggle two draggable playback range lines across frames & waveform"
+            className={`px-2 h-7 text-[11px] font-semibold cursor-pointer transition ${
+              hasLoopRange
+                ? 'bg-emerald-600 text-white'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-white/10'
+            }`}
+          >
+            Range
+          </button>
+          <button
+            type="button"
+            onClick={() => engine.setLoopRange(snap.frameIndex, range?.endFrame ?? null)}
+            title="Set Range Start line at current frame ([)"
+            className="hidden sm:inline-flex items-center px-1.5 h-7 hover:bg-slate-200/70 dark:hover:bg-white/10 font-mono-num font-bold text-[11px] border-l border-slate-200/70 dark:border-white/10 cursor-pointer"
+          >
+            [
+          </button>
+          <button
+            type="button"
+            onClick={() => engine.setLoopRange(range?.startFrame ?? null, snap.frameIndex)}
+            title="Set Range End line at current frame (])"
+            className="hidden sm:inline-flex items-center px-1.5 h-7 hover:bg-slate-200/70 dark:hover:bg-white/10 font-mono-num font-bold text-[11px] border-l border-slate-200/70 dark:border-white/10 cursor-pointer"
+          >
+            ]
+          </button>
+          {hasLoopRange && (
+            <button
+              type="button"
+              onClick={() => engine.setPlaybackRange(null)}
+              title="Clear playback range"
+              className="inline-flex items-center gap-1 px-2 h-7 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono-num text-[10px] font-semibold border-l border-slate-200/70 dark:border-white/10 cursor-pointer"
+            >
+              <span>F{loopMin + 1}–F{loopMax + 1}</span>
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+
+        {/* Waveform Style Switcher & Timeline Zoom */}
+        <div className="hidden sm:flex items-center gap-1 bg-slate-100/85 dark:bg-white/[0.06] p-0.5 rounded-lg shrink-0" title="Timeline waveform display style">
+          {WAVE_STYLES.map((ws) => (
+            <button
+              key={ws.id}
+              type="button"
+              onClick={() => engine.setWaveformStyle(ws.id)}
+              className={`px-1.5 h-6 rounded-md text-[10px] font-semibold cursor-pointer transition ${
+                snap.waveformStyle === ws.id
+                  ? 'bg-white dark:bg-[#252832] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              {ws.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="hidden md:flex items-center gap-0.5 bg-slate-100/85 dark:bg-white/[0.06] px-1 h-7 rounded-lg shrink-0" title="Zoom timeline columns">
+          <button
+            type="button"
+            disabled={colWidthIdx <= 0}
+            onClick={() => setColWidthIdx((idx) => Math.max(0, idx - 1))}
+            aria-label="Zoom out timeline"
+            className="p-1 rounded hover:text-[#e8472f] disabled:opacity-35 cursor-pointer"
+          >
+            <ZoomOut className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            disabled={colWidthIdx >= COL_WIDTHS.length - 1}
+            onClick={() => setColWidthIdx((idx) => Math.min(COL_WIDTHS.length - 1, idx + 1))}
+            aria-label="Zoom in timeline"
+            className="p-1 rounded hover:text-[#e8472f] disabled:opacity-35 cursor-pointer"
+          >
+            <ZoomIn className="w-3 h-3" />
+          </button>
+        </div>
+
         {/* FPS */}
         <div className="flex items-center gap-1 bg-slate-100/85 dark:bg-white/[0.06] px-2 h-7 rounded-lg shrink-0">
           <span className="text-[11px] text-slate-500 dark:text-slate-400">FPS</span>
@@ -338,7 +685,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                 ? 'bg-[#e8472f]/12 text-[#e8472f] dark:text-[#ff7863]'
                 : ''
             }`}
-            title="Timing, loop range & frame actions"
+            title="Timing, waveform style & frame actions"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
             <span className="text-[11px] font-semibold">Frames</span>
@@ -388,33 +735,19 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                   </button>
                 </div>
 
-                <div className="flex items-center rounded-lg overflow-hidden bg-slate-100/85 dark:bg-white/[0.06]">
-                  <button
-                    type="button"
-                    onClick={() => engine.setLoopRange(snap.frameIndex, snap.loopOut)}
-                    title="Set Loop In marker ([)"
-                    className="px-2.5 h-8 hover:bg-slate-200/70 dark:hover:bg-white/10 font-mono-num font-bold text-xs cursor-pointer"
-                  >
-                    [ In
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => engine.setLoopRange(snap.loopIn, snap.frameIndex)}
-                    title="Set Loop Out marker (])"
-                    className="px-2.5 h-8 hover:bg-slate-200/70 dark:hover:bg-white/10 font-mono-num font-bold text-xs border-l border-slate-200 dark:border-white/10 cursor-pointer"
-                  >
-                    Out ]
-                  </button>
-                  {hasLoopRange && (
+                <div className="flex items-center gap-1 bg-slate-100/85 dark:bg-white/[0.06] p-0.5 rounded-lg">
+                  {WAVE_STYLES.map((ws) => (
                     <button
+                      key={ws.id}
                       type="button"
-                      onClick={() => engine.setLoopRange(null, null)}
-                      title="Clear loop range"
-                      className="px-2 h-8 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono-num text-[10px] font-semibold border-l border-slate-200 dark:border-white/10 cursor-pointer"
+                      onClick={() => engine.setWaveformStyle(ws.id)}
+                      className={`px-1.5 h-7 rounded-md text-[10px] font-semibold cursor-pointer ${
+                        snap.waveformStyle === ws.id ? 'bg-white dark:bg-[#252832] text-slate-900 dark:text-white shadow-xs' : 'text-slate-500'
+                      }`}
                     >
-                      {loopMin + 1}-{loopMax + 1} ×
+                      {ws.label}
                     </button>
-                  )}
+                  ))}
                 </div>
               </div>
 
@@ -501,45 +834,6 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             <Pause className="w-3.5 h-3.5" />
             <span>{snap.sessionPaused ? 'Resume' : 'Pause'}</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => engine.setLoop(!snap.loop)}
-            title="Loop playback"
-            className={`${btnCls} ${snap.loop ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300' : ''}`}
-          >
-            <Repeat className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Loop Range Markers ([ In / Out ]) */}
-          <div className="flex items-center rounded-lg overflow-hidden bg-slate-100/85 dark:bg-white/[0.06] shrink-0">
-            <button
-              type="button"
-              onClick={() => engine.setLoopRange(snap.frameIndex, snap.loopOut)}
-              title="Set Loop In marker at current frame"
-              className="px-1.5 h-7 hover:bg-slate-200/70 dark:hover:bg-white/10 font-mono-num font-bold text-[11px] cursor-pointer"
-            >
-              [
-            </button>
-            <button
-              type="button"
-              onClick={() => engine.setLoopRange(snap.loopIn, snap.frameIndex)}
-              title="Set Loop Out marker at current frame"
-              className="px-1.5 h-7 hover:bg-slate-200/70 dark:hover:bg-white/10 font-mono-num font-bold text-[11px] border-l border-slate-200/70 dark:border-white/10 cursor-pointer"
-            >
-              ]
-            </button>
-            {hasLoopRange && (
-              <button
-                type="button"
-                onClick={() => engine.setLoopRange(null, null)}
-                title="Clear loop range"
-                className="px-1.5 h-7 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono-num text-[10px] font-semibold border-l border-slate-200/70 dark:border-white/10 cursor-pointer"
-              >
-                {loopMin + 1}-{loopMax + 1} ×
-              </button>
-            )}
-          </div>
 
           {/* Hold */}
           <div
@@ -721,88 +1015,210 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         </div>
       )}
 
-      {/* Row 2: Frame Strip */}
+      {/* Row 2: Unified Timeline (Frame Strip + Aligned Audio Waveform + Two Draggable Playback Range Lines) */}
       <div
         ref={stripRef}
-        className="px-2 sm:px-2.5 py-1.5 sm:py-2 flex items-center gap-1.5 overflow-x-auto overflow-y-hidden studio-scroll bg-slate-50/70 dark:bg-[#141519]/70 border-b border-slate-200/60 dark:border-white/[0.05] min-h-[64px] sm:min-h-[78px]"
+        className="px-2 sm:px-3 py-2 overflow-x-auto overflow-y-hidden studio-scroll bg-slate-50/70 dark:bg-[#141519]/70 border-b border-slate-200/60 dark:border-white/[0.05]"
       >
-        {engine.frames.map((frame, i) => {
-          const active = i === snap.frameIndex;
-          const sel = snap.selectedFrameIndices.includes(i);
-          const inLoop = hasLoopRange && i >= loopMin && i <= loopMax;
-          const camKey = !!frame.cam;
-          const fxKey = frame.fx ? JSON.stringify(frame.fx) : '';
-          const tickKey = `${snap.paperBg}_${snap.resumeSeq}_${snap.frameIndex === i ? snap.memMb.toFixed(2) : ''}_${frame.hold}_${fxKey}_${camKey}_${frame.layers.map((l) => l._d || 0).join(',')}`;
+        <div className="inline-flex items-start min-w-full">
+          {/* Shared Coordinate Container for Frames, Audio Waveform, and Range Lines */}
+          <div
+            ref={trackWrapRef}
+            style={{ width: trackW }}
+            className="relative shrink-0 pt-2.5 pb-1"
+          >
+            {/* Frames Row */}
+            <div className="relative z-10 flex items-center" style={{ gap: COL_GAP }}>
+              {engine.frames.map((frame, i) => {
+                const active = i === snap.frameIndex;
+                const sel = snap.selectedFrameIndices.includes(i);
+                const inLoop = hasLoopRange && i >= loopMin && i <= loopMax;
+                const camKey = !!frame.cam;
+                const fxKey = frame.fx ? JSON.stringify(frame.fx) : '';
+                const tickKey = `${snap.paperBg}_${snap.resumeSeq}_${snap.frameIndex === i ? snap.memMb.toFixed(2) : ''}_${frame.hold}_${fxKey}_${camKey}_${frame.layers.map((l) => l._d || 0).join(',')}`;
 
-          return (
+                return (
+                  <div
+                    key={i}
+                    data-frame-idx={i}
+                    style={{ width: colW }}
+                    onClick={(e) => {
+                      if (snap.frameSelectMode || e.shiftKey) {
+                        engine.toggleFrameSelected(i);
+                        return;
+                      }
+                      if (active && !snap.playing) {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        setCtxMenu({ index: i, x: r.left, y: r.top - 10 });
+                      } else {
+                        engine.selectFrame(i);
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setCtxMenu({ index: i, x: e.clientX, y: e.clientY });
+                    }}
+                    className={`relative h-[54px] rounded-xl overflow-hidden shrink-0 border-2 cursor-pointer transition bg-white dark:bg-[#1c1e24] ${
+                      sel
+                        ? 'border-amber-500 ring-2 ring-amber-400/50'
+                        : active
+                          ? 'border-[#e8472f] ring-2 ring-[#e8472f]/30 shadow-sm'
+                          : 'border-slate-200/80 dark:border-white/[0.08] hover:border-slate-400 dark:hover:border-white/25'
+                    }`}
+                  >
+                    <FrameThumb
+                      engine={engine}
+                      frame={frame}
+                      index={i}
+                      width={snap.width}
+                      height={snap.height}
+                      tickKey={tickKey}
+                    />
+                    {inLoop && <span className="absolute top-0 inset-x-0 h-1 bg-emerald-500 pointer-events-none" />}
+                    <span className="absolute top-0.5 left-1 px-1 rounded bg-black/60 text-white font-mono-num text-[10px] font-semibold">
+                      {i + 1}
+                    </span>
+                    {(frame.hold || 1) > 1 && (
+                      <span className="absolute bottom-0.5 right-1 px-1 rounded bg-[#e8472f] text-white font-mono-num text-[10px] font-bold">
+                        ×{frame.hold}
+                      </span>
+                    )}
+                    {camKey && (
+                      <span className="absolute top-0.5 right-1 px-1 rounded bg-blue-600 text-white text-[9px] font-bold">
+                        CAM
+                      </span>
+                    )}
+                    {fxKey && (
+                      <span className="absolute bottom-0.5 left-1 px-1 rounded bg-purple-600 text-white text-[9px] font-bold">
+                        FX
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Frame-Aligned Audio Waveform Track */}
             <div
-              key={i}
-              data-frame-idx={i}
-              onClick={(e) => {
-                if (snap.frameSelectMode || e.shiftKey) {
-                  engine.toggleFrameSelected(i);
-                  return;
-                }
-                if (active && !snap.playing) {
-                  const r = e.currentTarget.getBoundingClientRect();
-                  setCtxMenu({ index: i, x: r.left, y: r.top - 10 });
-                } else {
-                  engine.selectFrame(i);
-                }
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                setCtxMenu({ index: i, x: e.clientX, y: e.clientY });
-              }}
-              className={`relative w-20 h-12 sm:w-24 sm:h-[58px] rounded-xl overflow-hidden shrink-0 border-2 cursor-pointer transition bg-white dark:bg-[#1c1e24] ${
-                sel
-                  ? 'border-amber-500 ring-2 ring-amber-400/50'
-                  : active
-                    ? 'border-[#e8472f] ring-2 ring-[#e8472f]/30 shadow-sm'
-                    : 'border-slate-200/80 dark:border-white/[0.08] hover:border-slate-400 dark:hover:border-white/25'
-              }`}
+              className="mt-1.5 relative z-10 rounded-lg overflow-hidden bg-slate-100/90 dark:bg-[#101217] border border-slate-200/70 dark:border-white/[0.06]"
+              style={{ width: trackW, height: WAVE_ROW_HEIGHT }}
             >
-              <FrameThumb
-                engine={engine}
-                frame={frame}
-                index={i}
-                width={snap.width}
-                height={snap.height}
-                tickKey={tickKey}
+              <canvas
+                ref={timelineWaveRef}
+                style={{ width: trackW, height: WAVE_ROW_HEIGHT }}
+                onPointerDown={(e) => {
+                  if (e.button !== 0) return;
+                  waveScrubbingRef.current = true;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  scrubTimelineAtPointer(e.clientX);
+                }}
+                onPointerMove={(e) => {
+                  if (!waveScrubbingRef.current) return;
+                  scrubTimelineAtPointer(e.clientX);
+                }}
+                onPointerUp={() => {
+                  waveScrubbingRef.current = false;
+                }}
+                onPointerCancel={() => {
+                  waveScrubbingRef.current = false;
+                }}
+                title={hasAnyAudio ? 'Frame-aligned audio waveform (click or drag to scrub)' : 'Load audio to display frame-aligned waveform'}
+                className="block cursor-pointer touch-none"
               />
-              {inLoop && <span className="absolute top-0 inset-x-0 h-1 bg-emerald-500 pointer-events-none" />}
-              <span className="absolute top-0.5 left-1 px-1 rounded bg-black/60 text-white font-mono-num text-[10px] font-semibold">
-                {i + 1}
-              </span>
-              {(frame.hold || 1) > 1 && (
-                <span className="absolute bottom-0.5 right-1 px-1 rounded bg-[#e8472f] text-white font-mono-num text-[10px] font-bold">
-                  ×{frame.hold}
-                </span>
-              )}
-              {camKey && (
-                <span className="absolute top-0.5 right-1 px-1 rounded bg-blue-600 text-white text-[9px] font-bold">
-                  CAM
-                </span>
-              )}
-              {fxKey && (
-                <span className="absolute bottom-0.5 left-1 px-1 rounded bg-purple-600 text-white text-[9px] font-bold">
-                  FX
-                </span>
+              {!hasAnyAudio && (
+                <button
+                  type="button"
+                  onClick={() => audInputRef.current?.click()}
+                  className="absolute inset-0 flex items-center justify-center text-[10px] font-medium text-slate-400 dark:text-slate-500 hover:text-[#e8472f] cursor-pointer"
+                >
+                  Load audio to view frame-aligned waveforms
+                </button>
               )}
             </div>
-          );
-        })}
 
-        {/* FlipaClip-style quick + frame card at end of strip */}
-        <button
-          type="button"
-          onClick={() => engine.addBlankFrame(engine.frames.length)}
-          title="Add blank frame at end"
-          aria-label="Add blank frame at end"
-          className="w-12 h-12 sm:w-14 sm:h-[58px] rounded-xl border-2 border-dashed border-slate-300/90 dark:border-white/15 hover:border-[#e8472f] hover:text-[#e8472f] hover:bg-[#e8472f]/5 flex items-center justify-center text-slate-400 dark:text-slate-500 shrink-0 cursor-pointer transition"
-        >
-          <Plus className="w-5 h-5" />
-        </button>
+            {/* Two Draggable Playback Range Lines & Selected Region Overlay */}
+            {range && (
+              <div className="pointer-events-none absolute inset-y-0 left-0 right-0 z-20">
+                {/* Outside dimmed region left */}
+                {startLineX > 0 && (
+                  <div
+                    style={{ left: 0, width: startLineX }}
+                    className="absolute top-2 bottom-0.5 bg-slate-900/20 dark:bg-black/40 rounded-l-lg"
+                  />
+                )}
+                {/* Highlighted active range region */}
+                <div
+                  style={{ left: startLineX, width: Math.max(colW, endLineX - startLineX) }}
+                  className="absolute top-2 bottom-0.5 bg-emerald-500/12 border-y border-emerald-500/45"
+                />
+                {/* Outside dimmed region right */}
+                {endLineX < trackW && (
+                  <div
+                    style={{ left: endLineX, width: trackW - endLineX }}
+                    className="absolute top-2 bottom-0.5 bg-slate-900/20 dark:bg-black/40 rounded-r-lg"
+                  />
+                )}
+
+                {/* Draggable Start Range Line */}
+                <div
+                  role="slider"
+                  aria-label="Playback range start frame"
+                  aria-valuemin={1}
+                  aria-valuemax={range.endFrame + 1}
+                  aria-valuenow={range.startFrame + 1}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    setDragHandle('start');
+                  }}
+                  style={{ left: startLineX }}
+                  title={`Range Start: Frame ${range.startFrame + 1} (drag left/right)`}
+                  className="pointer-events-auto absolute top-0 bottom-0 -translate-x-1/2 w-4 flex flex-col items-center justify-between cursor-ew-resize touch-none group"
+                >
+                  <span className="px-1.5 h-4 rounded-sm bg-emerald-600 text-white font-mono-num text-[9px] font-bold flex items-center shadow-md group-hover:scale-105 transition">
+                    IN {range.startFrame + 1}
+                  </span>
+                  <span className="w-[2.5px] flex-1 bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)]" />
+                  <span className="w-3 h-2 rounded-sm bg-emerald-600 border border-white/80 shadow-sm" />
+                </div>
+
+                {/* Draggable End Range Line */}
+                <div
+                  role="slider"
+                  aria-label="Playback range end frame"
+                  aria-valuemin={range.startFrame + 1}
+                  aria-valuemax={snap.frameCount}
+                  aria-valuenow={range.endFrame + 1}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    setDragHandle('end');
+                  }}
+                  style={{ left: endLineX }}
+                  title={`Range End: Frame ${range.endFrame + 1} (drag left/right)`}
+                  className="pointer-events-auto absolute top-0 bottom-0 -translate-x-1/2 w-4 flex flex-col items-center justify-between cursor-ew-resize touch-none group"
+                >
+                  <span className="px-1.5 h-4 rounded-sm bg-amber-500 text-slate-950 font-mono-num text-[9px] font-bold flex items-center shadow-md group-hover:scale-105 transition">
+                    OUT {range.endFrame + 1}
+                  </span>
+                  <span className="w-[2.5px] flex-1 bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.65)]" />
+                  <span className="w-3 h-2 rounded-sm bg-amber-500 border border-white/80 shadow-sm" />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* FlipaClip-style quick + frame card at end of strip */}
+          <button
+            type="button"
+            onClick={() => engine.addBlankFrame(engine.frames.length)}
+            title="Add blank frame at end"
+            aria-label="Add blank frame at end"
+            className="mt-2.5 ml-2 w-12 h-[54px] rounded-xl border-2 border-dashed border-slate-300/90 dark:border-white/15 hover:border-[#e8472f] hover:text-[#e8472f] hover:bg-[#e8472f]/5 flex items-center justify-center text-slate-400 dark:text-slate-500 shrink-0 cursor-pointer transition"
+          >
+            <Plus className="w-5 h-5" />
+          </button>
+        </div>
       </div>
 
       {/* Frame Context Menu */}
@@ -860,22 +1276,22 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           <button
             type="button"
             onClick={() => {
-              engine.setLoopRange(ctxMenu.index, snap.loopOut);
+              engine.setLoopRange(ctxMenu.index, range?.endFrame ?? null);
               setCtxMenu(null);
             }}
             className="text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
           >
-            Set Loop In ([)
+            Set Range In ([)
           </button>
           <button
             type="button"
             onClick={() => {
-              engine.setLoopRange(snap.loopIn, ctxMenu.index);
+              engine.setLoopRange(range?.startFrame ?? null, ctxMenu.index);
               setCtxMenu(null);
             }}
             className="text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
           >
-            Set Loop Out (])
+            Set Range Out (])
           </button>
           <button
             type="button"
@@ -1085,7 +1501,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                 const r = e.currentTarget.getBoundingClientRect();
                 engine.seekAudio((e.clientX - r.left) / r.width);
               }}
-              title="Click waveform to scrub"
+              title="Click overview waveform to scrub"
               className="w-36 h-6 rounded-lg bg-slate-100 dark:bg-[#141519] cursor-pointer shrink-0"
             />
             <button

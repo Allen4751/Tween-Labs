@@ -36,6 +36,8 @@ import type { StudioEngine } from '../engine/studioEngine';
 interface CanvasStageProps {
   engine: StudioEngine;
   snap: EngineSnapshot;
+  inspectorOpen?: boolean;
+  onOpenInspectorProps?: () => void;
 }
 
 const BRUSHES: { id: BrushId; label: string }[] = [
@@ -47,7 +49,12 @@ const BRUSHES: { id: BrushId; label: string }[] = [
   { id: 'calli', label: 'Calligraphy' },
 ];
 
-export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
+export const CanvasStage: React.FC<CanvasStageProps> = ({
+  engine,
+  snap,
+  inspectorOpen = true,
+  onOpenInspectorProps,
+}) => {
   const viewRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const paperRef = useRef<HTMLCanvasElement>(null);
@@ -272,10 +279,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
 
   return (
     <div className="flex-1 min-w-0 flex flex-col bg-slate-100 dark:bg-[#141519] relative overflow-hidden">
-      {/* Docked Top Context & Tool Options Bar (fixed single-row height so selecting objects never shifts stage) */}
+      {/* Docked Responsive Context & Object Property Bar (wraps cleanly so properties are never hidden or clipped) */}
       <div
         ref={contextBarRef}
-        className="h-10 px-2 sm:px-3 flex items-center gap-1.5 sm:gap-2 bg-white/95 dark:bg-[#1c1e24]/95 border-b border-slate-200/80 dark:border-slate-800/80 text-xs shrink-0 select-none z-10 overflow-x-auto overflow-y-hidden studio-scroll"
+        className="min-h-10 px-2 sm:px-3 py-1 flex flex-wrap items-center gap-1 sm:gap-1.5 bg-white/95 dark:bg-[#1c1e24]/95 border-b border-slate-200/80 dark:border-slate-800/80 text-xs shrink-0 select-none z-10"
       >
         {hasRigOverlay ? (
           <div className="flex items-center gap-1.5 shrink-0">
@@ -468,8 +475,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
             </button>
           </div>
         ) : hasDockedSelection && snap.selection ? (
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            <span className="hidden lg:inline-flex items-center px-1.5 h-6 rounded bg-[#e8472f]/12 text-[#e8472f] text-[10px] font-bold uppercase tracking-wider shrink-0">
+          <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0">
+            <span className="inline-flex items-center px-1.5 h-6 rounded bg-[#e8472f]/12 text-[#e8472f] text-[10px] font-bold uppercase tracking-wider shrink-0">
               {snap.selection.isGroup
                 ? `${snap.selection.kidCount} items`
                 : snap.selection.hasText
@@ -483,8 +490,55 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
               value={snap.selection.objectName}
               onChange={(e) => engine.setSelectionName(e.target.value)}
               aria-label="Object name"
-              className="w-20 sm:w-28 h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-[#e8472f] shrink-0"
+              className="w-20 sm:w-24 h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-[#e8472f] shrink-0"
             />
+            <label
+              className="inline-flex items-center gap-1 h-7 px-1.5 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+              title={snap.selection.shapeClosed ? 'Fill / Primary Color' : 'Object Color'}
+            >
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {snap.selection.shapeClosed ? 'Fill' : 'Color'}
+              </span>
+              <input
+                type="color"
+                value={
+                  snap.selection.hasText
+                    ? snap.selection.textColor
+                    : snap.selection.hasShape
+                      ? snap.selection.shapeClosed
+                        ? snap.selection.shapeFillColor
+                        : snap.selection.shapeColor
+                      : snap.color
+                }
+                onChange={(e) => engine.recolorSelection(e.target.value)}
+                onBlur={(e) => engine.commitRecentColor(e.target.value)}
+                aria-label="Selection fill or primary color"
+                className="w-5 h-5 rounded border-0 cursor-pointer bg-transparent shrink-0"
+              />
+            </label>
+            {snap.selection.hasShape && snap.selection.shapeClosed && (
+              <div className="inline-flex items-center gap-1 h-7 px-1.5 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] shrink-0">
+                <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={snap.selection.shapeStroke}
+                    onChange={(e) => engine.setSelectionShape({ stroke: e.target.checked })}
+                    className="accent-[#e8472f]"
+                  />
+                  <span>Line</span>
+                </label>
+                {snap.selection.shapeStroke && (
+                  <input
+                    type="color"
+                    value={snap.selection.shapeColor}
+                    onChange={(e) => engine.setSelectionShape({ color: e.target.value })}
+                    onBlur={(e) => engine.commitRecentColor(e.target.value)}
+                    aria-label="Shape outline color"
+                    className="w-5 h-5 rounded border-0 cursor-pointer bg-transparent shrink-0"
+                  />
+                )}
+              </div>
+            )}
             <button
               type="button"
               onClick={() => engine.rotateSelectionBy(-90)}
@@ -537,7 +591,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
               type="button"
               disabled={snap.selection.zCount <= 1 || snap.selection.zIndex <= 0}
               onClick={() => engine.reorderSelection('backward')}
-              className={`hidden lg:inline-flex ${dockedBtn} disabled:opacity-35 disabled:pointer-events-none`}
+              className={`${dockedBtn} disabled:opacity-35 disabled:pointer-events-none`}
               title="Send Backward"
             >
               <ChevronDown className="w-3.5 h-3.5" />
@@ -546,7 +600,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
               type="button"
               disabled={snap.selection.zCount <= 1 || snap.selection.zIndex >= snap.selection.zCount - 1}
               onClick={() => engine.reorderSelection('forward')}
-              className={`hidden lg:inline-flex ${dockedBtn} disabled:opacity-35 disabled:pointer-events-none`}
+              className={`${dockedBtn} disabled:opacity-35 disabled:pointer-events-none`}
               title="Bring Forward"
             >
               <ChevronUp className="w-3.5 h-3.5" />
@@ -554,13 +608,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
             {snap.selection.isGroup && snap.selection.isTempGroup && (
               <button type="button" onClick={() => engine.groupSelection()} className={dockedBtn} title="Group (Ctrl+G)">
                 <Group className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Group</span>
+                <span>Group</span>
               </button>
             )}
             {snap.selection.isGroup && (
               <button type="button" onClick={() => engine.ungroupSelection()} className={dockedBtn} title="Ungroup (Ctrl+Shift+G)">
                 <Ungroup className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Ungroup</span>
+                <span>Ungroup</span>
               </button>
             )}
             <button
@@ -574,7 +628,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
               title="Curved Bezier motion arc handle for Tween"
             >
               <Spline className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">Arc Path</span>
+              <span className="hidden sm:inline">Arc</span>
             </button>
             <button
               type="button"
@@ -583,11 +637,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
               title="Save selection to My Assets library"
             >
               <Bookmark className="w-3.5 h-3.5 text-blue-500" />
-              <span className="hidden xl:inline">Save Asset</span>
             </button>
             <button type="button" onClick={() => engine.duplicateSelection()} className={dockedBtn} title="Duplicate (Ctrl+D)">
               <Copy className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">Duplicate</span>
             </button>
             <button
               type="button"
@@ -596,8 +648,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
               title="Delete (Del)"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">Delete</span>
             </button>
+            {onOpenInspectorProps && (
+              <button
+                type="button"
+                onClick={onOpenInspectorProps}
+                className={`${dockedBtn} ${inspectorOpen ? '' : 'ring-1 ring-[#e8472f]/40 text-[#e8472f]'}`}
+                title="Open full Object Properties & Tween panel"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Props</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => engine.commitFloat()}
@@ -1150,11 +1212,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
         <div
           ref={viewRef}
           data-canvas-stage="true"
+          onContextMenu={(e) => e.preventDefault()}
           onMouseDown={(e) => {
-            if (e.button === 1) e.preventDefault();
+            if (e.button === 1 || e.button === 2) e.preventDefault();
           }}
           onAuxClick={(e) => {
-            if (e.button === 1) e.preventDefault();
+            if (e.button === 1 || e.button === 2) e.preventDefault();
           }}
           onPointerDown={(e) => engine.onStagePointerDown(e.nativeEvent)}
           onPointerMove={(e) => engine.onStagePointerMove(e.nativeEvent)}

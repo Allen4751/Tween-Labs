@@ -48,13 +48,6 @@ export const DrawerFrame: React.FC<DrawerFrameProps> = ({
 
   return (
     <>
-      {useSheet && (
-        <div
-          className="sm:hidden fixed inset-0 z-30 bg-black/35 backdrop-blur-[1px]"
-          onClick={onClose}
-          aria-hidden="true"
-        />
-      )}
       <div
         ref={boxRef}
         data-wheel-scope="true"

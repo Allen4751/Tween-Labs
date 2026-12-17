@@ -37,9 +37,13 @@ import type { StudioEngine } from '../engine/studioEngine';
 import { EASE_MAP, evalCubicBezier } from '../engine/nodeUtils';
 import { TouchSafeSlider } from './panels/TouchSafeSlider';
 
+export type InspectorTab = 'split' | 'properties' | 'layers';
+
 interface RightInspectorProps {
   engine: StudioEngine;
   snap: EngineSnapshot;
+  activeTab?: InspectorTab;
+  onChangeTab?: (tab: InspectorTab) => void;
   onClose?: () => void;
 }
 
@@ -63,13 +67,28 @@ const BLEND_MODES: { id: LayerBlendMode; label: string }[] = [
   { id: 'lighten', label: 'Lighten' },
 ];
 
-export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, onClose }) => {
+export const RightInspector: React.FC<RightInspectorProps> = ({
+  engine,
+  snap,
+  activeTab = 'split',
+  onChangeTab,
+  onClose,
+}) => {
   const [tweenFrames, setTweenFrames] = useState(8);
   const [tweenEase, setTweenEase] = useState<EasingId>('inout');
   const [customBezier, setCustomBezier] = useState<[number, number, number, number]>([0.25, 0.1, 0.25, 1]);
   const [editingLayer, setEditingLayer] = useState<number | null>(null);
   const [layerDraft, setLayerDraft] = useState('');
   const [objPropsOpen, setObjPropsOpen] = useState(true);
+  const [internalTab, setInternalTab] = useState<InspectorTab>(activeTab);
+
+  const curTab = onChangeTab ? activeTab : internalTab;
+  const setTab = (next: InspectorTab) => {
+    if (onChangeTab) onChangeTab(next);
+    else setInternalTab(next);
+  };
+  const showProps = curTab === 'split' || curTab === 'properties';
+  const showLayers = curTab === 'split' || curTab === 'layers';
 
   const curvePath = useMemo(() => {
     const pts: string[] = [];
@@ -99,41 +118,100 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
       data-wheel-scope="true"
       className="w-[min(86vw,18rem)] md:w-64 lg:w-72 xl:w-80 h-full flex flex-col bg-white/95 dark:bg-[#191b22]/95 border-l border-slate-200/70 dark:border-white/[0.06] shrink-0 overflow-hidden select-none"
     >
-      {onClose && (
-        <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0 md:hidden">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-white">
-            Inspector & Layers
-          </span>
+      {/* Unified Non-Blocking Tab Switcher & Close Header */}
+      <div className="px-2.5 py-1.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-1.5 shrink-0 bg-slate-50/70 dark:bg-[#141519]/70">
+        <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/70 dark:bg-white/[0.06]">
+          {(
+            [
+              { id: 'properties', label: 'Props' },
+              { id: 'layers', label: 'Layers' },
+              { id: 'split', label: 'Both' },
+            ] as const
+          ).map((tab) => {
+            const on = curTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setTab(tab.id)}
+                className={`px-2 h-6 rounded-md text-[11px] font-semibold cursor-pointer transition ${
+                  on
+                    ? 'bg-white dark:bg-[#252832] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+        {onClose && (
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close inspector"
-            className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-slate-500 cursor-pointer"
+            aria-label="Close inspector panel"
+            title="Close panel"
+            className="inline-flex items-center justify-center w-6 h-6 rounded-md hover:bg-slate-200/80 dark:hover:bg-white/[0.1] text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer transition"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
+      {/* Selection Object Properties */}
+      {showProps && !snap.hasSelection && curTab === 'properties' && (
+        <div className="flex-1 flex flex-col items-center justify-center text-center p-5 gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <p className="max-w-[14rem] leading-relaxed">
+            Select any object on the canvas to adjust fill, stroke, dimensions, rotation, alignment, and tweening.
+          </p>
+          <button
+            type="button"
+            onClick={() => setTab('layers')}
+            className={smBtn}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Open Layers</span>
           </button>
         </div>
       )}
-      {/* Selection Object Properties */}
-      {snap.hasSelection && sel && (
+
+      {showProps && snap.hasSelection && sel && (
         <div
           data-wheel-scope="true"
-          className={`border-b border-slate-200 dark:border-slate-800 ${objPropsOpen ? 'p-3 space-y-2.5 overflow-y-auto max-h-[54%] studio-scroll' : 'px-3 py-2 shrink-0'}`}
+          className={`border-b border-slate-200 dark:border-slate-800 ${
+            objPropsOpen
+              ? `${curTab === 'properties' ? 'flex-1' : 'max-h-[54%]'} p-3 space-y-2.5 overflow-y-auto studio-scroll`
+              : 'px-3 py-2 shrink-0'
+          }`}
         >
-          <button
-            type="button"
-            onClick={() => setObjPropsOpen((v) => !v)}
-            className="w-full flex items-center justify-between text-left cursor-pointer"
-            title={objPropsOpen ? 'Collapse Object Properties' : 'Expand Object Properties'}
-          >
-            <span className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-[#e8472f]">
-              {objPropsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-              <span>Object Properties</span>
-            </span>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              {sel.isGroup ? `${sel.kidCount} items` : sel.hasText ? 'Text' : sel.hasShape ? 'Shape' : 'Graphic'}
-            </span>
-          </button>
+          <div className="flex items-center justify-between gap-1">
+            <button
+              type="button"
+              onClick={() => setObjPropsOpen((v) => !v)}
+              className="flex-1 flex items-center justify-between text-left cursor-pointer"
+              title={objPropsOpen ? 'Collapse Object Properties' : 'Expand Object Properties'}
+            >
+              <span className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-[#e8472f]">
+                {objPropsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+                <span>Object Properties</span>
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {sel.isGroup ? `${sel.kidCount} items` : sel.hasText ? 'Text' : sel.hasShape ? 'Shape' : 'Graphic'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (curTab === 'split') setTab('layers');
+                else onClose?.();
+              }}
+              aria-label="Close Object Properties"
+              title="Close Object Properties"
+              className="p-0.5 rounded hover:bg-slate-200/70 dark:hover:bg-white/[0.1] text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
 
           {objPropsOpen && (
             <>
@@ -548,34 +626,48 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
         </div>
       )}
 
-      {/* Layers Header */}
-      <div className="px-3 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-1 shrink-0">
-        <div className="flex items-center gap-1.5">
-          <Layers className="w-3.5 h-3.5 text-slate-500" />
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
-            Layers
-          </span>
-        </div>
-        <div className="flex items-center gap-1">
-          <button type="button" onClick={() => engine.addLayer(false)} className={smBtn} title="Add layer on current frame">
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" onClick={() => engine.addLayer(true)} className={smBtn} title="Add layer to all frames">
-            +All
-          </button>
-          <button
-            type="button"
-            onClick={() => engine.setLayMultiMode(!snap.layMultiMode)}
-            className={`${smBtn} ${snap.layMultiMode ? 'ring-2 ring-[#e8472f] text-[#e8472f]' : ''}`}
-            title="Select multiple layers"
-          >
-            Sel
-          </button>
-          <button type="button" onClick={() => engine.deleteLayer()} className={smBtn} title="Delete current layer">
-            <Trash2 className="w-3.5 h-3.5 text-rose-500" />
-          </button>
-        </div>
-      </div>
+      {showLayers && (
+        <>
+          {/* Layers Header */}
+          <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-1 shrink-0">
+            <div className="flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-slate-500" />
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                Layers
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              <button type="button" onClick={() => engine.addLayer(false)} className={smBtn} title="Add layer on current frame">
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <button type="button" onClick={() => engine.addLayer(true)} className={smBtn} title="Add layer to all frames">
+                +All
+              </button>
+              <button
+                type="button"
+                onClick={() => engine.setLayMultiMode(!snap.layMultiMode)}
+                className={`${smBtn} ${snap.layMultiMode ? 'ring-2 ring-[#e8472f] text-[#e8472f]' : ''}`}
+                title="Select multiple layers"
+              >
+                Sel
+              </button>
+              <button type="button" onClick={() => engine.deleteLayer()} className={smBtn} title="Delete current layer">
+                <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (curTab === 'split') setTab('properties');
+                  else onClose?.();
+                }}
+                aria-label="Close Layers tab"
+                title="Close Layers"
+                className="inline-flex items-center justify-center w-6 h-6 rounded-md hover:bg-slate-200/80 dark:hover:bg-white/[0.1] text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
 
       {/* Layer Opacity, Depth, Blend Mode & Layer Actions */}
       <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 space-y-2 text-xs shrink-0">
@@ -817,6 +909,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
             );
           })}
       </div>
+        </>
+      )}
     </aside>
   );
 };

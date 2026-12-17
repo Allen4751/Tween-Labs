@@ -17,6 +17,7 @@ import type {
   LayerCanvas,
   LayerMeta,
   PaperBgMode,
+  PlaybackRange,
   Point,
   ProjectMeta,
   RigState,
@@ -28,6 +29,7 @@ import type {
   TextSpec,
   ToolId,
   VideoImportInfo,
+  WaveformStyle,
 } from '../types/studio';
 import { clamp, isValidHex } from '../utils/color';
 import {
@@ -88,8 +90,10 @@ import {
   wholeLayerMask,
 } from './drawingTools';
 import {
+  buildFrameWaveformData,
   computeVisemes,
   decodeAudioAndPeaks,
+  decodeBlobEnvelope,
   estimateFramesBytes,
   exportGifFromFrames,
   exportPngZipFromFrames,
@@ -235,8 +239,7 @@ export class StudioEngine {
   private symmetryHover: 'move' | 'rot' | null = null;
   snapGuidesOn = true;
   private activeSnapLines: { x?: number; y?: number } = {};
-  loopIn: number | null = null;
-  loopOut: number | null = null;
+  playbackRange: PlaybackRange | null = null;
   audioScrubOn = true;
   private scrubAudioCtx: AudioContext | null = null;
   motionArcOn = false;
@@ -290,6 +293,8 @@ export class StudioEngine {
   panStart: { sx: number; sy: number; px: number; py: number } | null = null;
 
   drag: DragState | null = null;
+  private rightCarryPt: Point | null = null;
+  private penDragSamples: { x: number; y: number; w: number }[] = [];
   hoverPt: Point | null = null;
   floatSel: FloatingSelection | null = null;
   selClip: FloatingSelection | null = null;
@@ -321,10 +326,16 @@ export class StudioEngine {
   audDuration = 0;
   audBuf: AudioBuffer | null = null;
   audPeaks: Float32Array | null = null;
+  audEnvelope: Float32Array | null = null;
+  audEnvelopeRate = 240;
+  waveformStyle: WaveformStyle = 'mirrored';
+  audioAnalysisVersion = 0;
+  private frameWaveCache: { key: string; samplesPerFrame: number; data: Float32Array } | null = null;
   audVol = 1;
   audStartFrame = 1;
   audTrim = 0;
   private audDelayTimer: ReturnType<typeof setTimeout> | null = null;
+  private audEndTimer: ReturnType<typeof setTimeout> | null = null;
   extraTracks: AudioTrackClip[] = [];
   private recStream: MediaStream | null = null;
   private recMedia: MediaRecorder | null = null;
@@ -401,6 +412,10 @@ export class StudioEngine {
   constructor() {
     try {
       this.objMode = localStorage.getItem('tw-objmode') !== '0';
+      const ws = localStorage.getItem('tw-wave-style');
+      if (ws === 'bars' || ws === 'line' || ws === 'mirrored') {
+        this.waveformStyle = ws;
+      }
       const rec = localStorage.getItem('tw-recent');
       if (rec) {
         const parsed = JSON.parse(rec);
@@ -573,8 +588,11 @@ export class StudioEngine {
       symmetryAngleDeg: Math.round(((this.symmetryAngle * 180) / Math.PI + 360) % 180),
       snapGuidesOn: this.snapGuidesOn,
       layerBlendMode: curMeta.blendMode || 'source-over',
-      loopIn: this.loopIn,
-      loopOut: this.loopOut,
+      loopIn: this.playbackRange ? this.playbackRange.startFrame : null,
+      loopOut: this.playbackRange ? this.playbackRange.endFrame : null,
+      playbackRange: this.playbackRange ? { ...this.playbackRange } : null,
+      waveformStyle: this.waveformStyle,
+      audioAnalysisVersion: this.audioAnalysisVersion,
       audioScrubOn: this.audioScrubOn,
       motionArcOn: this.motionArcOn,
       curveAnchorCount: this.curveAnchors.length,
@@ -916,6 +934,8 @@ export class StudioEngine {
     this.pinchStart = null;
     this.panStart = null;
     this.drag = null;
+    this.rightCarryPt = null;
+    this.penDragSamples = [];
     this.rigDragJoint = null;
     this.rulerDrag = null;
     this.symmetryDrag = null;
@@ -2093,6 +2113,8 @@ export class StudioEngine {
       this.frames = a.frames;
       this.fi = Math.min(a.fi, this.frames.length - 1);
       this.li = Math.min(a.li, this.curF().layers.length - 1);
+      this.clampLoopRange();
+      this.invalidateWaveCache();
       this.trimUndoHistory();
       this.render();
       this.dirty();
@@ -2152,6 +2174,8 @@ export class StudioEngine {
       this.frames = a.frames;
       this.fi = Math.min(a.fi, this.frames.length - 1);
       this.li = Math.min(a.li, this.curF().layers.length - 1);
+      this.clampLoopRange();
+      this.invalidateWaveCache();
       this.trimUndoHistory();
       this.render();
       this.dirty();
@@ -2242,6 +2266,12 @@ export class StudioEngine {
       return;
     }
     if (this.playing) return;
+    if (e.button === 2 && this.drag) {
+      e.preventDefault();
+      this.rightCarryPt = this.toStage(e.clientX, e.clientY);
+      if (this.viewEl) this.viewEl.style.cursor = 'move';
+      return;
+    }
     if (e.button !== 0) return;
 
     const p = this.toStage(e.clientX, e.clientY);
@@ -2635,6 +2665,7 @@ export class StudioEngine {
         }
         g.restore();
       };
+      this.penDragSamples = [{ x: sp.x, y: sp.y, w }];
       drawAt(sp);
       if (this.symmetryOn) drawAt(this.mirrorPoint(sp));
       this.render();
@@ -2848,6 +2879,118 @@ export class StudioEngine {
     }
 
     let p = rawP;
+    const carryModes = ['line', 'rect', 'ellipse', 'pen', 'marq', 'lasso', 'loopPick'];
+    const rightHeld = (e.buttons & 2) !== 0;
+    if (rightHeld && carryModes.includes(this.drag.mode)) {
+      if (!this.rightCarryPt) {
+        this.rightCarryPt = rawP;
+      } else {
+        const dx = rawP.x - this.rightCarryPt.x;
+        const dy = rawP.y - this.rightCarryPt.y;
+        this.rightCarryPt = rawP;
+        if (dx !== 0 || dy !== 0) {
+          this.drag.p0.x += dx;
+          this.drag.p0.y += dy;
+          this.drag.last.x += dx;
+          this.drag.last.y += dy;
+          if (this.drag.rawLast) {
+            this.drag.rawLast.x += dx;
+            this.drag.rawLast.y += dy;
+          }
+          for (const pt of this.drag.pts) {
+            pt.x += dx;
+            pt.y += dy;
+          }
+          if (this.rulerAnchor) {
+            this.rulerAnchor.x += dx;
+            this.rulerAnchor.y += dy;
+          }
+          for (const smp of this.penDragSamples) {
+            smp.x += dx;
+            smp.y += dy;
+          }
+          if (this.drag.mode === 'marq' || this.drag.mode === 'lasso') {
+            this.drawUI();
+          } else if (this.drag.mode === 'loopPick') {
+            const g = this.liveC!.getContext('2d')!;
+            g.clearRect(0, 0, this.W, this.H);
+            g.save();
+            g.strokeStyle = '#ff6a4d';
+            g.lineWidth = 2 / this.zoom;
+            g.setLineDash([6 / this.zoom, 4 / this.zoom]);
+            g.strokeRect(
+              Math.min(this.drag.p0.x, this.drag.last.x),
+              Math.min(this.drag.p0.y, this.drag.last.y),
+              Math.abs(this.drag.last.x - this.drag.p0.x),
+              Math.abs(this.drag.last.y - this.drag.p0.y),
+            );
+            g.restore();
+          } else if (this.drag.mode === 'line' || this.drag.mode === 'rect' || this.drag.mode === 'ellipse') {
+            if (this.liveC) this.liveC.style.opacity = String(this.penState.alpha);
+            const g = this.liveC!.getContext('2d')!;
+            g.clearRect(0, 0, this.W, this.H);
+            g.save();
+            g.globalAlpha = 1;
+            paintShape(
+              g,
+              this.drag.mode,
+              this.drag.p0,
+              this.drag.last,
+              this.penState.size,
+              this.color,
+              this.fillShape,
+              this.fillColor,
+              this.outlineShape,
+            );
+            if (this.symmetryOn) {
+              this.paintMirroredShape(
+                g,
+                this.drag.mode,
+                this.drag.p0,
+                this.drag.last,
+                this.penState.size,
+                this.color,
+                this.fillShape,
+                this.fillColor,
+                this.outlineShape,
+              );
+            }
+            g.restore();
+          } else if (this.drag.mode === 'pen') {
+            if (this.rulerAnchor) {
+              const g = this.liveC!.getContext('2d')!;
+              g.clearRect(0, 0, this.W, this.H);
+              const st = this.curToolState();
+              const drawSeg = (aPt: Point, bPt: Point) => {
+                g.save();
+                g.globalAlpha = 1;
+                if (st.brush === 'round') {
+                  g.strokeStyle = this.color;
+                  g.fillStyle = this.color;
+                  paintSeg(g, aPt, bPt, st.size);
+                } else {
+                  brushSeg(g, aPt, bPt, st.size, this.color, st.brush);
+                }
+                g.restore();
+              };
+              drawSeg(this.rulerAnchor, this.drag.last);
+              if (this.symmetryOn) {
+                drawSeg(this.mirrorPoint(this.rulerAnchor), this.mirrorPoint(this.drag.last));
+              }
+            } else {
+              this.redrawLivePenSamples();
+            }
+          }
+        }
+      }
+      if (this.viewEl) this.viewEl.style.cursor = 'move';
+      return;
+    }
+    if (!rightHeld && this.rightCarryPt) {
+      this.rightCarryPt = null;
+      this.updateHoverCursor(rawP, e.pointerType);
+    }
+
     if (this.drag.mode === 'arcCtrl' && this.floatSel) {
       this.tweenCurveCtrl = { x: p.x, y: p.y };
       this.drawUI();
@@ -3045,6 +3188,7 @@ export class StudioEngine {
         }
         g.restore();
       };
+      this.penDragSamples.push({ x: n.x, y: n.y, w });
       paintBoth(this.drag.last, n);
       if (this.symmetryOn) {
         paintBoth(this.mirrorPoint(this.drag.last), this.mirrorPoint(n));
@@ -3100,7 +3244,61 @@ export class StudioEngine {
     }
   }
 
+  private redrawLivePenSamples(): void {
+    if (!this.liveC) return;
+    const g = this.liveC.getContext('2d');
+    if (!g) return;
+    g.clearRect(0, 0, this.W, this.H);
+    const st = this.curToolState();
+    const samples = this.penDragSamples;
+    if (!samples.length) return;
+    const paintDotAt = (pt: { x: number; y: number; w: number }) => {
+      g.save();
+      g.globalAlpha = 1;
+      if (st.brush === 'round') {
+        g.fillStyle = this.color;
+        paintDot(g, pt, pt.w);
+      } else {
+        brushSeg(g, pt, pt, pt.w, this.color, st.brush);
+      }
+      g.restore();
+    };
+    const paintSegBetween = (a: { x: number; y: number; w: number }, b: { x: number; y: number; w: number }) => {
+      g.save();
+      g.globalAlpha = 1;
+      if (st.brush === 'round') {
+        g.strokeStyle = this.color;
+        g.fillStyle = this.color;
+        paintSeg(g, a, b, b.w);
+      } else {
+        brushSeg(g, a, b, b.w, this.color, st.brush);
+      }
+      g.restore();
+    };
+    paintDotAt(samples[0]);
+    if (this.symmetryOn) {
+      const mp0 = this.mirrorPoint(samples[0]);
+      paintDotAt({ x: mp0.x, y: mp0.y, w: samples[0].w });
+    }
+    for (let i = 1; i < samples.length; i++) {
+      paintSegBetween(samples[i - 1], samples[i]);
+      if (this.symmetryOn) {
+        const mA = this.mirrorPoint(samples[i - 1]);
+        const mB = this.mirrorPoint(samples[i]);
+        paintSegBetween({ x: mA.x, y: mA.y, w: samples[i - 1].w }, { x: mB.x, y: mB.y, w: samples[i].w });
+      }
+    }
+  }
+
   onStagePointerUp(e: PointerEvent): void {
+    if (e.button === 2) {
+      this.rightCarryPt = null;
+      if ((e.buttons & 1) !== 0 && this.drag) {
+        this.updateHoverCursor(this.toStage(e.clientX, e.clientY), e.pointerType);
+        return;
+      }
+    }
+    this.rightCarryPt = null;
     try {
       if (this.viewEl?.hasPointerCapture?.(e.pointerId)) {
         this.viewEl.releasePointerCapture(e.pointerId);
@@ -3180,10 +3378,14 @@ export class StudioEngine {
       this.drawUI();
       return;
     }
-    if (!this.drag) return;
+    if (!this.drag) {
+      this.penDragSamples = [];
+      return;
+    }
 
     const d = this.drag;
     this.drag = null;
+    this.penDragSamples = [];
 
     if (d.mode === 'arcCtrl') {
       this.drawUI();
@@ -6091,14 +6293,18 @@ export class StudioEngine {
     this.emit();
   }
 
+  private invalidateWaveCache(bumpVersion = true): void {
+    this.frameWaveCache = null;
+    if (bumpVersion) this.audioAnalysisVersion++;
+  }
+
   private clampLoopRange(): void {
+    if (!this.playbackRange) return;
     const maxI = Math.max(0, this.frames.length - 1);
-    if (this.loopIn != null && this.loopIn > maxI) this.loopIn = null;
-    if (this.loopOut != null && this.loopOut > maxI) this.loopOut = maxI;
-    if (this.loopIn != null && this.loopOut != null && this.loopOut < this.loopIn) {
-      this.loopIn = null;
-      this.loopOut = null;
-    }
+    const startFrame = clamp(this.playbackRange.startFrame, 0, maxI);
+    const endFrame = clamp(this.playbackRange.endFrame, 0, maxI);
+    this.playbackRange =
+      startFrame <= endFrame ? { startFrame, endFrame } : { startFrame: endFrame, endFrame: startFrame };
   }
 
   deleteFrame(at?: number): void {
@@ -6152,6 +6358,7 @@ export class StudioEngine {
     this.frameSel.forEach((i) => {
       if (this.frames[i]) this.frames[i].hold = h;
     });
+    this.invalidateWaveCache();
     this.dirty();
     this.emit();
     this.toast(`Hold ×${h} set on ${this.frameSel.size} frames`);
@@ -6227,12 +6434,14 @@ export class StudioEngine {
     const f = this.curF();
     if (!f) return;
     f.hold = clamp(hold, 1, 24);
+    this.invalidateWaveCache();
     this.dirty();
     this.emit();
   }
 
   setFps(fps: number): void {
     this.fps = clamp(fps, 1, 60);
+    this.invalidateWaveCache();
     this.dirty();
     this.emit();
   }
@@ -6243,14 +6452,53 @@ export class StudioEngine {
     this.emit();
   }
 
-  setLoopRange(inIdx: number | null, outIdx: number | null): void {
-    const maxI = Math.max(0, this.frames.length - 1);
-    this.loopIn = inIdx == null ? null : clamp(inIdx, 0, maxI);
-    this.loopOut = outIdx == null ? null : clamp(outIdx, 0, maxI);
-    if (this.loopIn != null && this.loopOut != null && this.loopOut < this.loopIn) {
-      [this.loopIn, this.loopOut] = [this.loopOut, this.loopIn];
+  setPlaybackRange(range: PlaybackRange | null): void {
+    if (!range) {
+      this.playbackRange = null;
+      this.emit();
+      return;
     }
+    const maxI = Math.max(0, this.frames.length - 1);
+    const a = clamp(Math.round(range.startFrame), 0, maxI);
+    const b = clamp(Math.round(range.endFrame), 0, maxI);
+    this.playbackRange = a <= b ? { startFrame: a, endFrame: b } : { startFrame: b, endFrame: a };
     this.emit();
+  }
+
+  ensurePlaybackRange(): void {
+    if (this.playbackRange) {
+      this.setPlaybackRange(null);
+      return;
+    }
+    const maxI = Math.max(0, this.frames.length - 1);
+    if (maxI === 0) {
+      this.setPlaybackRange({ startFrame: 0, endFrame: 0 });
+      return;
+    }
+    const startFrame = clamp(this.fi, 0, maxI);
+    const endFrame = clamp(Math.max(startFrame + 1, Math.min(maxI, startFrame + 4)), startFrame, maxI);
+    this.setPlaybackRange({ startFrame, endFrame });
+  }
+
+  setLoopRange(inIdx: number | null, outIdx: number | null): void {
+    if (inIdx == null && outIdx == null) {
+      this.setPlaybackRange(null);
+      return;
+    }
+    const maxI = Math.max(0, this.frames.length - 1);
+    const curStart = this.playbackRange ? this.playbackRange.startFrame : 0;
+    const curEnd = this.playbackRange ? this.playbackRange.endFrame : maxI;
+    const a = inIdx == null ? curStart : clamp(inIdx, 0, maxI);
+    const b = outIdx == null ? curEnd : clamp(outIdx, 0, maxI);
+    this.setPlaybackRange({ startFrame: a, endFrame: b });
+  }
+
+  private getEffectivePlaybackBounds(): { minF: number; maxF: number } {
+    const lastIdx = Math.max(0, this.frames.length - 1);
+    if (!this.playbackRange) return { minF: 0, maxF: lastIdx };
+    const minF = clamp(this.playbackRange.startFrame, 0, lastIdx);
+    const maxF = clamp(this.playbackRange.endFrame, minF, lastIdx);
+    return { minF, maxF };
   }
 
   // ---------- Playback ----------
@@ -6270,8 +6518,7 @@ export class StudioEngine {
     }
     this.commitFloat();
     if (this.playing) return;
-    const minF = this.loopIn != null ? clamp(this.loopIn, 0, this.frames.length - 1) : 0;
-    const maxF = this.loopOut != null ? clamp(this.loopOut, minF, this.frames.length - 1) : this.frames.length - 1;
+    const { minF, maxF } = this.getEffectivePlaybackBounds();
     if (this.fi < minF || this.fi > maxF) this.fi = minF;
     this.playing = true;
     this.pausedSession = false;
@@ -6291,12 +6538,15 @@ export class StudioEngine {
         this.tickIndex++;
         if (this.tickIndex >= hold) {
           this.tickIndex = 0;
-          const endBound = this.loopOut != null ? clamp(this.loopOut, minF, this.frames.length - 1) : this.frames.length - 1;
-          if (this.fi + 1 <= endBound) {
+          const bounds = this.getEffectivePlaybackBounds();
+          if (this.fi < bounds.minF) {
+            this.fi = bounds.minF;
+            this.startAllAudioAt(bounds.minF);
+          } else if (this.fi + 1 <= bounds.maxF) {
             this.fi++;
           } else if (this.loop) {
-            this.fi = minF;
-            this.startAllAudioAt(minF);
+            this.fi = bounds.minF;
+            this.startAllAudioAt(bounds.minF);
           } else {
             this.stop();
             return;
@@ -6529,9 +6779,13 @@ export class StudioEngine {
       this.audDuration = el.duration || 0;
       this.emit();
     };
-    const { buf, peaks } = await decodeAudioAndPeaks(blob);
+    const { buf, peaks, envelope, envelopeRate } = await decodeAudioAndPeaks(blob);
     this.audBuf = buf;
     this.audPeaks = peaks;
+    this.audEnvelope = envelope;
+    this.audEnvelopeRate = envelopeRate;
+    if (!this.audDuration && buf?.duration) this.audDuration = buf.duration;
+    this.invalidateWaveCache();
     this.drawWave();
     this.emit();
   }
@@ -6544,6 +6798,52 @@ export class StudioEngine {
       duration: this.audDuration || this.audBuf?.duration || 0,
       buf: this.audBuf,
     };
+  }
+
+  setWaveformStyle(style: WaveformStyle): void {
+    this.waveformStyle = style;
+    try {
+      localStorage.setItem('tw-wave-style', style);
+    } catch {
+      // ignore
+    }
+    this.emit();
+  }
+
+  getTimelineWaveformData(samplesPerFrame = 16): Float32Array {
+    const holdsSig = this.frames.map((f) => f.hold || 1).join(',');
+    const extrasSig = this.extraTracks
+      .map((t) => `${t.id}:${t.vol}:${t.offset}:${t.trim}:${t.trimEnd}:${t.envelope?.length || 0}`)
+      .join('|');
+    const mainDur = this.audDuration || this.audBuf?.duration || 0;
+    const key = `${this.audioAnalysisVersion}:${this.fps}:${samplesPerFrame}:${this.audVol}:${this.audStartFrame}:${this.audTrim}:${mainDur}:${this.audEnvelope?.length || 0}:${holdsSig}:${extrasSig}`;
+    if (this.frameWaveCache && this.frameWaveCache.key === key && this.frameWaveCache.samplesPerFrame === samplesPerFrame) {
+      return this.frameWaveCache.data;
+    }
+    const data = buildFrameWaveformData({
+      frames: this.frames,
+      fps: this.fps,
+      samplesPerFrame,
+      mainEnvelope: this.audEnvelope,
+      mainEnvelopeRate: this.audEnvelopeRate,
+      mainDuration: mainDur,
+      mainVol: this.audVol,
+      mainStartFrame: this.audStartFrame,
+      mainTrim: this.audTrim,
+      extraTracks: this.extraTracks,
+    });
+    this.frameWaveCache = { key, samplesPerFrame, data };
+    return data;
+  }
+
+  scrubAudioAtFrameFraction(fi: number, fracInFrame: number): void {
+    if (!this.audioScrubOn || !this.audBuf) return;
+    const safeFi = clamp(fi, 0, Math.max(0, this.frames.length - 1));
+    const hold = this.frames[safeFi]?.hold || 1;
+    const playT = (this.ticksAt(safeFi) + clamp(fracInFrame, 0, 1) * hold) / Math.max(1, this.fps);
+    const startSec = (this.audStartFrame - 1) / Math.max(1, this.fps);
+    const t = playT - startSec + this.audTrim;
+    if (t >= 0 && t < this.audBuf.duration) this.scrubAudioAtSec(t);
   }
 
   jumpToTimeSec(sec: number): void {
@@ -6569,6 +6869,8 @@ export class StudioEngine {
     this.audDuration = 0;
     this.audBuf = null;
     this.audPeaks = null;
+    this.audEnvelope = null;
+    this.invalidateWaveCache();
     this.drawWave();
     this.dirty();
     this.emit();
@@ -6577,12 +6879,14 @@ export class StudioEngine {
   setAudioVol(pct: number): void {
     this.audVol = clamp(pct, 0, 100) / 100;
     if (this.audEl) this.audEl.volume = this.audVol;
+    this.invalidateWaveCache();
     this.dirty();
     this.emit();
   }
 
   setAudioStartFrame(frameNum: number): void {
     this.audStartFrame = Math.max(1, Math.round(frameNum));
+    this.invalidateWaveCache();
     this.drawWave();
     this.dirty();
     this.emit();
@@ -6590,6 +6894,7 @@ export class StudioEngine {
 
   setAudioTrim(sec: number): void {
     this.audTrim = Math.max(0, sec);
+    this.invalidateWaveCache();
     this.drawWave();
     this.dirty();
     this.emit();
@@ -6661,9 +6966,23 @@ export class StudioEngine {
       trim: 0,
       trimEnd: 0,
     };
-    el.onloadedmetadata = () => this.emit();
+    el.onloadedmetadata = () => {
+      if (Number.isFinite(el.duration) && el.duration > 0) clip.duration = el.duration;
+      this.invalidateWaveCache();
+      this.emit();
+    };
     this.extraTracks.push(clip);
+    void decodeBlobEnvelope(blob, this.audEnvelopeRate).then((res) => {
+      if (res.envelope) {
+        clip.envelope = res.envelope;
+        clip.envelopeRate = res.envelopeRate;
+        if (res.duration > 0) clip.duration = res.duration;
+        this.invalidateWaveCache();
+        this.emit();
+      }
+    });
     if (!silent) {
+      this.invalidateWaveCache();
       this.dirty();
       this.emit();
       this.toast(`Track added: ${name}`);
@@ -6689,6 +7008,7 @@ export class StudioEngine {
     if (patch.offset != null) tr.offset = Math.max(-30, patch.offset);
     if (patch.trim != null) tr.trim = Math.max(0, patch.trim);
     if (patch.trimEnd != null) tr.trimEnd = Math.max(0, patch.trimEnd);
+    this.invalidateWaveCache();
     this.dirty();
     this.emit();
   }
@@ -6704,15 +7024,22 @@ export class StudioEngine {
     }
     if (tr.url) URL.revokeObjectURL(tr.url);
     this.extraTracks.splice(i, 1);
+    this.invalidateWaveCache();
     this.dirty();
     this.emit();
   }
 
   private startAllAudioAt(fi: number): void {
     this.stopAllAudio();
-    const playT = this.ticksAt(fi) / Math.max(1, this.fps);
+    const safeFps = Math.max(1, this.fps);
+    const playT = this.ticksAt(fi) / safeFps;
+    const rangeEndAnimT = this.playbackRange
+      ? (this.ticksAt(this.playbackRange.endFrame) + (this.frames[this.playbackRange.endFrame]?.hold || 1)) / safeFps
+      : null;
+    const remainingRangeSec = rangeEndAnimT != null ? Math.max(0.02, rangeEndAnimT - playT) : null;
+
     if (this.audEl) {
-      const startSec = (this.audStartFrame - 1) / Math.max(1, this.fps);
+      const startSec = (this.audStartFrame - 1) / safeFps;
       const t = playT - startSec + this.audTrim;
       if (t >= 0) {
         if (t < (this.audDuration || 9999)) {
@@ -6720,13 +7047,22 @@ export class StudioEngine {
           this.audEl.volume = this.audVol;
           this.audEl.play().catch(() => {});
         }
-      } else {
+      } else if (remainingRangeSec == null || -t < remainingRangeSec) {
         this.audDelayTimer = setTimeout(() => {
           if (!this.playing || !this.audEl) return;
           this.audEl.currentTime = this.audTrim;
           this.audEl.volume = this.audVol;
           this.audEl.play().catch(() => {});
         }, -t * 1000);
+      }
+      if (remainingRangeSec != null) {
+        this.audEndTimer = setTimeout(() => {
+          try {
+            this.audEl?.pause();
+          } catch {
+            // ignore
+          }
+        }, remainingRangeSec * 1000);
       }
     }
     this.extraTracks.forEach((tr) => {
@@ -6749,19 +7085,28 @@ export class StudioEngine {
         tr.el.currentTime = t;
         tr.el.volume = tr.vol;
         tr.el.play().catch(() => {});
-        if (maxEnd != null && (tr.trimEnd || 0) > 0) {
-          scheduleStop(maxEnd - t);
-        }
-      } else {
+        const stopAfter =
+          maxEnd != null && (tr.trimEnd || 0) > 0
+            ? remainingRangeSec != null
+              ? Math.min(maxEnd - t, remainingRangeSec)
+              : maxEnd - t
+            : remainingRangeSec;
+        if (stopAfter != null) scheduleStop(stopAfter);
+      } else if (remainingRangeSec == null || -t < remainingRangeSec) {
         tr._delayTimer = setTimeout(() => {
           if (!this.playing) return;
           if (maxEnd != null && tr.trim >= maxEnd) return;
           tr.el.currentTime = tr.trim;
           tr.el.volume = tr.vol;
           tr.el.play().catch(() => {});
-          if (maxEnd != null && (tr.trimEnd || 0) > 0) {
-            scheduleStop(maxEnd - tr.trim);
-          }
+          const afterStartRange = remainingRangeSec != null ? remainingRangeSec - -t : null;
+          const stopAfter =
+            maxEnd != null && (tr.trimEnd || 0) > 0
+              ? afterStartRange != null
+                ? Math.min(maxEnd - tr.trim, afterStartRange)
+                : maxEnd - tr.trim
+              : afterStartRange;
+          if (stopAfter != null) scheduleStop(stopAfter);
         }, -t * 1000);
       }
     });
@@ -6771,6 +7116,10 @@ export class StudioEngine {
     if (this.audDelayTimer) {
       clearTimeout(this.audDelayTimer);
       this.audDelayTimer = null;
+    }
+    if (this.audEndTimer) {
+      clearTimeout(this.audEndTimer);
+      this.audEndTimer = null;
     }
     if (this.audEl) {
       try {
@@ -7943,8 +8292,7 @@ export class StudioEngine {
   private resetTransientState(): void {
     this.floatSel = null;
     this.soloLi = null;
-    this.loopIn = null;
-    this.loopOut = null;
+    this.playbackRange = null;
     this.rigOverlay = null;
     this.rigDragJoint = null;
     this.curveAnchors = [];
@@ -8029,10 +8377,12 @@ export class StudioEngine {
     this.audDuration = 0;
     this.audBuf = null;
     this.audPeaks = null;
+    this.audEnvelope = null;
     this.extraTracks.forEach((t) => {
       if (t.url) URL.revokeObjectURL(t.url);
     });
     this.extraTracks = [];
+    this.invalidateWaveCache();
   }
 
   newProject(name = 'Untitled'): void {
@@ -8985,8 +9335,7 @@ export class StudioEngine {
       ];
       this.fi = 0;
       this.li = 0;
-      this.loopIn = 0;
-      this.loopOut = 0;
+      this.playbackRange = null;
       this.frameSel.clear();
     }
 
