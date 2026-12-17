@@ -52,7 +52,7 @@ export interface OutlineSpec {
 }
 
 export interface ShapeSpec {
-  t: 'line' | 'rect' | 'ellipse';
+  t: 'line' | 'rect' | 'ellipse' | 'curve' | 'bspline';
   a: Point;
   b: Point;
   size: number;
@@ -62,6 +62,9 @@ export interface ShapeSpec {
   stroke?: boolean;
   cx0: number;
   cy0: number;
+  closed?: boolean;
+  curveAnchors?: CurveAnchor[];
+  bsplineNodes?: BSplineNode[];
 }
 
 export interface TextSpec {
@@ -324,7 +327,8 @@ export interface SelectionPropsSnapshot {
   isTempGroup: boolean;
   kidCount: number;
   hasShape: boolean;
-  shapeType?: 'line' | 'rect' | 'ellipse' | null;
+  shapeType?: ShapeSpec['t'] | null;
+  shapeClosed?: boolean;
   shapeEditable: boolean;
   shapeSize: number;
   shapeFill: boolean;

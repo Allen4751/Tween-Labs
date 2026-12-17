@@ -186,10 +186,21 @@ export function cloneCanvas(src: HTMLCanvasElement): HTMLCanvasElement {
   return c;
 }
 
+export function cloneShapeSpec(sh: SceneNode['shape']): SceneNode['shape'] {
+  if (!sh) return null;
+  return {
+    ...sh,
+    a: { ...sh.a },
+    b: { ...sh.b },
+    curveAnchors: sh.curveAnchors ? sh.curveAnchors.map((pt) => ({ ...pt })) : undefined,
+    bsplineNodes: sh.bsplineNodes ? sh.bsplineNodes.map((pt) => ({ ...pt })) : undefined,
+  };
+}
+
 export function cloneNode(n: SceneNode): SceneNode {
   const c = Object.assign({}, n);
   c._outCache = null;
-  if (n.shape) c.shape = Object.assign({}, n.shape, { a: Object.assign({}, n.shape.a), b: Object.assign({}, n.shape.b) });
+  if (n.shape) c.shape = cloneShapeSpec(n.shape);
   if (n.textSpec) c.textSpec = Object.assign({}, n.textSpec);
   if (n.outline) c.outline = Object.assign({}, n.outline);
   if (n.kids) c.kids = n.kids.map(cloneNode);

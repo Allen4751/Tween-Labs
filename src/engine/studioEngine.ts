@@ -115,6 +115,7 @@ import {
   cloneLayer,
   cloneMetaList,
   cloneNode,
+  cloneShapeSpec,
   colorFxActive,
   composeChild,
   disposeCanvas,
@@ -151,7 +152,8 @@ import {
 import { traceBSplinePath } from './bspline';
 import { type AnimTemplate, buildTemplate, drawMouth, stageFit, stick } from './templates';
 
-const BASE_SWATCHES = ['#1b1f2a', '#ffffff', '#e8472f', '#f4a236', '#2e9e66', '#2d6cdf', '#7b4fe0'];
+const BASE_SWATCHES = ['#000000', '#ffffff', '#e8472f', '#f4a236', '#2e9e66', '#2d6cdf', '#7b4fe0'];
+const BASE_SWATCH_SET = new Set(BASE_SWATCHES.map((s) => s.toLowerCase()));
 const PT_MAP: Record<ToolId, string> = {
   sel: 'v',
   pen: 'b',
@@ -207,7 +209,9 @@ export class StudioEngine {
 
   tool: ToolId = 'pen';
   prevTool: ToolId = 'pen';
-  color = '#1b1f2a';
+  private lastDrawTool: ToolId = 'pen';
+  private lastDrawColor = '#000000';
+  color = '#000000';
   fillColor = '#e8472f';
   recent: string[] = [];
   penState = { size: 6, alpha: 1, brush: 'round' as BrushId, smooth: 0.35, press: true };
@@ -215,7 +219,7 @@ export class StudioEngine {
   fillShape = false;
   outlineShape = true;
   penOutlineOn = false;
-  penOutlineColor = '#1b1f2a';
+  penOutlineColor = '#000000';
   penOutlineWidth = 3;
   objMode = true;
   safeGuides = false;
@@ -268,9 +272,14 @@ export class StudioEngine {
   onionN = 2;
   onionOp = 0.28;
 
-  ruler: RulerState = { on: false, x1: 220, y1: 270, x2: 740, y2: 270 };
+  ruler: RulerState = { on: false, x1: 0, y1: 270, x2: 960, y2: 270 };
+  private rulerInitialized = false;
+  private rulerHover: 0 | 1 | 2 | null = null;
   rulerDrag: { handle: 0 | 1 | 2; p0: Point; r0: RulerState } | null = null;
   rulerAnchor: Point | null = null;
+  private lastDoubleFinishTs = 0;
+  private lastDotUndoTs = 0;
+  private lastDotPt: Point | null = null;
 
   zoom = 1;
   panX = 0;
@@ -393,7 +402,20 @@ export class StudioEngine {
     try {
       this.objMode = localStorage.getItem('tw-objmode') !== '0';
       const rec = localStorage.getItem('tw-recent');
-      if (rec) this.recent = JSON.parse(rec);
+      if (rec) {
+        const parsed = JSON.parse(rec);
+        if (Array.isArray(parsed)) {
+          const seen = new Set<string>();
+          this.recent = parsed
+            .map((x) => (typeof x === 'string' ? x.trim().toLowerCase() : ''))
+            .filter((x) => {
+              if (!isValidHex(x) || BASE_SWATCH_SET.has(x) || seen.has(x)) return false;
+              seen.add(x);
+              return true;
+            })
+            .slice(0, 12);
+        }
+      }
     } catch {
       this.objMode = true;
     }
@@ -438,19 +460,20 @@ export class StudioEngine {
         kidCount: fs.kids ? fs.kids.length : 0,
         hasShape: !!sh,
         shapeType: sh ? sh.t : null,
+        shapeClosed: sh ? this.isClosedVectorShape(sh) : false,
         shapeEditable: !!sh,
         shapeSize: sh ? sh.size : 6,
         shapeFill: sh ? !!sh.fill : false,
         shapeStroke: sh ? sh.stroke !== false : true,
-        shapeColor: sh ? sh.color : '#1b1f2a',
+        shapeColor: sh ? sh.color : '#000000',
         shapeFillColor: sh ? sh.fillColor || sh.color : this.fillColor,
         hasText: !!fs.textSpec,
-        textColor: fs.textSpec ? fs.textSpec.color : '#1b1f2a',
+        textColor: fs.textSpec ? fs.textSpec.color : '#000000',
         hasOutline: fs.textSpec
           ? (fs.textSpec.outlineWidth || 0) > 0
           : !!(outSpec && outSpec.width > 0),
         outlineColor: fs.textSpec
-          ? fs.textSpec.outlineColor || '#1b1f2a'
+          ? fs.textSpec.outlineColor || '#000000'
           : outSpec
             ? outSpec.color
             : this.penOutlineColor,
@@ -1481,91 +1504,139 @@ export class StudioEngine {
     }
   }
 
-  private rulerCenterHandle(): Point {
-    const dx = this.ruler.x2 - this.ruler.x1;
-    const dy = this.ruler.y2 - this.ruler.y1;
-    const L = Math.hypot(dx, dy) || 1;
-    const nx = -dy / L;
-    const ny = dx / L;
-    const offset = 18 / this.zoom;
-    return {
-      x: (this.ruler.x1 + this.ruler.x2) / 2 + nx * offset,
-      y: (this.ruler.y1 + this.ruler.y2) / 2 + ny * offset,
-    };
-  }
-
-  private drawRuler(g: CanvasRenderingContext2D): void {
+  private getRulerGeometry(): { cx: number; cy: number; ux: number; uy: number; angle: number; arm: number } {
+    const cx = (this.ruler.x1 + this.ruler.x2) / 2;
+    const cy = (this.ruler.y1 + this.ruler.y2) / 2;
     const dx = this.ruler.x2 - this.ruler.x1;
     const dy = this.ruler.y2 - this.ruler.y1;
     const L = Math.hypot(dx, dy) || 1;
     const ux = dx / L;
     const uy = dy / L;
+    const angle = Math.atan2(uy, ux);
+    const arm = clamp(Math.min(this.W, this.H) * 0.34, 120, 260);
+    return { cx, cy, ux, uy, angle, arm };
+  }
+
+  private getRulerHandles(): { movePt: Point; rotA: Point; rotB: Point } {
+    const { cx, cy, ux, uy, arm } = this.getRulerGeometry();
+    return {
+      movePt: { x: cx, y: cy },
+      rotA: { x: cx - ux * arm, y: cy - uy * arm },
+      rotB: { x: cx + ux * arm, y: cy + uy * arm },
+    };
+  }
+
+  resetRuler(): void {
+    this.ruler = { on: true, x1: 0, y1: this.H / 2, x2: this.W, y2: this.H / 2 };
+    this.rulerInitialized = true;
+    this.drawUI();
+    this.emit();
+  }
+
+  private drawRuler(g: CanvasRenderingContext2D): void {
+    const { cx, cy, ux, uy, angle } = this.getRulerGeometry();
+    const { movePt, rotA, rotB } = this.getRulerHandles();
     const nx = -uy;
     const ny = ux;
     const u = 1 / this.zoom;
-    const bodyT = 36 * u;
+    const span = Math.max(this.W, this.H) * 2.5 + 1200;
+    const moveActive = this.rulerHover === 2 || this.rulerDrag?.handle === 2;
+    const rotAActive = this.rulerHover === 0 || this.rulerDrag?.handle === 0;
+    const rotBActive = this.rulerHover === 1 || this.rulerDrag?.handle === 1;
+    const anyActive = moveActive || rotAActive || rotBActive;
+
     g.save();
-    // Extended guide line along ruler top edge
-    g.strokeStyle = 'rgba(45,108,223,.35)';
-    g.lineWidth = u;
-    g.setLineDash([6 * u, 6 * u]);
+    // Crisp straight guide line extending across the whole canvas (like Mirror line, no box)
+    g.strokeStyle = anyActive ? 'rgba(45, 108, 223, 0.95)' : 'rgba(45, 108, 223, 0.78)';
+    g.lineWidth = (anyActive ? 2.2 : 1.7) * u;
     g.beginPath();
-    g.moveTo(this.ruler.x1 - ux * 2000, this.ruler.y1 - uy * 2000);
-    g.lineTo(this.ruler.x2 + ux * 2000, this.ruler.y2 + uy * 2000);
-    g.stroke();
-    g.setLineDash([]);
-
-    // Translucent ruler body below the drawing edge
-    g.fillStyle = 'rgba(245, 196, 70, 0.28)';
-    g.strokeStyle = 'rgba(180, 125, 10, 0.75)';
-    g.lineWidth = 1.3 * u;
-    g.beginPath();
-    g.moveTo(this.ruler.x1, this.ruler.y1);
-    g.lineTo(this.ruler.x2, this.ruler.y2);
-    g.lineTo(this.ruler.x2 + nx * bodyT, this.ruler.y2 + ny * bodyT);
-    g.lineTo(this.ruler.x1 + nx * bodyT, this.ruler.y1 + ny * bodyT);
-    g.closePath();
-    g.fill();
+    g.moveTo(cx - ux * span, cy - uy * span);
+    g.lineTo(cx + ux * span, cy + uy * span);
     g.stroke();
 
-    // Tick marks along the drawing edge
-    const step = this.zoom >= 1.2 ? 10 : this.zoom >= 0.5 ? 20 : 50;
-    g.strokeStyle = 'rgba(120, 82, 5, 0.7)';
+    // Subtle hairline ticks perpendicular to the straight line so it reads clearly as a ruler
+    const step = this.zoom >= 1.2 ? 20 : this.zoom >= 0.5 ? 40 : 80;
+    const halfTicks = Math.ceil((Math.max(this.W, this.H) * 1.2) / step);
+    g.strokeStyle = 'rgba(45, 108, 223, 0.45)';
     g.lineWidth = u;
-    for (let w = 0, k = 0; w <= L; w += step, k++) {
-      const tickLen = (k % 5 === 0 ? 12 : 6) * u;
-      const x = this.ruler.x1 + ux * w;
-      const y = this.ruler.y1 + uy * w;
+    for (let k = -halfTicks; k <= halfTicks; k++) {
+      if (k === 0) continue;
+      const dist = k * step;
+      const tickLen = (k % 5 === 0 ? 7 : 3.5) * u;
+      const px = cx + ux * dist;
+      const py = cy + uy * dist;
       g.beginPath();
-      g.moveTo(x, y);
-      g.lineTo(x + nx * tickLen, y + ny * tickLen);
+      g.moveTo(px - nx * tickLen, py - ny * tickLen);
+      g.lineTo(px + nx * tickLen, py + ny * tickLen);
       g.stroke();
     }
 
-    // Active blue drawing edge
-    g.strokeStyle = '#2d6cdf';
-    g.lineWidth = 2 * u;
-    g.beginPath();
-    g.moveTo(this.ruler.x1, this.ruler.y1);
-    g.lineTo(this.ruler.x2, this.ruler.y2);
-    g.stroke();
-
-    // Endpoint handles (A, B) + center move handle (C)
-    const hr = 6.5 * u;
-    const ch = this.rulerCenterHandle();
+    // Two rotate/tilt knobs on the line
     [
-      [this.ruler.x1, this.ruler.y1, '#2d6cdf'],
-      [this.ruler.x2, this.ruler.y2, '#2d6cdf'],
-      [ch.x, ch.y, '#d97706'],
-    ].forEach(([px, py, stroke]) => {
-      g.fillStyle = '#fff';
-      g.strokeStyle = stroke as string;
+      { pt: rotA, active: rotAActive },
+      { pt: rotB, active: rotBActive },
+    ].forEach(({ pt, active }) => {
+      const r = (active ? 7 : 5.5) * u;
+      g.fillStyle = active ? '#2d6cdf' : '#ffffff';
+      g.strokeStyle = '#2d6cdf';
       g.lineWidth = 2 * u;
       g.beginPath();
-      g.arc(px as number, py as number, hr, 0, Math.PI * 2);
+      g.arc(pt.x, pt.y, r, 0, Math.PI * 2);
       g.fill();
       g.stroke();
+      g.fillStyle = active ? '#ffffff' : '#2d6cdf';
+      g.beginPath();
+      g.arc(pt.x, pt.y, 1.8 * u, 0, Math.PI * 2);
+      g.fill();
     });
+
+    // Center move grip with 4-way crosshair (matching Mirror symmetry grip)
+    const moveR = (moveActive ? 11.5 : 9.5) * u;
+    if (moveActive) {
+      g.fillStyle = 'rgba(45, 108, 223, 0.22)';
+      g.beginPath();
+      g.arc(movePt.x, movePt.y, moveR + 4 * u, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.fillStyle = '#2d6cdf';
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 2 * u;
+    g.beginPath();
+    g.arc(movePt.x, movePt.y, moveR, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+
+    const armCross = 4.5 * u;
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 1.6 * u;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(movePt.x - armCross, movePt.y);
+    g.lineTo(movePt.x + armCross, movePt.y);
+    g.moveTo(movePt.x, movePt.y - armCross);
+    g.lineTo(movePt.x, movePt.y + armCross);
+    g.stroke();
+
+    // Live angle / coordinate pill while dragging ruler
+    if (this.rulerDrag) {
+      const deg = Math.round((((angle * 180) / Math.PI) % 180 + 180) % 180);
+      const dispDeg = deg === 180 ? 0 : deg;
+      const label =
+        this.rulerDrag.handle === 2 ? `X ${Math.round(cx)} · Y ${Math.round(cy)}` : `${dispDeg}°`;
+      const anchor =
+        this.rulerDrag.handle === 0 ? rotA : this.rulerDrag.handle === 1 ? rotB : movePt;
+      g.font = `600 ${11 * u}px system-ui, sans-serif`;
+      const tw = g.measureText(label).width;
+      const px = anchor.x + 14 * u;
+      const py = anchor.y - 12 * u;
+      g.fillStyle = 'rgba(20, 21, 25, 0.88)';
+      g.beginPath();
+      g.roundRect(px, py - 10 * u, tw + 12 * u, 20 * u, 5 * u);
+      g.fill();
+      g.fillStyle = '#ffffff';
+      g.textBaseline = 'middle';
+      g.fillText(label, px + 6 * u, py);
+    }
     g.restore();
   }
 
@@ -1891,7 +1962,7 @@ export class StudioEngine {
       sy: s.sy,
       rot: s.rot || 0,
       alpha: s.alpha == null ? 1 : s.alpha,
-      shape: s.shape ? Object.assign({}, s.shape, { a: Object.assign({}, s.shape.a), b: Object.assign({}, s.shape.b) }) : null,
+      shape: cloneShapeSpec(s.shape),
       textSpec: s.textSpec ? Object.assign({}, s.textSpec) : null,
       outline: s.outline ? Object.assign({}, s.outline) : null,
       kids: s.kids || null,
@@ -2228,9 +2299,13 @@ export class StudioEngine {
       return;
     }
 
-    // Ruler handle drag (endpoints or center move handle)
+    // Ruler handle drag (endpoints rotate around center; center handle moves anywhere; double-click center resets horizontal)
     const rh = this.hitRulerHandle(p, e.pointerType);
     if (rh != null) {
+      if (rh === 2 && e.detail >= 2) {
+        this.resetRuler();
+        return;
+      }
       this.rulerDrag = { handle: rh, p0: p, r0: Object.assign({}, this.ruler) };
       return;
     }
@@ -2258,7 +2333,7 @@ export class StudioEngine {
           s: this.fPt(s, 0, 0),
           a0: Math.atan2(p.y - s.cy, p.x - s.cx),
           start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, alpha: s.alpha, w: s.w, h: s.h },
-          startShape: s.shape ? Object.assign({}, s.shape, { a: Object.assign({}, s.shape.a), b: Object.assign({}, s.shape.b) }) : null,
+          startShape: cloneShapeSpec(s.shape),
           preObjs,
         };
         return;
@@ -2323,8 +2398,18 @@ export class StudioEngine {
           return;
         }
       }
-      if (e.detail >= 2 && this.curveAnchors.length >= 2) {
-        this.finishCurveStroke();
+      if (e.detail >= 2) {
+        this.lastDoubleFinishTs = Date.now();
+        if (this.curveAnchors.length >= 2) {
+          const last = this.curveAnchors[this.curveAnchors.length - 1];
+          if (this.curveAnchors.length >= 3 && Math.hypot(last.x - p.x, last.y - p.y) <= 12 / this.zoom) {
+            this.curveAnchors.pop();
+          }
+          this.finishCurveStroke();
+        } else {
+          this.cancelCurveStroke();
+        }
+        this.setTool('sel');
         return;
       }
       this.curveAnchors.push({ x: p.x, y: p.y, hx: p.x, hy: p.y });
@@ -2346,13 +2431,19 @@ export class StudioEngine {
         this.emit();
         return;
       }
-      if (e.detail >= 2 && this.bsplineNodes.length >= 2) {
-        const last = this.bsplineNodes[this.bsplineNodes.length - 1];
-        if (this.bsplineNodes.length >= 3 && Math.hypot(last.x - p.x, last.y - p.y) <= Math.max(8 / this.zoom, hitTol)) {
-          this.bsplineNodes.pop();
-          this.bsplineRedoNodes = [];
+      if (e.detail >= 2) {
+        this.lastDoubleFinishTs = Date.now();
+        if (this.bsplineNodes.length >= 2) {
+          const last = this.bsplineNodes[this.bsplineNodes.length - 1];
+          if (this.bsplineNodes.length >= 3 && Math.hypot(last.x - p.x, last.y - p.y) <= Math.max(8 / this.zoom, hitTol)) {
+            this.bsplineNodes.pop();
+            this.bsplineRedoNodes = [];
+          }
+          this.finishBSplineStroke(this.bsplineClosed);
+        } else {
+          this.cancelBSplineStroke();
         }
-        this.finishBSplineStroke(this.bsplineClosed);
+        this.setTool('sel');
         return;
       }
       if (hitIdx !== -1) {
@@ -2416,7 +2507,7 @@ export class StudioEngine {
           pts: [],
           a0: 0,
           start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, alpha: s.alpha, w: s.w, h: s.h },
-          startShape: s.shape ? Object.assign({}, s.shape, { a: Object.assign({}, s.shape.a), b: Object.assign({}, s.shape.b) }) : null,
+          startShape: cloneShapeSpec(s.shape),
           preObjs,
         };
         return;
@@ -2658,8 +2749,14 @@ export class StudioEngine {
     if (this.symmetryDrag != null) {
       const sd = this.symmetryDrag;
       if (sd.mode === 'move') {
-        let nx = clamp(sd.startPos.x + (rawP.x - sd.p0.x), -this.W * 0.25, this.W * 1.25);
-        let ny = clamp(sd.startPos.y + (rawP.y - sd.p0.y), -this.H * 0.25, this.H * 1.25);
+        let ddx = rawP.x - sd.p0.x;
+        let ddy = rawP.y - sd.p0.y;
+        if (e.shiftKey) {
+          if (Math.abs(ddx) >= Math.abs(ddy)) ddy = 0;
+          else ddx = 0;
+        }
+        let nx = clamp(sd.startPos.x + ddx, -this.W * 0.25, this.W * 1.25);
+        let ny = clamp(sd.startPos.y + ddy, -this.H * 0.25, this.H * 1.25);
         if (!e.altKey) {
           const snapTol = 8 / Math.max(0.25, this.zoom);
           if (Math.abs(nx - this.W / 2) <= snapTol) nx = this.W / 2;
@@ -2670,10 +2767,9 @@ export class StudioEngine {
         const ax = sd.startPos;
         let angle = Math.atan2(rawP.y - ax.y, rawP.x - ax.x) + Math.PI / 2;
         if (e.shiftKey) {
-          const step = Math.PI / 12; // 15° increments
-          angle = Math.round(angle / step) * step;
+          angle = this.snapAngleHV45(angle);
         } else if (!e.altKey) {
-          const snapDeg = (2.5 * Math.PI) / 180;
+          const snapDeg = (3 * Math.PI) / 180;
           const quarter = Math.round(angle / (Math.PI / 2)) * (Math.PI / 2);
           if (Math.abs(angle - quarter) <= snapDeg) angle = quarter;
         }
@@ -2685,15 +2781,32 @@ export class StudioEngine {
 
     if (this.rulerDrag != null) {
       const rd = this.rulerDrag;
-      if (rd.handle === 0) {
-        this.ruler.x1 = rawP.x;
-        this.ruler.y1 = rawP.y;
-      } else if (rd.handle === 1) {
-        this.ruler.x2 = rawP.x;
-        this.ruler.y2 = rawP.y;
+      if (rd.handle === 0 || rd.handle === 1) {
+        const cx0 = (rd.r0.x1 + rd.r0.x2) / 2;
+        const cy0 = (rd.r0.y1 + rd.r0.y2) / 2;
+        const halfLen = Math.max(20, Math.hypot(rd.r0.x2 - rd.r0.x1, rd.r0.y2 - rd.r0.y1) / 2);
+        let angle = Math.atan2(rawP.y - cy0, rawP.x - cx0);
+        if (rd.handle === 0) angle += Math.PI;
+        if (e.shiftKey) {
+          angle = this.snapAngleHV45(angle);
+        } else if (!e.altKey) {
+          const snapDeg = (3 * Math.PI) / 180;
+          const quarter = Math.round(angle / (Math.PI / 2)) * (Math.PI / 2);
+          if (Math.abs(angle - quarter) <= snapDeg) angle = quarter;
+        }
+        const ux = Math.cos(angle);
+        const uy = Math.sin(angle);
+        this.ruler.x1 = cx0 - ux * halfLen;
+        this.ruler.y1 = cy0 - uy * halfLen;
+        this.ruler.x2 = cx0 + ux * halfLen;
+        this.ruler.y2 = cy0 + uy * halfLen;
       } else {
-        const dx = rawP.x - rd.p0.x;
-        const dy = rawP.y - rd.p0.y;
+        let dx = rawP.x - rd.p0.x;
+        let dy = rawP.y - rd.p0.y;
+        if (e.shiftKey) {
+          if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+          else dx = 0;
+        }
         this.ruler.x1 = rd.r0.x1 + dx;
         this.ruler.y1 = rd.r0.y1 + dy;
         this.ruler.x2 = rd.r0.x2 + dx;
@@ -2712,6 +2825,15 @@ export class StudioEngine {
         }
       } else if (this.symmetryHover !== null) {
         this.symmetryHover = null;
+      }
+      if (this.ruler.on) {
+        const rh = this.hitRulerHandle(rawP, e.pointerType);
+        if (rh !== this.rulerHover) {
+          this.rulerHover = rh;
+          this.drawUI();
+        }
+      } else if (this.rulerHover !== null) {
+        this.rulerHover = null;
       }
       if (this.tool === 'bspline' && this.bsplineNodes.length > 0) {
         const hitTol = (e.pointerType === 'touch' ? 16 : 10) / this.zoom;
@@ -2764,8 +2886,14 @@ export class StudioEngine {
       const st = this.drag.start;
       const h = this.drag.h || 'move';
       if (h === 'move') {
-        let nx = st.cx + p.x - this.drag.p0.x;
-        let ny = st.cy + p.y - this.drag.p0.y;
+        let ddx = p.x - this.drag.p0.x;
+        let ddy = p.y - this.drag.p0.y;
+        if (e.shiftKey) {
+          if (Math.abs(ddx) >= Math.abs(ddy)) ddy = 0;
+          else ddx = 0;
+        }
+        let nx = st.cx + ddx;
+        let ny = st.cy + ddy;
         this.activeSnapLines = {};
         if (this.snapGuidesOn && !e.altKey) {
           const snapped = this.computeSnapPosition(s, nx, ny);
@@ -2777,7 +2905,7 @@ export class StudioEngine {
         s.cy = ny;
       } else if (h === 'rot') {
         let ang = st.rot + Math.atan2(p.y - s.cy, p.x - s.cx) - this.drag.a0;
-        if (e.shiftKey) ang = (Math.round((ang * 12) / Math.PI) * Math.PI) / 12;
+        if (e.shiftKey) ang = this.snapAngleHV45(ang);
         this.setFloatPos(s, st.cx, st.cy, st.sx, st.sy, ang);
       } else {
         const c = Math.cos(st.rot || 0);
@@ -2929,13 +3057,14 @@ export class StudioEngine {
       if (e.shiftKey) {
         const dx = p.x - this.drag.p0.x;
         const dy = p.y - this.drag.p0.y;
-        const m = Math.max(Math.abs(dx), Math.abs(dy));
-        p =
-          this.drag.mode === 'line'
-            ? Math.abs(dx) > Math.abs(dy)
-              ? { x: p.x, y: this.drag.p0.y }
-              : { x: this.drag.p0.x, y: p.y }
-            : { x: this.drag.p0.x + Math.sign(dx) * m, y: this.drag.p0.y + Math.sign(dy) * m };
+        if (this.drag.mode === 'line') {
+          const ang = this.snapAngleHV45(Math.atan2(dy, dx));
+          const len = Math.hypot(dx, dy);
+          p = { x: this.drag.p0.x + Math.cos(ang) * len, y: this.drag.p0.y + Math.sin(ang) * len };
+        } else {
+          const m = Math.max(Math.abs(dx), Math.abs(dy));
+          p = { x: this.drag.p0.x + Math.sign(dx) * m, y: this.drag.p0.y + Math.sign(dy) * m };
+        }
       }
       this.drag.last = p;
       if (this.liveC) this.liveC.style.opacity = String(this.penState.alpha);
@@ -3232,7 +3361,15 @@ export class StudioEngine {
       }
 
       if (d.mode === 'pen' && this.objMode) {
+        const travel = Math.hypot((d.rawLast?.x ?? d.last.x) - d.p0.x, (d.rawLast?.y ?? d.last.y) - d.p0.y);
         this.liveToObject('Stroke');
+        if (travel < 3) {
+          this.lastDotUndoTs = Date.now();
+          this.lastDotPt = { x: d.p0.x, y: d.p0.y };
+        } else {
+          this.lastDotUndoTs = 0;
+          this.lastDotPt = null;
+        }
       } else if (d.mode === 'pen') {
         const L = this.curL();
         this.pushUndo({
@@ -3391,6 +3528,13 @@ export class StudioEngine {
       if (sh === 'move') cursor = 'move';
       else if (sh === 'rot') cursor = 'grab';
     }
+    if (!cursor && this.rulerDrag) {
+      cursor = this.rulerDrag.handle === 2 ? 'move' : 'grabbing';
+    } else if (!cursor && this.ruler.on) {
+      const rh = this.hitRulerHandle(p, pointerType);
+      if (rh === 2) cursor = 'move';
+      else if (rh === 0 || rh === 1) cursor = 'grab';
+    }
     if (!cursor && this.tool === 'sel') {
       const f = this.curF();
       cursor = f && f.layers[this.li] && this.hitObjects(f.layers[this.li], p) ? 'move' : 'default';
@@ -3425,6 +3569,31 @@ export class StudioEngine {
       const gh = Math.max(2, newH - strokePad);
       sh.a = { x: -gw / 2, y: -gh / 2 };
       sh.b = { x: gw / 2, y: gh / 2 };
+    } else if (sh.t === 'curve' && sh.curveAnchors && sh.curveAnchors.length >= 2) {
+      const stVisW = (st.w || s.w) * Math.abs(st.sx || 1);
+      const stVisH = (st.h || s.h) * Math.abs(st.sy || 1);
+      const baseW = Math.max(2, stVisW - strokePad);
+      const baseH = Math.max(2, stVisH - strokePad);
+      const kx = Math.max(2, newW - strokePad) / baseW;
+      const ky = Math.max(2, newH - strokePad) / baseH;
+      sh.curveAnchors = sh.curveAnchors.map((pt) => ({
+        x: pt.x * kx,
+        y: pt.y * ky,
+        hx: pt.hx != null ? pt.hx * kx : undefined,
+        hy: pt.hy != null ? pt.hy * ky : undefined,
+      }));
+    } else if (sh.t === 'bspline' && sh.bsplineNodes && sh.bsplineNodes.length >= 2) {
+      const stVisW = (st.w || s.w) * Math.abs(st.sx || 1);
+      const stVisH = (st.h || s.h) * Math.abs(st.sy || 1);
+      const baseW = Math.max(2, stVisW - strokePad);
+      const baseH = Math.max(2, stVisH - strokePad);
+      const kx = Math.max(2, newW - strokePad) / baseW;
+      const ky = Math.max(2, newH - strokePad) / baseH;
+      sh.bsplineNodes = sh.bsplineNodes.map((pt) => ({
+        x: pt.x * kx,
+        y: pt.y * ky,
+        corner: pt.corner,
+      }));
     } else {
       const dx0 = sh.b.x - sh.a.x;
       const dy0 = sh.b.y - sh.a.y;
@@ -3459,13 +3628,83 @@ export class StudioEngine {
     return st.press && p && p !== 0.5 ? 0.35 + p * 1.15 : 1;
   }
 
+  private snapAngleHV45(angle: number): number {
+    const step = Math.PI / 4; // snaps accurately to horizontal (0°/180°), vertical (90°/270°), and 45°
+    return Math.round(angle / step) * step;
+  }
+
+  onStageDoubleClick(e: MouseEvent): void {
+    if (this.playing) return;
+    const p = this.toStage(e.clientX, e.clientY);
+    if (Date.now() - this.lastDoubleFinishTs < 400) return;
+
+    if (this.tool === 'bspline') {
+      if (this.bsplineNodes.length >= 2) {
+        const last = this.bsplineNodes[this.bsplineNodes.length - 1];
+        const hitTol = 12 / Math.max(0.25, this.zoom);
+        if (this.bsplineNodes.length >= 3 && Math.hypot(last.x - p.x, last.y - p.y) <= hitTol) {
+          this.bsplineNodes.pop();
+          this.bsplineRedoNodes = [];
+        }
+        this.finishBSplineStroke(this.bsplineClosed);
+      } else {
+        this.cancelBSplineStroke();
+      }
+      this.setTool('sel');
+      return;
+    }
+
+    if (this.tool === 'curve') {
+      if (this.curveAnchors.length >= 2) {
+        const last = this.curveAnchors[this.curveAnchors.length - 1];
+        const hitTol = 12 / Math.max(0.25, this.zoom);
+        if (this.curveAnchors.length >= 3 && Math.hypot(last.x - p.x, last.y - p.y) <= hitTol) {
+          this.curveAnchors.pop();
+        }
+        this.finishCurveStroke();
+      } else {
+        this.cancelCurveStroke();
+      }
+      this.setTool('sel');
+      return;
+    }
+
+    if (this.tool === 'pen' || this.tool === 'eraser' || this.tool === 'line' || this.tool === 'rect' || this.tool === 'ellipse') {
+      // Remove any accidental tiny stationary dot stamped by the double-click's first tap
+      if (
+        this.tool === 'pen' &&
+        this.lastDotPt &&
+        Date.now() - this.lastDotUndoTs < 500 &&
+        Math.hypot(this.lastDotPt.x - p.x, this.lastDotPt.y - p.y) <= 14 / Math.max(0.25, this.zoom)
+      ) {
+        this.undo();
+      }
+      this.lastDotPt = null;
+      this.lastDotUndoTs = 0;
+      this.drag = null;
+      this.rulerAnchor = null;
+      if (this.liveC) {
+        this.liveC.style.opacity = '1';
+        this.liveC.getContext('2d')?.clearRect(0, 0, this.W, this.H);
+      }
+      this.setTool('sel');
+    }
+  }
+
   private hitRulerHandle(p: Point, pointerType?: string): 0 | 1 | 2 | null {
     if (!this.ruler.on) return null;
-    const t = (pointerType === 'touch' ? 20 : 12) / this.zoom;
-    if (Math.hypot(p.x - this.ruler.x1, p.y - this.ruler.y1) <= t) return 0;
-    if (Math.hypot(p.x - this.ruler.x2, p.y - this.ruler.y2) <= t) return 1;
-    const ch = this.rulerCenterHandle();
-    if (Math.hypot(p.x - ch.x, p.y - ch.y) <= t) return 2;
+    const z = Math.max(0.25, this.zoom);
+    const { movePt, rotA, rotB } = this.getRulerHandles();
+    const rotTol = (pointerType === 'touch' ? 20 : 12) / z;
+    if (Math.hypot(p.x - rotA.x, p.y - rotA.y) <= rotTol) return 0;
+    if (Math.hypot(p.x - rotB.x, p.y - rotB.y) <= rotTol) return 1;
+    const moveTol = (pointerType === 'touch' ? 24 : 15) / z;
+    if (Math.hypot(p.x - movePt.x, p.y - movePt.y) <= moveTol) return 2;
+    if (this.tool === 'sel' || this.tool === 'hand') {
+      const { cx, cy, ux, uy } = this.getRulerGeometry();
+      const lineDist = Math.abs((p.x - cx) * -uy + (p.y - cy) * ux);
+      if (lineDist <= (pointerType === 'touch' ? 14 : 8) / z) return 2;
+    }
     return null;
   }
 
@@ -3981,7 +4220,7 @@ export class StudioEngine {
   }
 
   // ---------- Tool & Selection Property Actions ----------
-  setTool(t: ToolId): void {
+  setTool(t: ToolId, opts?: { preserveColor?: boolean }): void {
     if (this.tool === 'curve' && t !== 'curve' && this.curveAnchors.length > 0) {
       if (this.curveAnchors.length >= 2) this.finishCurveStroke();
       else {
@@ -3995,21 +4234,85 @@ export class StudioEngine {
     }
     if (this.floatSel && t !== 'sel') this.commitFloat();
     if (t !== 'pick') this.prevTool = this.tool === 'pick' ? this.prevTool : this.tool;
+    if (t !== 'sel' && t !== 'pick' && t !== 'hand') {
+      this.lastDrawTool = t;
+    }
+    const switchingNewTool = t !== this.tool;
     this.tool = t;
+    if (switchingNewTool && !opts?.preserveColor && t !== 'sel') {
+      // Every newly picked drawing/shape tool starts with pure black by default
+      this.color = '#000000';
+      if (t !== 'pick') this.lastDrawColor = '#000000';
+    }
     this.emit();
     this.drawUI();
   }
 
-  setColor(c: string): void {
-    if (!isValidHex(c)) return;
-    this.color = c.toLowerCase();
-    if (!BASE_SWATCHES.includes(this.color)) {
-      this.recent = [this.color, ...this.recent.filter((x) => x !== this.color)].slice(0, 12);
-      try {
-        localStorage.setItem('tw-recent', JSON.stringify(this.recent));
-      } catch {
-        // ignore
+  toggleToolDrop(): void {
+    if (this.tool !== 'sel') {
+      if (this.tool !== 'pick' && this.tool !== 'hand') {
+        this.lastDrawTool = this.tool;
+        this.lastDrawColor = this.color;
       }
+      this.setTool('sel', { preserveColor: true });
+    } else {
+      const resumeTool = this.lastDrawTool || 'pen';
+      const resumeColor = this.lastDrawColor || '#000000';
+      this.setTool(resumeTool, { preserveColor: true });
+      this.color = resumeColor;
+      this.emit();
+      this.drawUI();
+    }
+  }
+
+  private pushRecentColor(hex: string): void {
+    const norm = hex.trim().toLowerCase();
+    if (!isValidHex(norm) || BASE_SWATCH_SET.has(norm)) return;
+    const next = [norm, ...this.recent.filter((x) => x.toLowerCase() !== norm)].slice(0, 12);
+    this.recent = next;
+    try {
+      localStorage.setItem('tw-recent', JSON.stringify(this.recent));
+    } catch {
+      // ignore
+    }
+  }
+
+  commitRecentColor(c: string): void {
+    if (!isValidHex(c)) return;
+    this.pushRecentColor(c);
+    this.emit();
+  }
+
+  setColor(c: string, commitHistory = true): void {
+    if (!isValidHex(c)) return;
+    const norm = c.toLowerCase();
+    this.color = norm;
+    if (this.tool !== 'sel' && this.tool !== 'pick' && this.tool !== 'hand') {
+      this.lastDrawColor = norm;
+    }
+    if (commitHistory) this.pushRecentColor(norm);
+    this.emit();
+    this.drawUI();
+  }
+
+  applyPaletteColor(c: string, target: 'auto' | 'fill' | 'stroke' = 'auto', commitHistory = true): void {
+    if (!isValidHex(c)) return;
+    const norm = c.toLowerCase();
+    if (commitHistory) this.pushRecentColor(norm);
+    if (this.floatSel) {
+      if (target === 'stroke') {
+        this.colorSelectionOutline(norm);
+      } else {
+        this.recolorSelection(norm);
+      }
+      this.color = norm;
+      this.emit();
+      this.drawUI();
+      return;
+    }
+    this.color = norm;
+    if (this.tool !== 'sel' && this.tool !== 'pick' && this.tool !== 'hand') {
+      this.lastDrawColor = norm;
     }
     this.emit();
     this.drawUI();
@@ -4032,9 +4335,11 @@ export class StudioEngine {
     this.emit();
   }
 
-  setFillColor(c: string): void {
+  setFillColor(c: string, commitHistory = true): void {
     if (!isValidHex(c)) return;
-    this.fillColor = c.toLowerCase();
+    const norm = c.toLowerCase();
+    this.fillColor = norm;
+    if (commitHistory) this.pushRecentColor(norm);
     this.emit();
   }
 
@@ -4062,7 +4367,13 @@ export class StudioEngine {
   }
 
   toggleRuler(): void {
-    this.ruler.on = !this.ruler.on;
+    if (!this.ruler.on && !this.rulerInitialized) {
+      this.ruler = { on: true, x1: 0, y1: this.H / 2, x2: this.W, y2: this.H / 2 };
+      this.rulerInitialized = true;
+    } else {
+      this.ruler.on = !this.ruler.on;
+      if (this.ruler.on) this.rulerInitialized = true;
+    }
     this.drawUI();
     this.emit();
   }
@@ -4123,7 +4434,7 @@ export class StudioEngine {
       const targetW = box.w != null ? Math.max(4, box.w) : Math.max(4, s.w * Math.abs(s.sx));
       const targetH = box.h != null ? Math.max(4, box.h) : Math.max(4, s.h * Math.abs(s.sy));
       if (s.shape && !s.kids) {
-        const snapSh = Object.assign({}, s.shape, { a: Object.assign({}, s.shape.a), b: Object.assign({}, s.shape.b) });
+        const snapSh = cloneShapeSpec(s.shape)!;
         this.resizeFloatShape(s, snapSh, { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, w: s.w, h: s.h }, s.cx, s.cy, targetW, targetH);
       } else {
         if (box.w != null) s.sx = Math.max(0.05, box.w / s.w) * Math.sign(s.sx || 1);
@@ -4148,18 +4459,63 @@ export class StudioEngine {
     this.emit();
   }
 
+  rotateSelectionBy(deg: number): void {
+    const s = this.floatSel;
+    if (!s) return;
+    this.promoteFloatToObjectLayer(s);
+    this.setFloatPos(s, s.cx, s.cy, s.sx, s.sy, (s.rot || 0) + (deg * Math.PI) / 180);
+    this.floatDirty = true;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  alignSelectionOrientation(dir: 'horizontal' | 'vertical'): void {
+    const s = this.floatSel;
+    if (!s) return;
+    this.promoteFloatToObjectLayer(s);
+    let targetRot = dir === 'horizontal' ? 0 : Math.PI / 2;
+    if (s.shape && s.shape.t === 'line' && !s.kids) {
+      const baseAngle = Math.atan2(s.shape.b.y - s.shape.a.y, s.shape.b.x - s.shape.a.x);
+      targetRot = (dir === 'horizontal' ? 0 : Math.PI / 2) - baseAngle;
+    } else if (s.h > s.w) {
+      // Object's natural bounding box is vertical/tall
+      targetRot = dir === 'horizontal' ? Math.PI / 2 : 0;
+    }
+    // Normalize into [-PI, PI]
+    targetRot = Math.atan2(Math.sin(targetRot), Math.cos(targetRot));
+    this.setFloatPos(s, s.cx, s.cy, s.sx, s.sy, targetRot);
+    this.floatDirty = true;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  private isClosedVectorShape(sh: ShapeSpec): boolean {
+    if (sh.t === 'rect' || sh.t === 'ellipse') return true;
+    if ((sh.t === 'curve' || sh.t === 'bspline') && sh.closed) return true;
+    return false;
+  }
+
   recolorSelection(hex: string): void {
     const s = this.floatSel;
     if (!s || !isValidHex(hex)) return;
+    const norm = hex.toLowerCase();
     this.promoteFloatToObjectLayer(s);
     if (s.shape && !s.kids) {
-      s.shape.color = hex;
+      if (this.isClosedVectorShape(s.shape)) {
+        // CorelDRAW left-click behavior: fills closed vector objects cleanly without destroying outline
+        s.shape.fill = true;
+        s.shape.fillColor = norm;
+      } else {
+        s.shape.color = norm;
+      }
       this.floatDirty = true;
       this.redrawFloatShape();
       return;
     }
     if (s.textSpec && !s.kids) {
-      s.textSpec.color = hex;
+      s.textSpec.color = norm;
       const rendered = renderTextToBitmap(s.textSpec);
       if (rendered) {
         s.bmp = rendered.bmp;
@@ -4168,18 +4524,49 @@ export class StudioEngine {
         s._outCache = null;
       }
     } else if (s.kids && s.kids.length) {
-      s.kids = s.kids.map((k) => Object.assign({}, k, { bmp: recolorCanvas(k.bmp, hex), _outCache: null }));
+      s.kids = s.kids.map((k) => {
+        if (k.shape) {
+          const sh = cloneShapeSpec(k.shape)!;
+          if (this.isClosedVectorShape(sh)) {
+            sh.fill = true;
+            sh.fillColor = norm;
+          } else {
+            sh.color = norm;
+          }
+          const res = renderShapeToBitmap(sh);
+          if (res) {
+            return Object.assign({}, k, { shape: sh, bmp: res.bmp, w: res.w, h: res.h, _outCache: null });
+          }
+        }
+        if (k.textSpec) {
+          const ts = Object.assign({}, k.textSpec, { color: norm });
+          const r = renderTextToBitmap(ts);
+          if (r) return Object.assign({}, k, { textSpec: ts, bmp: r.bmp, w: r.w, h: r.h, _outCache: null });
+        }
+        return Object.assign({}, k, { bmp: recolorCanvas(k.bmp, norm), _outCache: null });
+      });
       const g = makeGroupNode(s.kids, !!s.temp, this.W, this.H);
       s.bmp = g.bmp;
       s._outCache = null;
     } else {
-      s.bmp = recolorCanvas(s.bmp, hex);
+      s.bmp = recolorCanvas(s.bmp, norm);
       s._outCache = null;
     }
     this.floatDirty = true;
     this.render();
     this.dirty();
     this.emit();
+  }
+
+  colorSelectionOutline(hex: string): void {
+    const s = this.floatSel;
+    if (!s || !isValidHex(hex)) return;
+    const norm = hex.toLowerCase();
+    if (s.shape && !s.kids) {
+      this.setSelectionShape({ stroke: true, color: norm });
+      return;
+    }
+    this.setSelectionOutline({ on: true, color: norm });
   }
 
   setSelectionShape(patch: {
@@ -4197,11 +4584,12 @@ export class StudioEngine {
     if (patch.color != null && isValidHex(patch.color)) sh.color = patch.color.toLowerCase();
     if (patch.fillColor != null && isValidHex(patch.fillColor)) sh.fillColor = patch.fillColor.toLowerCase();
     if (patch.fill != null) {
-      sh.fill = sh.t === 'line' ? false : patch.fill;
+      const canFill = this.isClosedVectorShape(sh);
+      sh.fill = canFill ? patch.fill : false;
       if (!sh.fill && sh.stroke === false) sh.stroke = true;
     }
     if (patch.stroke != null) {
-      sh.stroke = sh.t === 'line' ? true : patch.stroke;
+      sh.stroke = !this.isClosedVectorShape(sh) ? true : patch.stroke;
       if (sh.stroke === false && !sh.fill) sh.fill = true;
     }
     this.floatDirty = true;
@@ -4408,7 +4796,7 @@ export class StudioEngine {
     if (!s) return;
     this.selClip = Object.assign({}, s, {
       bmp: cloneCanvas(s.bmp),
-      shape: s.shape ? Object.assign({}, s.shape, { a: Object.assign({}, s.shape.a), b: Object.assign({}, s.shape.b) }) : null,
+      shape: cloneShapeSpec(s.shape),
       textSpec: s.textSpec ? Object.assign({}, s.textSpec) : null,
       outline: s.outline ? Object.assign({}, s.outline) : null,
       _outCache: null,
@@ -4431,7 +4819,7 @@ export class StudioEngine {
       alpha: o.alpha,
       objectId: nextOid(),
       objectName: o.objectName || 'Object',
-      shape: o.shape ? Object.assign({}, o.shape, { a: Object.assign({}, o.shape.a), b: Object.assign({}, o.shape.b) }) : null,
+      shape: cloneShapeSpec(o.shape),
       textSpec: o.textSpec ? Object.assign({}, o.textSpec) : null,
       outline: o.outline ? Object.assign({}, o.outline) : null,
       kids: o.kids ? o.kids.map(cloneNode) : null,
@@ -4859,7 +5247,62 @@ export class StudioEngine {
     }
 
     if (this.objMode) {
-      this.liveToObject('Curve');
+      const closed = closePath && pts.length >= 3;
+      const makeVectorCurve = (list: CurveAnchor[]) => {
+        let minX = 1e9;
+        let minY = 1e9;
+        let maxX = -1e9;
+        let maxY = -1e9;
+        list.forEach((a) => {
+          minX = Math.min(minX, a.x);
+          minY = Math.min(minY, a.y);
+          maxX = Math.max(maxX, a.x);
+          maxY = Math.max(maxY, a.y);
+        });
+        const mx = (minX + maxX) / 2;
+        const my = (minY + maxY) / 2;
+        const rel = list.map((a) => ({
+          x: a.x - mx,
+          y: a.y - my,
+          hx: a.hx != null ? a.hx - mx : undefined,
+          hy: a.hy != null ? a.hy - my : undefined,
+        }));
+        const sh: ShapeSpec = {
+          t: 'curve',
+          a: { x: minX - mx, y: minY - my },
+          b: { x: maxX - mx, y: maxY - my },
+          size: this.penState.size,
+          color: this.color,
+          fill: closed && this.fillShape,
+          fillColor: this.fillColor,
+          stroke: !closed || this.outlineShape || !this.fillShape,
+          closed,
+          cx0: mx,
+          cy0: my,
+          curveAnchors: rel,
+        };
+        const res = renderShapeToBitmap(sh);
+        if (!res) return;
+        this.addObject('Curve', res.bmp, mx + res.cx0, my + res.cy0, {
+          alpha: this.penState.alpha,
+          shape: sh,
+        });
+      };
+      g.clearRect(0, 0, this.W, this.H);
+      makeVectorCurve(pts);
+      if (this.symmetryOn) {
+        const mir = pts.map((a) => {
+          const mp = this.mirrorPoint(a);
+          const mhx = a.hx != null && a.hy != null ? this.mirrorPoint({ x: a.hx, y: a.hy }) : null;
+          return {
+            x: mp.x,
+            y: mp.y,
+            hx: mhx ? mhx.x : undefined,
+            hy: mhx ? mhx.y : undefined,
+          };
+        });
+        makeVectorCurve(mir);
+      }
     } else {
       const L = this.curL();
       this.pushUndo({
@@ -5080,7 +5523,50 @@ export class StudioEngine {
     }
 
     if (this.objMode) {
-      this.liveToObject('B-Spline');
+      const makeVectorBSpline = (list: BSplineNode[]) => {
+        let minX = 1e9;
+        let minY = 1e9;
+        let maxX = -1e9;
+        let maxY = -1e9;
+        list.forEach((n) => {
+          minX = Math.min(minX, n.x);
+          minY = Math.min(minY, n.y);
+          maxX = Math.max(maxX, n.x);
+          maxY = Math.max(maxY, n.y);
+        });
+        const mx = (minX + maxX) / 2;
+        const my = (minY + maxY) / 2;
+        const rel = list.map((n) => ({ x: n.x - mx, y: n.y - my, corner: n.corner }));
+        const sh: ShapeSpec = {
+          t: 'bspline',
+          a: { x: minX - mx, y: minY - my },
+          b: { x: maxX - mx, y: maxY - my },
+          size: this.penState.size,
+          color: this.color,
+          fill: shouldClose && this.fillShape,
+          fillColor: this.fillColor,
+          stroke: !shouldClose || this.outlineShape || !this.fillShape,
+          closed: shouldClose,
+          cx0: mx,
+          cy0: my,
+          bsplineNodes: rel,
+        };
+        const res = renderShapeToBitmap(sh);
+        if (!res) return;
+        this.addObject('B-Spline', res.bmp, mx + res.cx0, my + res.cy0, {
+          alpha: this.penState.alpha,
+          shape: sh,
+        });
+      };
+      g.clearRect(0, 0, this.W, this.H);
+      makeVectorBSpline(nodes);
+      if (this.symmetryOn) {
+        const mir = nodes.map((n) => {
+          const mp = this.mirrorPoint(n);
+          return { x: mp.x, y: mp.y, corner: n.corner };
+        });
+        makeVectorBSpline(mir);
+      }
     } else {
       const L = this.curL();
       this.pushUndo({
@@ -7684,7 +8170,8 @@ export class StudioEngine {
     this.ctrlDown = e.ctrlKey || e.metaKey;
     if (e.code === 'Space' && !e.repeat) {
       e.preventDefault();
-      if (e.ctrlKey || e.metaKey) this.togglePlay();
+      if (e.ctrlKey || e.metaKey) this.toggleToolDrop();
+      else if (e.shiftKey) this.togglePlay();
       else this.spaceDown = true;
       return;
     }
@@ -7810,9 +8297,9 @@ export class StudioEngine {
       this.setToolProp({ size: this.curToolState().size + 2 });
       return;
     }
-    if (this.floatSel && e.shiftKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+    if (this.floatSel && !mod && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
       e.preventDefault();
-      const step = e.altKey ? 10 : 2;
+      const step = e.shiftKey ? 10 : e.altKey ? 1 : 2;
       if (e.key === 'ArrowLeft') this.setSelectionBox({ x: this.floatSel.cx - step });
       else if (e.key === 'ArrowRight') this.setSelectionBox({ x: this.floatSel.cx + step });
       else if (e.key === 'ArrowUp') this.setSelectionBox({ y: this.floatSel.cy - step });

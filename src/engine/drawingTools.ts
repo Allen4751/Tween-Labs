@@ -1,5 +1,6 @@
-import type { BrushId, Point, ShapeSpec, TextSpec } from '../types/studio';
+import type { BSplineNode, BrushId, CurveAnchor, Point, ShapeSpec, TextSpec } from '../types/studio';
 import { clamp, hexRGB } from '../utils/color';
+import { traceBSplinePath } from './bspline';
 import { trimBitmap } from './nodeUtils';
 
 export function paintDot(g: CanvasRenderingContext2D, p: Point, w: number): void {
@@ -136,6 +137,124 @@ export function paintShape(
 export function renderShapeToBitmap(
   sh: ShapeSpec,
 ): { bmp: HTMLCanvasElement; w: number; h: number; cx0: number; cy0: number } | null {
+  if (sh.t === 'curve' && sh.curveAnchors && sh.curveAnchors.length >= 2) {
+    const anchors: CurveAnchor[] = sh.curveAnchors;
+    const closed = !!sh.closed && anchors.length >= 3;
+    const strokeOn = !closed || sh.stroke !== false || !sh.fill;
+    const pad = Math.ceil((strokeOn ? Math.max(1, sh.size) : 0) / 2) + 8;
+    let minX = 1e9;
+    let minY = 1e9;
+    let maxX = -1e9;
+    let maxY = -1e9;
+    for (const pt of anchors) {
+      minX = Math.min(minX, pt.x);
+      minY = Math.min(minY, pt.y);
+      maxX = Math.max(maxX, pt.x);
+      maxY = Math.max(maxY, pt.y);
+      if (pt.hx != null && pt.hy != null) {
+        minX = Math.min(minX, pt.hx, pt.x * 2 - pt.hx);
+        minY = Math.min(minY, pt.hy, pt.y * 2 - pt.hy);
+        maxX = Math.max(maxX, pt.hx, pt.x * 2 - pt.hx);
+        maxY = Math.max(maxY, pt.hy, pt.y * 2 - pt.hy);
+      }
+    }
+    const cw = clamp(Math.ceil(maxX - minX) + pad * 2, 4, 4096);
+    const ch = clamp(Math.ceil(maxY - minY) + pad * 2, 4, 4096);
+    const c = document.createElement('canvas');
+    c.width = cw;
+    c.height = ch;
+    const g = c.getContext('2d')!;
+    const ox = minX - pad;
+    const oy = minY - pad;
+    g.save();
+    g.translate(-ox, -oy);
+    g.lineWidth = Math.max(1, sh.size);
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.strokeStyle = sh.color;
+    g.fillStyle = sh.fillColor || sh.color;
+    g.beginPath();
+    g.moveTo(anchors[0].x, anchors[0].y);
+    for (let i = 1; i < anchors.length; i++) {
+      const prev = anchors[i - 1];
+      const curr = anchors[i];
+      const cp1x = prev.hx ?? prev.x;
+      const cp1y = prev.hy ?? prev.y;
+      const cp2x = curr.hx != null ? curr.x * 2 - curr.hx : curr.x;
+      const cp2y = curr.hy != null ? curr.y * 2 - curr.hy : curr.y;
+      g.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, curr.x, curr.y);
+    }
+    if (closed) {
+      const prev = anchors[anchors.length - 1];
+      const curr = anchors[0];
+      const cp1x = prev.hx ?? prev.x;
+      const cp1y = prev.hy ?? prev.y;
+      const cp2x = curr.hx != null ? curr.x * 2 - curr.hx : curr.x;
+      const cp2y = curr.hy != null ? curr.y * 2 - curr.hy : curr.y;
+      g.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, curr.x, curr.y);
+      g.closePath();
+      if (sh.fill) g.fill();
+    }
+    if (strokeOn) g.stroke();
+    g.restore();
+    const tr = trimBitmap(c);
+    if (!tr) return null;
+    return {
+      bmp: tr.c,
+      w: tr.c.width,
+      h: tr.c.height,
+      cx0: ox + tr.x0 + tr.c.width / 2,
+      cy0: oy + tr.y0 + tr.c.height / 2,
+    };
+  }
+
+  if (sh.t === 'bspline' && sh.bsplineNodes && sh.bsplineNodes.length >= 2) {
+    const nodes: BSplineNode[] = sh.bsplineNodes;
+    const closed = !!sh.closed && nodes.length >= 3;
+    const strokeOn = !closed || sh.stroke !== false || !sh.fill;
+    const pad = Math.ceil((strokeOn ? Math.max(1, sh.size) : 0) / 2) + 8;
+    let minX = 1e9;
+    let minY = 1e9;
+    let maxX = -1e9;
+    let maxY = -1e9;
+    for (const pt of nodes) {
+      minX = Math.min(minX, pt.x);
+      minY = Math.min(minY, pt.y);
+      maxX = Math.max(maxX, pt.x);
+      maxY = Math.max(maxY, pt.y);
+    }
+    const cw = clamp(Math.ceil(maxX - minX) + pad * 2, 4, 4096);
+    const ch = clamp(Math.ceil(maxY - minY) + pad * 2, 4, 4096);
+    const c = document.createElement('canvas');
+    c.width = cw;
+    c.height = ch;
+    const g = c.getContext('2d')!;
+    const ox = minX - pad;
+    const oy = minY - pad;
+    g.save();
+    g.translate(-ox, -oy);
+    g.lineWidth = Math.max(1, sh.size);
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.strokeStyle = sh.color;
+    g.fillStyle = sh.fillColor || sh.color;
+    if (traceBSplinePath(g, nodes, closed)) {
+      if (closed && sh.fill) g.fill();
+      if (strokeOn) g.stroke();
+    }
+    g.restore();
+    const tr = trimBitmap(c);
+    if (!tr) return null;
+    return {
+      bmp: tr.c,
+      w: tr.c.width,
+      h: tr.c.height,
+      cx0: ox + tr.x0 + tr.c.width / 2,
+      cy0: oy + tr.y0 + tr.c.height / 2,
+    };
+  }
+
+  if (sh.t !== 'line' && sh.t !== 'rect' && sh.t !== 'ellipse') return null;
   const strokeOn = sh.t === 'line' ? true : sh.stroke !== false || !sh.fill;
   const pad = Math.ceil((strokeOn ? Math.max(1, sh.size) : 0) / 2) + 4;
   const minX = Math.min(sh.a.x, sh.b.x);
@@ -449,7 +568,7 @@ export function rulerVec(ruler: RulerState) {
 
 export function projectOnRuler(ruler: RulerState, p: Point): Point {
   const v = rulerVec(ruler);
-  const t = clamp((p.x - ruler.x1) * v.ux + (p.y - ruler.y1) * v.uy, 0, v.L);
+  const t = (p.x - ruler.x1) * v.ux + (p.y - ruler.y1) * v.uy;
   return { x: ruler.x1 + v.ux * t, y: ruler.y1 + v.uy * t };
 }
 

@@ -265,7 +265,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           <button
             type="button"
             onClick={() => engine.togglePlay()}
-            title="Play / Stop (Ctrl+Space)"
+            title="Play / Stop (Shift+Space)"
             className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors shrink-0 ${
               snap.playing
                 ? 'bg-rose-600 text-white shadow-sm'

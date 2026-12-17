@@ -60,6 +60,41 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
   const [colorOpen, setColorOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
   const colorRef = useRef<HTMLDivElement>(null);
+  const pickerTimerRef = useRef<number | null>(null);
+  const pendingPickerHexRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pickerTimerRef.current !== null) {
+        window.clearTimeout(pickerTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handlePickerChange = (hex: string) => {
+    pendingPickerHexRef.current = hex;
+    engine.applyPaletteColor(hex, 'auto', false);
+    if (pickerTimerRef.current !== null) {
+      window.clearTimeout(pickerTimerRef.current);
+    }
+    pickerTimerRef.current = window.setTimeout(() => {
+      if (pendingPickerHexRef.current) {
+        engine.commitRecentColor(pendingPickerHexRef.current);
+        pendingPickerHexRef.current = null;
+      }
+      pickerTimerRef.current = null;
+    }, 650);
+  };
+
+  const handlePickerBlur = (hex: string) => {
+    if (pickerTimerRef.current !== null) {
+      window.clearTimeout(pickerTimerRef.current);
+      pickerTimerRef.current = null;
+    }
+    const target = pendingPickerHexRef.current || hex;
+    pendingPickerHexRef.current = null;
+    engine.commitRecentColor(target);
+  };
 
   useEffect(() => {
     if (!moreOpen && !colorOpen) return;
@@ -220,7 +255,8 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
                   <input
                     type="color"
                     value={snap.color}
-                    onChange={(e) => engine.setColor(e.target.value)}
+                    onChange={(e) => handlePickerChange(e.target.value)}
+                    onBlur={(e) => handlePickerBlur(e.target.value)}
                     className="sr-only"
                   />
                 </label>
@@ -231,9 +267,15 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
                     key={hex}
                     type="button"
                     onClick={() => {
-                      engine.setColor(hex);
+                      engine.applyPaletteColor(hex, 'auto', true);
                       setColorOpen(false);
                     }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      engine.applyPaletteColor(hex, 'stroke', true);
+                      setColorOpen(false);
+                    }}
+                    title={snap.hasSelection ? `${hex} · Click: Color/Fill · Right-click: Outline` : hex}
                     className={`w-6 h-6 rounded-full border cursor-pointer transition ${
                       snap.color === hex ? 'ring-2 ring-[#e8472f] scale-110' : 'border-slate-300 dark:border-slate-700'
                     }`}
@@ -250,9 +292,15 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
                         key={hex}
                         type="button"
                         onClick={() => {
-                          engine.setColor(hex);
+                          engine.applyPaletteColor(hex, 'auto', true);
                           setColorOpen(false);
                         }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          engine.applyPaletteColor(hex, 'stroke', true);
+                          setColorOpen(false);
+                        }}
+                        title={snap.hasSelection ? `${hex} · Click: Color/Fill · Right-click: Outline` : hex}
                         className={`w-6 h-6 rounded-full border cursor-pointer ${
                           snap.color === hex ? 'ring-2 ring-[#e8472f]' : 'border-slate-300 dark:border-slate-700'
                         }`}
@@ -326,12 +374,13 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
       <label
         className="hidden sm:block w-8 h-8 rounded-full border-2 border-white dark:border-slate-700 ring-2 ring-slate-300 dark:ring-slate-600 cursor-pointer overflow-hidden shrink-0 shadow-sm"
         style={{ backgroundColor: snap.color }}
-        title={`Color: ${snap.color}`}
+        title={snap.hasSelection ? `Color selection (${snap.color})` : `Color: ${snap.color}`}
       >
         <input
           type="color"
           value={snap.color}
-          onChange={(e) => engine.setColor(e.target.value)}
+          onChange={(e) => handlePickerChange(e.target.value)}
+          onBlur={(e) => handlePickerBlur(e.target.value)}
           className="opacity-0 w-full h-full cursor-pointer"
         />
       </label>
@@ -342,8 +391,12 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
           <button
             key={hex}
             type="button"
-            onClick={() => engine.setColor(hex)}
-            title={hex}
+            onClick={() => engine.applyPaletteColor(hex, 'auto', true)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              engine.applyPaletteColor(hex, 'stroke', true);
+            }}
+            title={snap.hasSelection ? `${hex} · Click: Fill/Color · Right-click: Outline` : hex}
             className={`w-4 h-4 rounded-full border cursor-pointer transition ${
               snap.color === hex ? 'ring-2 ring-[#e8472f] scale-110' : 'border-slate-300 dark:border-slate-700'
             }`}
@@ -359,8 +412,12 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
             <button
               key={hex}
               type="button"
-              onClick={() => engine.setColor(hex)}
-              title={`Recent: ${hex}`}
+              onClick={() => engine.applyPaletteColor(hex, 'auto', true)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                engine.applyPaletteColor(hex, 'stroke', true);
+              }}
+              title={snap.hasSelection ? `Recent ${hex} · Click: Fill/Color · Right-click: Outline` : `Recent: ${hex}`}
               className={`w-4 h-4 rounded-full border cursor-pointer ${
                 snap.color === hex ? 'ring-2 ring-[#e8472f]' : 'border-slate-300 dark:border-slate-700'
               }`}

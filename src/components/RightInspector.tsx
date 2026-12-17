@@ -21,8 +21,11 @@ import {
   Layers,
   Layers2,
   Lock,
+  MoveHorizontal,
+  MoveVertical,
   Plus,
   RotateCcw,
+  RotateCw,
   Spline,
   Trash2,
   Ungroup,
@@ -137,11 +140,20 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
 
           <div className="grid grid-cols-2 gap-1.5 text-xs">
             <label className="flex items-center justify-between gap-1 bg-slate-50 dark:bg-[#141519] px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800">
-              <span className="text-slate-500">Color</span>
+              <span className="text-slate-500">{sel.shapeClosed ? 'Fill/Color' : 'Color'}</span>
               <input
                 type="color"
-                value={sel.hasText ? sel.textColor : sel.hasShape ? sel.shapeColor : snap.color}
+                value={
+                  sel.hasText
+                    ? sel.textColor
+                    : sel.hasShape
+                      ? sel.shapeClosed
+                        ? sel.shapeFillColor
+                        : sel.shapeColor
+                      : snap.color
+                }
                 onChange={(e) => engine.recolorSelection(e.target.value)}
+                onBlur={(e) => engine.commitRecentColor(e.target.value)}
                 className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent"
               />
             </label>
@@ -161,7 +173,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
           {sel.hasShape ? (
             <div className="p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
-                {sel.shapeType !== 'line' ? (
+                {sel.shapeClosed ? (
                   <label className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-medium cursor-pointer">
                     <input
                       type="checkbox"
@@ -174,17 +186,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
                 ) : (
                   <span className="text-slate-700 dark:text-slate-200 font-medium">Stroke</span>
                 )}
-                {(sel.shapeStroke || sel.shapeType === 'line') && (
+                {(sel.shapeStroke || !sel.shapeClosed) && (
                   <input
                     type="color"
                     value={sel.shapeColor}
                     onChange={(e) => engine.setSelectionShape({ color: e.target.value })}
+                    onBlur={(e) => engine.commitRecentColor(e.target.value)}
                     aria-label="Shape outline color"
                     className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent"
                   />
                 )}
               </div>
-              {(sel.shapeStroke || sel.shapeType === 'line') && (
+              {(sel.shapeStroke || !sel.shapeClosed) && (
                 <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
                   <span className="shrink-0">Width</span>
                   <TouchSafeSlider
@@ -198,7 +211,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
                   <span className="font-mono-num w-5 text-right">{sel.shapeSize}</span>
                 </div>
               )}
-              {sel.shapeType !== 'line' && (
+              {sel.shapeClosed && (
                 <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200 dark:border-slate-800">
                   <label className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-medium cursor-pointer">
                     <input
@@ -214,6 +227,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
                       type="color"
                       value={sel.shapeFillColor}
                       onChange={(e) => engine.setSelectionShape({ fillColor: e.target.value })}
+                      onBlur={(e) => engine.commitRecentColor(e.target.value)}
                       aria-label="Shape fill color"
                       className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent"
                     />
@@ -281,6 +295,25 @@ export const RightInspector: React.FC<RightInspectorProps> = ({ engine, snap, on
                 />
               </label>
             ))}
+          </div>
+
+          <div className="grid grid-cols-4 gap-1">
+            <button type="button" onClick={() => engine.rotateSelectionBy(-90)} className={smBtn} title="Rotate -90°">
+              <RotateCcw className="w-3 h-3" />
+              <span>90°</span>
+            </button>
+            <button type="button" onClick={() => engine.rotateSelectionBy(90)} className={smBtn} title="Rotate +90°">
+              <RotateCw className="w-3 h-3" />
+              <span>90°</span>
+            </button>
+            <button type="button" onClick={() => engine.alignSelectionOrientation('horizontal')} className={smBtn} title="Make Horizontal">
+              <MoveHorizontal className="w-3.5 h-3.5" />
+              <span>H</span>
+            </button>
+            <button type="button" onClick={() => engine.alignSelectionOrientation('vertical')} className={smBtn} title="Make Vertical">
+              <MoveVertical className="w-3.5 h-3.5" />
+              <span>V</span>
+            </button>
           </div>
 
           <div className="grid grid-cols-4 gap-1">

@@ -16,6 +16,10 @@ import {
   Layers,
   Magnet,
   Maximize,
+  MoveHorizontal,
+  MoveVertical,
+  RotateCcw,
+  RotateCw,
   SlidersHorizontal,
   Spline,
   StepForward,
@@ -483,6 +487,38 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
             />
             <button
               type="button"
+              onClick={() => engine.rotateSelectionBy(-90)}
+              className={dockedBtn}
+              title="Rotate -90°"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.rotateSelectionBy(90)}
+              className={dockedBtn}
+              title="Rotate +90°"
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.alignSelectionOrientation('horizontal')}
+              className={dockedBtn}
+              title="Make Horizontal"
+            >
+              <MoveHorizontal className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.alignSelectionOrientation('vertical')}
+              className={dockedBtn}
+              title="Make Vertical"
+            >
+              <MoveVertical className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
               onClick={() => engine.flipSelection('h')}
               className={dockedBtn}
               title="Flip horizontal"
@@ -693,7 +729,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
                 <input
                   type="color"
                   value={snap.color}
-                  onChange={(e) => engine.setColor(e.target.value)}
+                  onChange={(e) => engine.setColor(e.target.value, false)}
+                  onBlur={(e) => engine.commitRecentColor(e.target.value)}
                   aria-label="Outline color"
                   title="Outline color"
                   className="w-5 h-5 rounded border border-slate-300 dark:border-slate-600 cursor-pointer bg-transparent shrink-0"
@@ -716,7 +753,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
                   <input
                     type="color"
                     value={snap.fillColor}
-                    onChange={(e) => engine.setFillColor(e.target.value)}
+                    onChange={(e) => engine.setFillColor(e.target.value, false)}
+                    onBlur={(e) => engine.commitRecentColor(e.target.value)}
                     aria-label="Shape fill color"
                     title="Fill color"
                     className="w-5 h-5 rounded border border-slate-300 dark:border-slate-600 cursor-pointer bg-transparent shrink-0"
@@ -1123,6 +1161,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({ engine, snap }) => {
           onPointerUp={(e) => engine.onStagePointerUp(e.nativeEvent)}
           onPointerCancel={(e) => engine.onStagePointerUp(e.nativeEvent)}
           onPointerLeave={() => engine.onStagePointerLeave()}
+          onDoubleClick={(e) => engine.onStageDoubleClick(e.nativeEvent)}
           className={`flex-1 relative overflow-hidden touch-none select-none ${
             snap.tool === 'hand' || engine.spaceDown
               ? 'cursor-grab active:cursor-grabbing'
