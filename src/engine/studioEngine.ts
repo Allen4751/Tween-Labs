@@ -6050,12 +6050,13 @@ export class StudioEngine {
     this.emit();
   }
 
-  getMainAudioSnapshot(): { blob: Blob; name: string; duration: number } | null {
+  getMainAudioSnapshot(): { blob: Blob; name: string; duration: number; buf: AudioBuffer | null } | null {
     if (!this.audBlob) return null;
     return {
       blob: this.audBlob,
       name: this.audName || 'soundtrack',
       duration: this.audDuration || this.audBuf?.duration || 0,
+      buf: this.audBuf,
     };
   }
 

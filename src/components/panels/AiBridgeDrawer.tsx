@@ -38,13 +38,13 @@ import {
   type FrameCritiqueResult,
   type TtsVoice,
   base64ToBlob,
-  blobToBase64,
   critiqueGeminiFrame,
   generateAudioSkit,
   generateGeminiAnimation,
   generateGeminiSpeech,
   transcribeGeminiAudio,
 } from '../../utils/aiClient';
+import { prepareAudioForGemini } from '../../utils/audioPrep';
 
 interface AiBridgeDrawerProps {
   engine: StudioEngine;
@@ -148,6 +148,7 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
   const [autoLoadSkitAudio, setAutoLoadSkitAudio] = useState(true);
   const [includeSkitSfx, setIncludeSkitSfx] = useState(true);
   const [analyzingSkit, setAnalyzingSkit] = useState(false);
+  const [skitStageLabel, setSkitStageLabel] = useState('Listening & Timing Beats…');
   const [buildingSkit, setBuildingSkit] = useState(false);
   const [skitError, setSkitError] = useState<string | null>(null);
   const [skitStatus, setSkitStatus] = useState<string | null>(null);
@@ -370,9 +371,14 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
     setTranscribing(true);
     setTranscribeError(null);
     try {
-      const audioBase64 = await blobToBase64(blob);
-      const mimeType = blob.type || 'audio/wav';
-      const res = await transcribeGeminiAudio({ audioBase64, mimeType, mode: 'plain' });
+      const prepared = await prepareAudioForGemini(blob, {
+        fileName: blob instanceof File ? blob.name : undefined,
+      });
+      const res = await transcribeGeminiAudio({
+        audioBase64: prepared.base64,
+        mimeType: prepared.mimeType,
+        mode: 'plain',
+      });
       setTranscriptText(res.transcript);
       engine.toast('Audio transcribed');
     } catch (err) {
@@ -415,30 +421,51 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
     }
   };
 
-  const analyzeSkitBlob = async (blob: Blob, label: string, knownDuration = 0, alreadyLoaded = false) => {
+  const analyzeSkitBlob = async (
+    blob: Blob,
+    label: string,
+    knownDuration = 0,
+    alreadyLoaded = false,
+    cachedBuf: AudioBuffer | null = null,
+  ) => {
     setAnalyzingSkit(true);
+    setSkitStageLabel('Preparing audio…');
     setSkitError(null);
     setSkitStatus(null);
     setSkitAudioLabel(label);
     try {
       let durationSec = knownDuration;
+      let decodedBuf = cachedBuf;
       if (!alreadyLoaded && autoLoadSkitAudio) {
         await engine.loadAudioBlob(blob, label);
         const loaded = engine.getMainAudioSnapshot();
         if (loaded?.duration) {
           durationSec = loaded.duration;
         }
+        if (loaded?.buf) {
+          decodedBuf = loaded.buf;
+        }
+      }
+      const prepared = await prepareAudioForGemini(blob, {
+        fileName: label,
+        decodedBuffer: decodedBuf,
+      });
+      if (!durationSec && prepared.durationSec > 0) {
+        durationSec = prepared.durationSec;
       }
       setSkitDurationSec(durationSec);
-      const audioBase64 = await blobToBase64(blob);
-      const mimeType = blob.type || 'audio/mp3';
       const res = await generateAudioSkit({
-        audioBase64,
-        mimeType,
+        audioBase64: prepared.base64,
+        mimeType: prepared.mimeType,
         fps: snap.fps || 12,
         durationSec,
         contextNote: skitContext.trim() || undefined,
         scriptSpec: SCRIPT_SPEC,
+        onProgress: (stage) => {
+          setSkitStageLabel(
+            stage === 'transcribe' ? '1/2 Listening & timing speech…' : '2/2 Building comedy beats…',
+          );
+        },
       });
       setSkitResult({ transcript: res.transcript, skit: res.skit });
       engine.toast(`Found ${res.skit.beats.length} timed comedy beats!`);
@@ -455,7 +482,7 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
       setSkitError('No soundtrack is currently loaded. Upload an audio clip above.');
       return;
     }
-    await analyzeSkitBlob(aud.blob, aud.name, aud.duration, true);
+    await analyzeSkitBlob(aud.blob, aud.name, aud.duration, true, aud.buf);
   };
 
   const handleApplySkitBeatsToArt = async () => {
@@ -874,7 +901,7 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
                     className="flex-1 inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-xl bg-[#e8472f] hover:bg-[#d13b24] disabled:opacity-50 text-white font-semibold cursor-pointer transition"
                   >
                     {analyzingSkit ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-                    <span>{analyzingSkit ? 'Listening & Timing Beats…' : 'Upload Comedy Audio Clip'}</span>
+                    <span>{analyzingSkit ? skitStageLabel : 'Upload Comedy Audio Clip'}</span>
                   </button>
 
                   {snap.hasAudio && (
@@ -885,7 +912,9 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
                       className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] hover:border-[#e8472f] disabled:opacity-50 font-semibold text-xs cursor-pointer transition shrink-0"
                     >
                       <FileAudio className="w-3.5 h-3.5 text-[#e8472f]" />
-                      <span className="truncate max-w-[190px]">Analyze {snap.audioName || 'Soundtrack'}</span>
+                      <span className="truncate max-w-[190px]">
+                        {analyzingSkit ? skitStageLabel : `Analyze ${snap.audioName || 'Soundtrack'}`}
+                      </span>
                     </button>
                   )}
                 </div>

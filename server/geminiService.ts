@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { GoogleGenAI } from '@google/genai';
 
-export type GeminiAction = 'status' | 'animate' | 'script' | 'tts' | 'transcribe' | 'critique' | 'skit';
+export type GeminiAction = 'status' | 'animate' | 'script' | 'tts' | 'transcribe' | 'critique' | 'skit' | 'skit-plan';
 
 export interface GeminiHttpResult {
   status: number;
@@ -9,6 +9,7 @@ export interface GeminiHttpResult {
 }
 
 const FREE_TEXT_MODEL = 'gemini-4-hydrogen';
+const FREE_FAST_TEXT_MODEL = 'gemini-3.5-flash-lite';
 const FREE_TTS_LITE_MODEL = 'gemini-3.8-flash-lite-tts';
 const FREE_TTS_PRO_MODEL = 'gemini-3.8-flash-tts';
 const FREE_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
@@ -37,6 +38,7 @@ function getClients(): { ai: GoogleGenAI; audioAi: GoogleGenAI } {
       apiKey,
       httpOptions: {
         headers: { 'User-Agent': 'aistudio-build' },
+        timeout: 22000,
       },
     });
     sharedAudioAi = new GoogleGenAI({
@@ -44,6 +46,7 @@ function getClients(): { ai: GoogleGenAI; audioAi: GoogleGenAI } {
       apiVersion: 'v1beta',
       httpOptions: {
         headers: { 'User-Agent': 'aistudio-build' },
+        timeout: 28000,
       },
     });
   }
@@ -99,6 +102,12 @@ function extractStatusAndMessage(err: unknown): { status: number; message: strin
       message: `Requested Gemini model endpoint was not found: ${rawMsg}`,
     };
   }
+  if (/DEADLINE_EXCEEDED|timed?\s*out/i.test(rawMsg) || rawStatus === 504) {
+    return {
+      status: 504,
+      message: 'Gemini took too long to respond (504). Try a shorter audio clip or retry.',
+    };
+  }
   return {
     status: rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500,
     message: rawMsg,
@@ -113,7 +122,7 @@ async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
     } catch (err) {
       lastErr = err;
       const { status } = extractStatusAndMessage(err);
-      const retryable = status === 429 || status === 502 || status === 503 || status === 504;
+      const retryable = status === 429 || status === 502 || status === 503;
       if (!retryable || attempt === 1) break;
       await sleep(750 * (attempt + 1));
     }
@@ -133,31 +142,81 @@ function cleanBase64(v: unknown): string {
   return (idx >= 0 ? trimmed.slice(idx + 8) : trimmed).replace(/\s+/g, '');
 }
 
+function normalizeServerAudioMime(v: unknown, fallback = 'audio/wav'): string {
+  const base = asString(v, 96).split(';')[0].trim().toLowerCase();
+  if (!base) return fallback;
+  if (base === 'audio/x-wav' || base === 'audio/wave' || base === 'audio/wav') return 'audio/wav';
+  if (base === 'audio/opus' || base === 'audio/ogg' || base === 'application/ogg') return 'audio/ogg';
+  if (base === 'audio/x-m4a' || base === 'audio/m4a' || base === 'audio/mp4') return 'audio/mp4';
+  if (base === 'audio/mp3' || base === 'audio/mpeg') return 'audio/mpeg';
+  if (base === 'audio/x-aac' || base === 'audio/aac') return 'audio/aac';
+  if (base === 'video/webm' || base === 'audio/webm') return 'audio/webm';
+  if (base.startsWith('audio/')) return base;
+  return fallback;
+}
+
+async function runTextInteractionWithFallback(
+  ai: GoogleGenAI,
+  opts: {
+    preferFast?: boolean;
+    thinkingLevel?: 'low' | 'medium';
+    system_instruction: string;
+    input: Parameters<GoogleGenAI['interactions']['create']>[0]['input'];
+    response_format: Parameters<GoogleGenAI['interactions']['create']>[0]['response_format'];
+  },
+): Promise<{ output_text?: string; model: string }> {
+  const models = opts.preferFast
+    ? [FREE_FAST_TEXT_MODEL, FREE_TEXT_MODEL]
+    : [FREE_TEXT_MODEL, FREE_FAST_TEXT_MODEL];
+  let lastErr: unknown;
+  for (let i = 0; i < models.length; i += 1) {
+    const model = models[i];
+    try {
+      const interaction = await ai.interactions.create({
+        model,
+        system_instruction: opts.system_instruction,
+        input: opts.input,
+        response_format: opts.response_format,
+        ...(model === FREE_TEXT_MODEL && opts.thinkingLevel
+          ? { generation_config: { thinking_level: opts.thinkingLevel } }
+          : {}),
+        store: false,
+      });
+      return { output_text: interaction.output_text, model };
+    } catch (err) {
+      lastErr = err;
+      const { status } = extractStatusAndMessage(err);
+      const shouldFallback = status === 503 || status === 504 || status === 429 || status === 502;
+      if (!shouldFallback || i === models.length - 1) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr;
+}
+
 async function handleAnimate(body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const promptText = asString(body.promptText, 40000);
   if (!promptText) {
     throw new GeminiRouteError(400, 'promptText is required.');
   }
   const { ai } = getClients();
-  const interaction = await withRetry(() =>
-    ai.interactions.create({
-      model: FREE_TEXT_MODEL,
-      system_instruction:
-        'You are Tween Studio Animation Director. Return ONLY valid JSON with {"summary": string, "commands": [...]} matching the schema in the prompt. Do not include markdown fences or prose.',
-      input: promptText,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-      },
-      store: false,
-    }),
-  );
+  const interaction = await runTextInteractionWithFallback(ai, {
+    thinkingLevel: 'medium',
+    system_instruction:
+      'You are Tween Studio Animation Director. Return ONLY valid JSON with {"summary": string, "commands": [...]} matching the schema in the prompt. Do not include markdown fences or prose.',
+    input: promptText,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+    },
+  });
 
   const text = interaction.output_text?.trim() || '';
   if (!text) {
     throw new GeminiRouteError(502, 'Gemini returned an empty animation response.');
   }
-  return { ok: true, text, model: FREE_TEXT_MODEL };
+  return { ok: true, text, model: interaction.model };
 }
 
 async function handleScript(body: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -169,58 +228,55 @@ async function handleScript(body: Record<string, unknown>): Promise<Record<strin
   }
 
   const { ai } = getClients();
-  const interaction = await withRetry(() =>
-    ai.interactions.create({
-      model: FREE_TEXT_MODEL,
-      system_instruction:
-        'Convert the user story into a deterministic Tween Studio Script Studio JSON object. Follow every action name, place ("door", "table", "chair", "left", "center", "right"), emotion, and gesture strictly from the provided specification. Output compact, entertaining choreography that runs ~4-14 seconds.',
-      input: `${scriptSpec ? `### Script Studio Format Specification\n${scriptSpec}\n\n` : ''}Target FPS: ${fps}\nUser Story Request: ${description}`,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            fps: { type: 'integer' },
-            background: { type: 'string' },
-            actions: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  do: { type: 'string' },
-                  to: { type: 'string' },
-                  run: { type: 'boolean' },
-                  sec: { type: 'number' },
-                  text: { type: 'string' },
-                  emotion: { type: 'string' },
-                  gesture: { type: 'string' },
-                  state: { type: 'string' },
-                  pages: { type: 'integer' },
-                  name: { type: 'string' },
-                  eyes: { type: 'string' },
-                  mouth: { type: 'string' },
-                  brow: { type: 'number' },
-                  kind: { type: 'string' },
-                  scale: { type: 'number' },
-                },
-                required: ['do'],
+  const interaction = await runTextInteractionWithFallback(ai, {
+    thinkingLevel: 'medium',
+    system_instruction:
+      'Convert the user story into a deterministic Tween Studio Script Studio JSON object. Follow every action name, place ("door", "table", "chair", "left", "center", "right"), emotion, and gesture strictly from the provided specification. Output compact, entertaining choreography that runs ~4-14 seconds.',
+    input: `${scriptSpec ? `### Script Studio Format Specification\n${scriptSpec}\n\n` : ''}Target FPS: ${fps}\nUser Story Request: ${description}`,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: {
+        type: 'object',
+        properties: {
+          fps: { type: 'integer' },
+          background: { type: 'string' },
+          actions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                do: { type: 'string' },
+                to: { type: 'string' },
+                run: { type: 'boolean' },
+                sec: { type: 'number' },
+                text: { type: 'string' },
+                emotion: { type: 'string' },
+                gesture: { type: 'string' },
+                state: { type: 'string' },
+                pages: { type: 'integer' },
+                name: { type: 'string' },
+                eyes: { type: 'string' },
+                mouth: { type: 'string' },
+                brow: { type: 'number' },
+                kind: { type: 'string' },
+                scale: { type: 'number' },
               },
+              required: ['do'],
             },
           },
-          required: ['fps', 'background', 'actions'],
         },
+        required: ['fps', 'background', 'actions'],
       },
-      store: false,
-    }),
-  );
+    },
+  });
 
   const jsonStr = interaction.output_text?.trim() || '';
   if (!jsonStr) {
     throw new GeminiRouteError(502, 'Gemini returned an empty script.');
   }
   const script = JSON.parse(jsonStr) as Record<string, unknown>;
-  return { ok: true, script, model: FREE_TEXT_MODEL };
+  return { ok: true, script, model: interaction.model };
 }
 
 async function handleTts(body: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -348,12 +404,21 @@ async function handleTranscribe(body: Record<string, unknown>): Promise<Record<s
   if (audioBase64.length > 14_000_000) {
     throw new GeminiRouteError(413, 'Audio clip is too large for inline transcription (keep under ~10 MB).');
   }
-  const mimeRaw = asString(body.mimeType, 64).toLowerCase() || 'audio/wav';
-  const mimeType = mimeRaw.startsWith('audio/') ? mimeRaw : 'audio/wav';
+  const mimeType = normalizeServerAudioMime(body.mimeType, 'audio/wav');
+  const contextNote = asString(body.contextNote, 600);
+  const mode = body.mode === 'skit' ? 'skit' : body.mode === 'timed' ? 'timed' : 'plain';
   const prompt =
-    body.mode === 'timed'
-      ? 'Transcribe this audio accurately. Format short spoken lines on separate lines with brief [mm:ss] timestamps if multiple phrases occur.'
-      : 'Transcribe all spoken words cleanly as plain text suitable for a comic speech bubble or caption. Return only the spoken words.';
+    mode === 'skit'
+      ? [
+          'Transcribe this comedy/skit audio clip with accurate [MM:SS.d - MM:SS.d] timestamps on every spoken phrase, joke, gasp, laugh, or dramatic pause.',
+          'Label speaker changes (Speaker A, Speaker B, etc.) and note comedic delivery tone in brackets (e.g. [shocked], [laughing], [whispering], [angry]).',
+          contextNote ? `Context: ${contextNote}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : mode === 'timed'
+        ? 'Transcribe this audio accurately. Format short spoken lines on separate lines with brief [mm:ss] timestamps if multiple phrases occur.'
+        : 'Transcribe all spoken words cleanly as plain text suitable for a comic speech bubble or caption. Return only the spoken words.';
 
   const { audioAi } = getClients();
   const interaction = await withRetry(() =>
@@ -395,62 +460,164 @@ async function handleCritique(body: Record<string, unknown>): Promise<Record<str
   const focus = asString(body.focus, 500);
 
   const { ai } = getClients();
-  const interaction = await withRetry(() =>
-    ai.interactions.create({
-      model: FREE_TEXT_MODEL,
-      system_instruction:
-        'You are a friendly 2D animation supervisor & color director reviewing a single frame from Tween Studio. Give specific, actionable feedback on silhouette, spacing/timing, staging, and suggest a harmonious 5-color hex palette tailored to the artwork.',
-      input: [
-        {
-          type: 'image',
-          mime_type: mimeType,
-          data: imageBase64,
-        },
-        {
-          type: 'text',
-          text: [
-            sceneSummary ? `Scene metadata:\n${sceneSummary}` : '',
-            focus ? `Animator focus question: ${focus}` : 'Review this frame and suggest timing/posing improvements plus a 5-color hex palette.',
-          ]
-            .filter(Boolean)
-            .join('\n\n'),
-        },
-      ],
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            summary: { type: 'string' },
-            strengths: { type: 'array', items: { type: 'string' } },
-            timingTips: { type: 'array', items: { type: 'string' } },
-            palette: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  hex: { type: 'string' },
-                  role: { type: 'string' },
-                },
-                required: ['hex', 'role'],
-              },
-            },
-            nextPromptIdea: { type: 'string' },
-          },
-          required: ['summary', 'strengths', 'timingTips', 'palette', 'nextPromptIdea'],
-        },
+  const interaction = await runTextInteractionWithFallback(ai, {
+    thinkingLevel: 'low',
+    system_instruction:
+      'You are a friendly 2D animation supervisor & color director reviewing a single frame from Tween Studio. Give specific, actionable feedback on silhouette, spacing/timing, staging, and suggest a harmonious 5-color hex palette tailored to the artwork.',
+    input: [
+      {
+        type: 'image',
+        mime_type: mimeType,
+        data: imageBase64,
       },
-      store: false,
-    }),
-  );
+      {
+        type: 'text',
+        text: [
+          sceneSummary ? `Scene metadata:\n${sceneSummary}` : '',
+          focus ? `Animator focus question: ${focus}` : 'Review this frame and suggest timing/posing improvements plus a 5-color hex palette.',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      },
+    ],
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string' },
+          strengths: { type: 'array', items: { type: 'string' } },
+          timingTips: { type: 'array', items: { type: 'string' } },
+          palette: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                hex: { type: 'string' },
+                role: { type: 'string' },
+              },
+              required: ['hex', 'role'],
+            },
+          },
+          nextPromptIdea: { type: 'string' },
+        },
+        required: ['summary', 'strengths', 'timingTips', 'palette', 'nextPromptIdea'],
+      },
+    },
+  });
 
   const jsonStr = interaction.output_text?.trim() || '';
   if (!jsonStr) {
     throw new GeminiRouteError(502, 'Gemini returned an empty frame review.');
   }
   const critique = JSON.parse(jsonStr) as Record<string, unknown>;
-  return { ok: true, critique, model: FREE_TEXT_MODEL };
+  return { ok: true, critique, model: interaction.model };
+}
+
+async function buildSkitPlanFromTranscript(
+  ai: GoogleGenAI,
+  opts: {
+    transcript: string;
+    fps: number;
+    durationSec: number;
+    contextNote: string;
+    scriptSpec: string;
+  },
+): Promise<{ skit: Record<string, unknown>; model: string }> {
+  const directorRes = await runTextInteractionWithFallback(ai, {
+    preferFast: true,
+    thinkingLevel: 'low',
+    system_instruction:
+      'You are an animation director turning a timestamped comedy audio transcript into a frame-accurate Tween Studio animation plan. Match every spoken phrase and pause to exact startSec/endSec timings, expressive comedy emotions/gestures/poses, optional comic SFX ("none","pop","whoosh","boing","footstep","knock","chime","zap","sparkle"), and matching Script Studio actions whose "sec" durations add up to match the audio timeline.',
+    input: [
+      `Target FPS: ${opts.fps}`,
+      opts.durationSec > 0 ? `Known audio duration: ${opts.durationSec.toFixed(2)} seconds` : '',
+      opts.contextNote ? `Animator context note: ${opts.contextNote}` : '',
+      `### Timestamped Comedy Audio Transcript\n${opts.transcript}`,
+      opts.scriptSpec ? `### Script Studio Format Specification\n${opts.scriptSpec}` : '',
+      `Valid character poses: Stand (front), Wave (front), Point, Shrug, Laugh, Think, Surprised, Talk, Cheer, Jump, Sit (front).`,
+      `Build: 1) ordered "beats" array covering every comedic line/reaction with accurate startSec & endSec; 2) "scriptActions" array using wait/enter/turn/say/emote/pose/mood so the character acts out the audio on timing.`,
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string' },
+          beats: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                startSec: { type: 'number' },
+                endSec: { type: 'number' },
+                speaker: { type: 'string' },
+                text: { type: 'string' },
+                emotion: { type: 'string' },
+                gesture: { type: 'string' },
+                pose: { type: 'string' },
+                emote: { type: 'string' },
+                sfx: { type: 'string' },
+              },
+              required: ['startSec', 'endSec', 'speaker', 'text', 'emotion', 'gesture', 'pose', 'emote', 'sfx'],
+            },
+          },
+          scriptActions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                do: { type: 'string' },
+                to: { type: 'string' },
+                sec: { type: 'number' },
+                text: { type: 'string' },
+                emotion: { type: 'string' },
+                gesture: { type: 'string' },
+                name: { type: 'string' },
+                kind: { type: 'string' },
+              },
+              required: ['do'],
+            },
+          },
+        },
+        required: ['summary', 'beats', 'scriptActions'],
+      },
+    },
+  });
+
+  const jsonStr = directorRes.output_text?.trim() || '';
+  if (!jsonStr) {
+    throw new GeminiRouteError(502, 'Gemini returned an empty skit plan.');
+  }
+  return {
+    skit: JSON.parse(jsonStr) as Record<string, unknown>,
+    model: directorRes.model,
+  };
+}
+
+async function handleSkitPlan(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const transcript = asString(body.transcript, 16000);
+  if (!transcript) {
+    throw new GeminiRouteError(400, 'transcript is required.');
+  }
+  const fps = Math.max(4, Math.min(30, Math.round(Number(body.fps) || 12)));
+  const durationSec = Math.max(0, Number(body.durationSec) || 0);
+  const contextNote = asString(body.contextNote, 800);
+  const scriptSpec = asString(body.scriptSpec, 12000);
+
+  const { ai } = getClients();
+  const { skit, model } = await buildSkitPlanFromTranscript(ai, {
+    transcript,
+    fps,
+    durationSec,
+    contextNote,
+    scriptSpec,
+  });
+  return { ok: true, skit, model };
 }
 
 async function handleSkit(body: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -461,8 +628,7 @@ async function handleSkit(body: Record<string, unknown>): Promise<Record<string,
   if (audioBase64.length > 14_000_000) {
     throw new GeminiRouteError(413, 'Audio clip is too large for inline analysis (keep under ~10 MB).');
   }
-  const mimeRaw = asString(body.mimeType, 64).toLowerCase() || 'audio/mp3';
-  const mimeType = mimeRaw.startsWith('audio/') ? mimeRaw : 'audio/mp3';
+  const mimeType = normalizeServerAudioMime(body.mimeType, 'audio/wav');
   const fps = Math.max(4, Math.min(30, Math.round(Number(body.fps) || 12)));
   const durationSec = Math.max(0, Number(body.durationSec) || 0);
   const contextNote = asString(body.contextNote, 800);
@@ -499,82 +665,18 @@ async function handleSkit(body: Record<string, unknown>): Promise<Record<string,
     throw new GeminiRouteError(422, 'No speech or audible comedy beats were detected in this audio.');
   }
 
-  const directorRes = await withRetry(() =>
-    ai.interactions.create({
-      model: FREE_TEXT_MODEL,
-      system_instruction:
-        'You are an animation director turning a timestamped comedy audio transcript into a frame-accurate Tween Studio animation plan. Match every spoken phrase and pause to exact startSec/endSec timings, expressive comedy emotions/gestures/poses, optional comic SFX ("none","pop","whoosh","boing","footstep","knock","chime","zap","sparkle"), and matching Script Studio actions whose "sec" durations add up to match the audio timeline.',
-      input: [
-        `Target FPS: ${fps}`,
-        durationSec > 0 ? `Known audio duration: ${durationSec.toFixed(2)} seconds` : '',
-        contextNote ? `Animator context note: ${contextNote}` : '',
-        `### Timestamped Comedy Audio Transcript\n${transcript}`,
-        scriptSpec ? `### Script Studio Format Specification\n${scriptSpec}` : '',
-        `Valid character poses: Stand (front), Wave (front), Point, Shrug, Laugh, Think, Surprised, Talk, Cheer, Jump, Sit (front).`,
-        `Build: 1) ordered "beats" array covering every comedic line/reaction with accurate startSec & endSec; 2) "scriptActions" array using wait/enter/turn/say/emote/pose/mood so the character acts out the audio on timing.`,
-      ]
-        .filter(Boolean)
-        .join('\n\n'),
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            summary: { type: 'string' },
-            beats: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  startSec: { type: 'number' },
-                  endSec: { type: 'number' },
-                  speaker: { type: 'string' },
-                  text: { type: 'string' },
-                  emotion: { type: 'string' },
-                  gesture: { type: 'string' },
-                  pose: { type: 'string' },
-                  emote: { type: 'string' },
-                  sfx: { type: 'string' },
-                },
-                required: ['startSec', 'endSec', 'speaker', 'text', 'emotion', 'gesture', 'pose', 'emote', 'sfx'],
-              },
-            },
-            scriptActions: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  do: { type: 'string' },
-                  to: { type: 'string' },
-                  sec: { type: 'number' },
-                  text: { type: 'string' },
-                  emotion: { type: 'string' },
-                  gesture: { type: 'string' },
-                  name: { type: 'string' },
-                  kind: { type: 'string' },
-                },
-                required: ['do'],
-              },
-            },
-          },
-          required: ['summary', 'beats', 'scriptActions'],
-        },
-      },
-      store: false,
-    }),
-  );
-
-  const jsonStr = directorRes.output_text?.trim() || '';
-  if (!jsonStr) {
-    throw new GeminiRouteError(502, 'Gemini returned an empty skit plan.');
-  }
-  const skit = JSON.parse(jsonStr) as Record<string, unknown>;
+  const { skit, model } = await buildSkitPlanFromTranscript(ai, {
+    transcript,
+    fps,
+    durationSec,
+    contextNote,
+    scriptSpec,
+  });
   return {
     ok: true,
     transcript,
     skit,
-    models: { transcribe: FREE_TRANSCRIBE_MODEL, director: FREE_TEXT_MODEL },
+    models: { transcribe: FREE_TRANSCRIBE_MODEL, director: model },
   };
 }
 
@@ -612,6 +714,9 @@ export async function dispatchGeminiAction(
     }
     if (action === 'critique') {
       return { status: 200, body: await handleCritique(body) };
+    }
+    if (action === 'skit-plan') {
+      return { status: 200, body: await handleSkitPlan(body) };
     }
     if (action === 'skit') {
       return { status: 200, body: await handleSkit(body) };
