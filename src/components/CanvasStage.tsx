@@ -1348,25 +1348,25 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         {/* Mobile selection action bar: always visible over the canvas when
             an object is selected, no horizontal scrolling required. */}
         {hasDockedSelection && (
-          <div className="sm:hidden absolute bottom-12 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 p-1 rounded-2xl bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-white/10 shadow-2xl backdrop-blur-md select-none">
-            <button type="button" onClick={() => engine.deleteSelection()} aria-label="Delete selected object" className="flex flex-col items-center gap-0.5 w-14 py-1.5 rounded-xl text-rose-600 dark:text-rose-400 active:bg-rose-50 dark:active:bg-rose-950/40 cursor-pointer">
+          <div className="sm:hidden absolute bottom-12 left-1/2 -translate-x-1/2 z-20 flex items-stretch gap-1 p-1 w-[calc(100%-0.75rem)] max-w-[22.75rem] rounded-2xl bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-white/10 shadow-2xl backdrop-blur-md select-none">
+            <button type="button" onClick={() => engine.deleteSelection()} aria-label="Delete selected object" className="flex flex-col items-center gap-0.5 flex-1 min-w-0 py-1.5 rounded-xl text-rose-600 dark:text-rose-400 active:bg-rose-50 dark:active:bg-rose-950/40 cursor-pointer">
               <Trash2 className="w-5 h-5" /><span className="text-[10px] font-semibold">Delete</span>
             </button>
-            <button type="button" onClick={() => engine.duplicateSelection()} aria-label="Duplicate selected object" className="flex flex-col items-center gap-0.5 w-14 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
+            <button type="button" onClick={() => engine.duplicateSelection()} aria-label="Duplicate selected object" className="flex flex-col items-center gap-0.5 flex-1 min-w-0 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
               <Copy className="w-5 h-5" /><span className="text-[10px] font-semibold">Copy</span>
             </button>
-            <button type="button" onClick={() => engine.flipSelection('h')} aria-label="Flip horizontally" className="flex flex-col items-center gap-0.5 w-14 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
+            <button type="button" onClick={() => engine.flipSelection('h')} aria-label="Flip horizontally" className="flex flex-col items-center gap-0.5 flex-1 min-w-0 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
               <FlipHorizontal2 className="w-5 h-5" /><span className="text-[10px] font-semibold">Flip</span>
             </button>
-            <button type="button" onClick={() => engine.rotateSelectionBy(90)} aria-label="Rotate 90 degrees" className="flex flex-col items-center gap-0.5 w-14 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
+            <button type="button" onClick={() => engine.rotateSelectionBy(90)} aria-label="Rotate 90 degrees" className="flex flex-col items-center gap-0.5 flex-1 min-w-0 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
               <RotateCw className="w-5 h-5" /><span className="text-[10px] font-semibold">Rotate</span>
             </button>
             {onOpenInspectorProps && (
-              <button type="button" onClick={onOpenInspectorProps} aria-label="Object properties" className="flex flex-col items-center gap-0.5 w-14 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
+              <button type="button" onClick={onOpenInspectorProps} aria-label="Object properties" className="flex flex-col items-center gap-0.5 flex-1 min-w-0 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
                 <SlidersHorizontal className="w-5 h-5" /><span className="text-[10px] font-semibold">Props</span>
               </button>
             )}
-            <button type="button" onClick={() => engine.commitFloat()} aria-label="Place object" className="flex flex-col items-center gap-0.5 w-14 py-1.5 rounded-xl bg-[#e8472f] text-white active:bg-[#d13b24] cursor-pointer">
+            <button type="button" onClick={() => engine.commitFloat()} aria-label="Place object" className="flex flex-col items-center gap-0.5 flex-1 min-w-0 py-1.5 rounded-xl bg-[#e8472f] text-white active:bg-[#d13b24] cursor-pointer">
               <Check className="w-5 h-5" /><span className="text-[10px] font-semibold">Place</span>
             </button>
           </div>
