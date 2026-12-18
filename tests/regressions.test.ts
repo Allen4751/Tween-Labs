@@ -102,22 +102,22 @@ test('character looks normalize legacy values and clamp proportions', () => {
   assert.equal(look.outfit, 'tee');
   assert.equal(look.accessory, 'none');
   assert.match(look.skin, /^#[0-9a-f]{6}$/i);
-  assert.ok(look.hs <= 1.18);
-  assert.ok(look.bw >= 0.78);
+  assert.ok(look.hs <= 1.6);
+  assert.ok(look.bw >= 0.85);
   assert.equal(normalizeCharacterLook({ hairstyle: 'short' }).hairstyle, 'crop');
 });
 
-test('character presets are valid and proportions are adult-stylized, not chibi', () => {
+test('character presets are valid and proportions are broad adult-cartoon', () => {
   assert.ok(CHAR_PRESETS.length >= 8);
   for (const preset of CHAR_PRESETS) {
     const look = normalizeCharacterLook(preset.look);
-    assert.ok(look.hs >= 0.86 && look.hs <= 1.12, preset.name);
-    assert.ok(look.bw >= 0.82 && look.bw <= 1.24, preset.name);
+    assert.ok(look.hs >= 1.2 && look.hs <= 1.6, preset.name);
+    assert.ok(look.bw >= 0.95 && look.bw <= 1.45, preset.name);
   }
   const leg = CHARACTER_DIMS.thigh + CHARACTER_DIMS.shin;
   const body = leg + CHARACTER_DIMS.torso;
-  // Head is roughly 62 local units; total figure is about five heads tall.
-  assert.ok(body / 62 > 3.8);
+  // Compact cartoon body: legs + torso stay short relative to the big head.
+  assert.ok(body < 220);
   assert.ok(CHARACTER_DIMS.upperArm + CHARACTER_DIMS.forearm > CHARACTER_DIMS.torso);
 });
 

@@ -7,11 +7,10 @@ const OL = '#20242e';
 /**
  * Character Studio renderer (v2).
  *
- * The previous characters were built around a ~3.4-head-tall chibi figure:
- * an oversized head, huge oval eyes, tube limbs and a block torso. This
- * renderer uses a stylized adult proportion system (~5 heads tall), tapered
- * limbs with real joints, shaped clothing, layered hair and smaller,
- * placed facial features. The public API (drawChar / renderChar / poses /
+ * Broad adult-cartoon style (the Peter/Stewie/Rico family of designs):
+ * a big expressive head on a compact body (~3.6 heads tall), thick outlines,
+ * tall oval eyes with small pupils, a strong chin/jaw, rounded belly and
+ * simple bold clothing shapes. Original cast designs in that style. The public API (drawChar / renderChar / poses /
  * walk cycle / script compiler) is unchanged so templates, AI commands and
  * saved characters keep working; legacy hairstyle names are normalized.
  */
@@ -29,15 +28,15 @@ export const CHAR_DEF: CharacterLook = {
   accessory: 'none',
   facialHair: 'none',
   h: 1,
-  bw: 1,
-  belly: 0.92,
-  hs: 0.94,
+  bw: 1.12,
+  belly: 1.32,
+  hs: 1.95,
   al: 1,
   at: 1,
   ll: 1,
   lt: 1,
-  chin: 0.92,
-  nose: 0.95,
+  chin: 1.93,
+  nose: 1.05,
   glasses: 0,
   hairstyle: 'sweep',
 };
@@ -49,7 +48,7 @@ export const CHAR_PRESETS: { name: string; look: Partial<CharacterLook> }[] = [
     look: {
       skin: '#c98a5e', hair: '#211a24', shirt: '#e8472f', pants: '#26324a', shoes: '#ffffff',
       accent: '#fde68a', eyeColor: '#2b2118', outfit: 'hoodie', hairstyle: 'bob',
-      bw: 0.94, belly: 0.86, hs: 0.96, at: 0.92, lt: 0.95, chin: 0.84, nose: 0.88, glasses: 0,
+      bw: 1.05, belly: 1.05, hs: 1.44, at: 0.92, lt: 0.95, chin: 1.3, nose: 0.88, glasses: 0,
     },
   },
   {
@@ -57,7 +56,7 @@ export const CHAR_PRESETS: { name: string; look: Partial<CharacterLook> }[] = [
     look: {
       skin: '#7c4a2d', hair: '#17141c', shirt: '#0f766e', pants: '#334155', shoes: '#f59e0b',
       accent: '#ffffff', eyeColor: '#241a12', outfit: 'jacket', hairstyle: 'crop',
-      bw: 1.1, belly: 0.94, hs: 0.95, at: 1.08, lt: 1.06, chin: 1, nose: 1, glasses: 1, frame: '#111827',
+      bw: 1.23, belly: 1.15, hs: 1.42, at: 1.08, lt: 1.06, chin: 1.55, nose: 1, glasses: 1, frame: '#111827',
     },
   },
   {
@@ -65,7 +64,7 @@ export const CHAR_PRESETS: { name: string; look: Partial<CharacterLook> }[] = [
     look: {
       skin: '#f2c9a4', hair: '#b45309', shirt: '#7c3aed', pants: '#1e293b', shoes: '#111827',
       accent: '#facc15', eyeColor: '#38618c', outfit: 'sweater', hairstyle: 'curly',
-      bw: 0.98, belly: 0.9, hs: 0.99, at: 0.96, lt: 0.98, chin: 0.88, nose: 0.92, glasses: 0,
+      bw: 1.1, belly: 1.1, hs: 1.49, at: 0.96, lt: 0.98, chin: 1.36, nose: 0.92, glasses: 0,
     },
   },
   {
@@ -73,7 +72,7 @@ export const CHAR_PRESETS: { name: string; look: Partial<CharacterLook> }[] = [
     look: {
       skin: '#5f3a26', hair: '#120f16', shirt: '#f59e0b', pants: '#7c2d12', shoes: '#ffffff',
       accent: '#0f766e', eyeColor: '#1f150e', outfit: 'tee', hairstyle: 'bun', accessory: 'scarf',
-      bw: 0.96, belly: 0.88, hs: 0.96, at: 0.94, lt: 1, chin: 0.86, nose: 0.94, glasses: 0,
+      bw: 1.08, belly: 1.07, hs: 1.44, at: 0.94, lt: 1, chin: 1.33, nose: 0.94, glasses: 0,
     },
   },
   {
@@ -81,7 +80,7 @@ export const CHAR_PRESETS: { name: string; look: Partial<CharacterLook> }[] = [
     look: {
       skin: '#eec39b', hair: '#1c1c22', shirt: '#f8fafc', pants: '#475569', shoes: '#dc2626',
       accent: '#2563eb', eyeColor: '#2a211c', outfit: 'jacket', hairstyle: 'sweep',
-      bw: 0.95, belly: 0.86, hs: 0.97, at: 0.94, lt: 0.96, chin: 0.9, nose: 0.9, glasses: 1, frame: '#334155',
+      bw: 1.06, belly: 1.05, hs: 1.45, at: 0.94, lt: 0.96, chin: 1.39, nose: 0.9, glasses: 1, frame: '#334155',
     },
   },
   {
@@ -89,7 +88,7 @@ export const CHAR_PRESETS: { name: string; look: Partial<CharacterLook> }[] = [
     look: {
       skin: '#d99a6c', hair: '#4a1f16', shirt: '#db2777', pants: '#312e81', shoes: '#f8fafc',
       accent: '#fde68a', eyeColor: '#3a2415', outfit: 'sweater', hairstyle: 'long',
-      bw: 0.97, belly: 0.9, hs: 0.98, at: 0.93, lt: 0.97, chin: 0.85, nose: 0.9, glasses: 0,
+      bw: 1.09, belly: 1.1, hs: 1.46, at: 0.93, lt: 0.97, chin: 1.31, nose: 0.9, glasses: 0,
     },
   },
   {
@@ -97,7 +96,7 @@ export const CHAR_PRESETS: { name: string; look: Partial<CharacterLook> }[] = [
     look: {
       skin: '#a96b42', hair: '#241a14', shirt: '#334155', pants: '#111827', shoes: '#e2e8f0',
       accent: '#38bdf8', eyeColor: '#2b1d12', outfit: 'hoodie', hairstyle: 'buzz', facialHair: 'beard',
-      bw: 1.08, belly: 0.98, hs: 0.95, at: 1.06, lt: 1.04, chin: 1.02, nose: 1, glasses: 0,
+      bw: 1.21, belly: 1.2, hs: 1.42, at: 1.06, lt: 1.04, chin: 1.58, nose: 1, glasses: 0,
     },
   },
 ];
@@ -174,14 +173,14 @@ export function normalizeCharacterLook(input?: Partial<CharacterLook> | null): C
   if (!CHAR_ACCESSORIES.some((a) => a.id === look.accessory)) look.accessory = 'none';
   if (!['none', 'beard', 'mustache', 'goatee'].includes(look.facialHair || '')) look.facialHair = 'none';
   look.h = clamp(Number(look.h) || 1, 0.82, 1.18);
-  look.bw = clamp(Number(look.bw) || 1, 0.78, 1.3);
-  look.belly = clamp(Number(look.belly) || 0.92, 0.72, 1.35);
-  look.hs = clamp(Number(look.hs) || 0.97, 0.8, 1.18);
+  look.bw = clamp(Number(look.bw) || 1.12, 0.85, 1.45);
+  look.belly = clamp(Number(look.belly) || 1.08, 0.8, 1.5);
+  look.hs = clamp(Number(look.hs) || 1.42, 0.95, 1.6);
   look.al = clamp(Number(look.al) || 1, 0.82, 1.18);
   look.at = clamp(Number(look.at) || 1, 0.75, 1.3);
   look.ll = clamp(Number(look.ll) || 1, 0.82, 1.18);
   look.lt = clamp(Number(look.lt) || 1, 0.75, 1.3);
-  look.chin = clamp(Number(look.chin) || 0.92, 0.7, 1.2);
+  look.chin = clamp(Number(look.chin) || 1.25, 0.8, 1.7);
   look.nose = clamp(Number(look.nose) || 0.95, 0.7, 1.25);
   look.glasses = look.glasses ? 1 : 0;
   return look;
@@ -308,13 +307,13 @@ function drawHandShape(
 }
 
 export const CHARACTER_DIMS = {
-  thigh: 69,
-  shin: 67,
-  torso: 100,
-  upperArm: 56,
-  forearm: 52,
-  armThickness: 14.5,
-  legThickness: 21,
+  thigh: 56,
+  shin: 54,
+  torso: 86,
+  upperArm: 48,
+  forearm: 45,
+  armThickness: 16,
+  legThickness: 23,
 };
 
 const dims = (P: CharacterLook) => ({
@@ -384,10 +383,10 @@ function eyeOpen(
   g.fillStyle = '#ffffff';
   g.fill();
   g.clip();
-  const irisR = Math.min(rx, ry) * (kind === 'surprised' ? 0.52 : 0.72);
-  dot(g, cx + lookX, cy + lookY, irisR, P.eyeColor || '#3b2f2f');
-  dot(g, cx + lookX, cy + lookY, irisR * 0.48, '#14161d');
-  dot(g, cx + lookX - irisR * 0.32, cy + lookY - irisR * 0.36, Math.max(1.1, irisR * 0.24), '#ffffff');
+  // Adult-cartoon pupil: small dark dot in a tall white oval.
+  const irisR = Math.min(rx, ry) * (kind === 'surprised' ? 0.34 : 0.42);
+  dot(g, cx + lookX, cy + lookY, irisR, '#14161d');
+  dot(g, cx + lookX - irisR * 0.3, cy + lookY - irisR * 0.34, Math.max(0.9, irisR * 0.28), '#ffffff');
   if (kind === 'half' || kind === 'down') {
     const lidY = cy - ry * (kind === 'half' ? 0.05 : 0.28);
     g.fillStyle = P.skin;
@@ -424,7 +423,7 @@ function lens(
   dirBias = 0,
 ) {
   const kind = po.eyes || 'open';
-  eyeOpen(g, cx, cy, rad * 0.92, rad * (kind === 'surprised' ? 0.92 : 0.78), po, P, kind, dirBias);
+  eyeOpen(g, cx, cy, rad * 0.82, rad * (kind === 'surprised' ? 1.05 : 0.98), po, P, kind, dirBias);
   if (P.glasses) {
     const gw = rad * 1.22;
     const gh = rad * 1.02;
@@ -798,7 +797,7 @@ function headSide(g: CanvasRenderingContext2D, P: CharacterLook, po: CharacterPo
   g.quadraticCurveTo(23, jawY, 10, jawY + 1);
   g.quadraticCurveTo(-7, jawY, -18, 20);
   g.closePath();
-  fillStroke(g, P.skin, 2.5);
+  fillStroke(g, P.skin, 3.2);
   g.save();
   g.clip();
   g.fillStyle = skinSh;
@@ -830,7 +829,7 @@ function headSide(g: CanvasRenderingContext2D, P: CharacterLook, po: CharacterPo
     g.lineTo(-9, -3);
     g.stroke();
   }
-  lens(g, P, 15, -6, 8, po, 1);
+  lens(g, P, 16, -7, 10.5, po, 1);
   g.strokeStyle = browCol;
   g.lineWidth = 3.1;
   g.lineCap = 'round';
@@ -839,7 +838,7 @@ function headSide(g: CanvasRenderingContext2D, P: CharacterLook, po: CharacterPo
   g.quadraticCurveTo(15, -19 + po.brow * 0.4, 23, -17 - po.brow * 4);
   g.stroke();
   facialHair(g, P, 'side', 17);
-  charMouth(g, po.mouth, 13, 25, 17, skinSh);
+  charMouth(g, po.mouth, 12, 27, 18, skinSh);
 }
 
 function headFront(g: CanvasRenderingContext2D, P: CharacterLook, po: CharacterPose) {
@@ -847,22 +846,22 @@ function headFront(g: CanvasRenderingContext2D, P: CharacterLook, po: CharacterP
   const browCol = shadeHex(P.hair, 0.72);
   const jawY = 28 + P.chin * 5;
   hairBack(g, P, 'front');
-  for (const ex of [-28, 28]) {
+  for (const ex of [-31, 31]) {
     g.beginPath();
     g.ellipse(ex, 3, 4.8, 7.5, ex < 0 ? -0.08 : 0.08, 0, Math.PI * 2);
     fillStroke(g, skinSh, 2.1);
   }
   g.beginPath();
-  g.moveTo(-28, -5);
-  g.quadraticCurveTo(-29, -27, -14, -34);
-  g.quadraticCurveTo(0, -37, 14, -34);
-  g.quadraticCurveTo(29, -27, 28, -5);
-  g.quadraticCurveTo(27, 14, 17, jawY - 5);
-  g.quadraticCurveTo(7, jawY + 1, 0, jawY + 1);
-  g.quadraticCurveTo(-7, jawY + 1, -17, jawY - 5);
-  g.quadraticCurveTo(-27, 14, -28, -5);
+  g.moveTo(-31, -5);
+  g.quadraticCurveTo(-32, -27, -15, -35);
+  g.quadraticCurveTo(0, -38, 15, -35);
+  g.quadraticCurveTo(32, -27, 31, -5);
+  g.quadraticCurveTo(30, 16, 20, jawY - 4);
+  g.quadraticCurveTo(10, jawY + 3, 0, jawY + 3);
+  g.quadraticCurveTo(-10, jawY + 3, -20, jawY - 4);
+  g.quadraticCurveTo(-30, 16, -31, -5);
   g.closePath();
-  fillStroke(g, P.skin, 2.5);
+  fillStroke(g, P.skin, 3.2);
   g.save();
   g.clip();
   g.fillStyle = skinSh;
@@ -887,8 +886,8 @@ function headFront(g: CanvasRenderingContext2D, P: CharacterLook, po: CharacterP
     g.lineTo(3, -6);
     g.stroke();
   }
-  lens(g, P, -12.5, -5, 8.2, po, 0);
-  lens(g, P, 12.5, -5, 8.2, po, 0);
+  lens(g, P, -11.5, -6, 11, po, 0);
+  lens(g, P, 11.5, -6, 11, po, 0);
   g.strokeStyle = browCol;
   g.lineWidth = 3.1;
   g.lineCap = 'round';
@@ -909,7 +908,7 @@ function headFront(g: CanvasRenderingContext2D, P: CharacterLook, po: CharacterP
   g.quadraticCurveTo(0.5, 10 * P.nose, 3.4 * P.nose, 8.5 * P.nose);
   g.stroke();
   facialHair(g, P, 'front', 19);
-  charMouth(g, po.mouth, -10, 10, 19, skinSh);
+  charMouth(g, po.mouth, -13, 13, 20, skinSh);
 }
 
 function shoeSide(g: CanvasRenderingContext2D, P: CharacterLook, a: number[], ang: number, dir: number) {
