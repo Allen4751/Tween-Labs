@@ -706,6 +706,7 @@ export async function exportVideoFromFrames(opts: {
   name: string;
   audBlob: Blob | null;
   audVol: number;
+  audMuted?: boolean;
   audStartFrame: number;
   audTrim: number;
   extraTracks: AudioTrackClip[];
@@ -717,7 +718,7 @@ export async function exportVideoFromFrames(opts: {
     recordedExt: 'mp4' | 'webm',
   ) => Promise<{ status: 'saved' | 'cancelled'; ext: 'mp4' | 'webm' }>;
 }): Promise<VideoExportResult> {
-  const { fmt, frames, renderFn, w, h, fps, name, audBlob, audVol, audStartFrame, audTrim, extraTracks, onProgress, shouldCancel, saveVideoFn } = opts;
+  const { fmt, frames, renderFn, w, h, fps, name, audBlob, audVol, audMuted, audStartFrame, audTrim, extraTracks, onProgress, shouldCancel, saveVideoFn } = opts;
   if (!frames.length || w <= 0 || h <= 0) return null;
   const mp4 = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/mp4'];
   const webm = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
@@ -766,8 +767,10 @@ export async function exportVideoFromFrames(opts: {
           }
         });
       };
-      if (audBlob) await addClip(audBlob, (audStartFrame - 1) / Math.max(1, fps), audTrim, 0, audVol);
-      for (const tr of extraTracks) await addClip(tr.blob, tr.offset, tr.trim || 0, tr.trimEnd || 0, tr.vol);
+      if (audBlob && !audMuted && audVol > 0) await addClip(audBlob, (audStartFrame - 1) / Math.max(1, fps), audTrim, 0, audVol);
+      for (const tr of extraTracks) {
+        if (!tr.muted && tr.vol > 0) await addClip(tr.blob, tr.offset, tr.trim || 0, tr.trimEnd || 0, tr.vol);
+      }
       dst.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
     } catch {
       // proceed video-only if audio mix fails
