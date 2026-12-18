@@ -284,7 +284,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       {/* Fixed-Height Single-Row Context & Object Property Bar — NEVER grows or shifts the canvas vertically */}
       <div
         ref={contextBarRef}
-        className="h-10 px-2 sm:px-3 flex flex-nowrap items-center gap-1.5 bg-white/95 dark:bg-[#1c1e24]/95 border-b border-slate-200/80 dark:border-slate-800/80 text-xs shrink-0 select-none z-10 overflow-hidden"
+        className="h-12 sm:h-10 px-2 sm:px-3 flex flex-nowrap items-center gap-1.5 bg-white/95 dark:bg-[#1c1e24]/95 border-b border-slate-200/80 dark:border-slate-800/80 text-xs shrink-0 select-none z-10 overflow-hidden"
       >
         <div
           data-wheel-scope="true"
@@ -491,12 +491,41 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                     ? 'Shape'
                     : 'Object'}
             </span>
+            <button
+              type="button"
+              onClick={() => engine.deleteSelection()}
+              className="inline-flex items-center justify-center gap-1 h-9 sm:h-7 px-2.5 rounded-md text-xs font-semibold border border-rose-200 dark:border-rose-900/50 bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/50 cursor-pointer shrink-0"
+              title="Delete (Del)"
+              aria-label="Delete selected object"
+            >
+              <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              <span className="sm:hidden">Delete</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.duplicateSelection()}
+              className="inline-flex items-center justify-center gap-1 h-9 sm:h-7 px-2.5 rounded-lg text-xs font-medium border border-transparent bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition whitespace-nowrap shrink-0"
+              title="Duplicate (Ctrl+D)"
+              aria-label="Duplicate selected object"
+            >
+              <Copy className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              <span className="sm:hidden">Copy</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.commitFloat()}
+              className="inline-flex items-center gap-1 h-9 sm:h-7 px-2.5 rounded-md text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white cursor-pointer shrink-0"
+              title="Done placing (Enter)"
+            >
+              <Check className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              <span>Place</span>
+            </button>
             <input
               type="text"
               value={snap.selection.objectName}
               onChange={(e) => engine.setSelectionName(e.target.value)}
               aria-label="Object name"
-              className="w-20 sm:w-24 h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-[#e8472f] shrink-0"
+              className="hidden sm:block w-24 h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-[#e8472f] shrink-0"
             />
             {snap.selection.hasShape && snap.selection.shapeClosed ? (
               <div className="inline-flex items-center gap-1 h-7 px-1.5 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] shrink-0">
@@ -609,7 +638,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <button
               type="button"
               onClick={() => engine.alignSelectionOrientation('horizontal')}
-              className={dockedBtn}
+              className={`${dockedBtn} hidden sm:inline-flex`}
               title="Make Horizontal"
             >
               <MoveHorizontal className="w-3.5 h-3.5" />
@@ -617,7 +646,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <button
               type="button"
               onClick={() => engine.alignSelectionOrientation('vertical')}
-              className={dockedBtn}
+              className={`${dockedBtn} hidden sm:inline-flex`}
               title="Make Vertical"
             >
               <MoveVertical className="w-3.5 h-3.5" />
@@ -642,7 +671,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               type="button"
               disabled={snap.selection.zCount <= 1 || snap.selection.zIndex <= 0}
               onClick={() => engine.reorderSelection('backward')}
-              className={`${dockedBtn} disabled:opacity-35 disabled:pointer-events-none`}
+              className={`${dockedBtn} hidden sm:inline-flex disabled:opacity-35 disabled:pointer-events-none`}
               title="Send Backward"
             >
               <ChevronDown className="w-3.5 h-3.5" />
@@ -651,7 +680,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               type="button"
               disabled={snap.selection.zCount <= 1 || snap.selection.zIndex >= snap.selection.zCount - 1}
               onClick={() => engine.reorderSelection('forward')}
-              className={`${dockedBtn} disabled:opacity-35 disabled:pointer-events-none`}
+              className={`${dockedBtn} hidden sm:inline-flex disabled:opacity-35 disabled:pointer-events-none`}
               title="Bring Forward"
             >
               <ChevronUp className="w-3.5 h-3.5" />
@@ -684,21 +713,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <button
               type="button"
               onClick={() => void engine.saveSelectionAsAsset()}
-              className={dockedBtn}
+              className={`${dockedBtn} hidden sm:inline-flex`}
               title="Save selection to My Assets library"
             >
               <Bookmark className="w-3.5 h-3.5 text-blue-500" />
-            </button>
-            <button type="button" onClick={() => engine.duplicateSelection()} className={dockedBtn} title="Duplicate (Ctrl+D)">
-              <Copy className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => engine.deleteSelection()}
-              className="inline-flex items-center justify-center gap-1 h-7 px-2 rounded-md text-xs font-medium border border-rose-200 dark:border-rose-900/50 bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/50 cursor-pointer shrink-0"
-              title="Delete (Del)"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
             </button>
             {onOpenInspectorProps && (
               <button
@@ -711,15 +729,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 <span>Props</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => engine.commitFloat()}
-              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white cursor-pointer shrink-0"
-              title="Done placing (Enter)"
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>Place</span>
-            </button>
           </div>
         ) : showBrushOpts ? (
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -1335,6 +1344,33 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           </div>
           <canvas ref={uiRef} className="absolute inset-0 w-full h-full pointer-events-none block z-[5]" />
         </div>
+
+        {/* Mobile selection action bar: always visible over the canvas when
+            an object is selected, no horizontal scrolling required. */}
+        {hasDockedSelection && (
+          <div className="sm:hidden absolute bottom-12 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 p-1 rounded-2xl bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-white/10 shadow-2xl backdrop-blur-md select-none">
+            <button type="button" onClick={() => engine.deleteSelection()} aria-label="Delete selected object" className="flex flex-col items-center gap-0.5 w-14 py-1.5 rounded-xl text-rose-600 dark:text-rose-400 active:bg-rose-50 dark:active:bg-rose-950/40 cursor-pointer">
+              <Trash2 className="w-5 h-5" /><span className="text-[10px] font-semibold">Delete</span>
+            </button>
+            <button type="button" onClick={() => engine.duplicateSelection()} aria-label="Duplicate selected object" className="flex flex-col items-center gap-0.5 w-14 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
+              <Copy className="w-5 h-5" /><span className="text-[10px] font-semibold">Copy</span>
+            </button>
+            <button type="button" onClick={() => engine.flipSelection('h')} aria-label="Flip horizontally" className="flex flex-col items-center gap-0.5 w-14 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
+              <FlipHorizontal2 className="w-5 h-5" /><span className="text-[10px] font-semibold">Flip</span>
+            </button>
+            <button type="button" onClick={() => engine.rotateSelectionBy(90)} aria-label="Rotate 90 degrees" className="flex flex-col items-center gap-0.5 w-14 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
+              <RotateCw className="w-5 h-5" /><span className="text-[10px] font-semibold">Rotate</span>
+            </button>
+            {onOpenInspectorProps && (
+              <button type="button" onClick={onOpenInspectorProps} aria-label="Object properties" className="flex flex-col items-center gap-0.5 w-14 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
+                <SlidersHorizontal className="w-5 h-5" /><span className="text-[10px] font-semibold">Props</span>
+              </button>
+            )}
+            <button type="button" onClick={() => engine.commitFloat()} aria-label="Place object" className="flex flex-col items-center gap-0.5 w-14 py-1.5 rounded-xl bg-[#e8472f] text-white active:bg-[#d13b24] cursor-pointer">
+              <Check className="w-5 h-5" /><span className="text-[10px] font-semibold">Place</span>
+            </button>
+          </div>
+        )}
 
         {/* Bottom-left Stage Status & Zoom HUD */}
         <div className="absolute bottom-2.5 left-2.5 z-10 h-8 flex items-center gap-0.5 sm:gap-1 px-2 sm:px-2.5 rounded-xl bg-white/92 dark:bg-[#191b22]/92 border border-slate-200/70 dark:border-white/10 shadow-lg backdrop-blur-md text-xs select-none max-w-[calc(100%-6.75rem)] sm:max-w-none">
