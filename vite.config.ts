@@ -178,16 +178,38 @@ export default defineConfig(() => {
         name: 'tween-studio-gemini-dev-api',
         configureServer(server) {
           server.middlewares.use('/api/gemini', async (req, res, next) => {
-            res.setHeader('Access-Control-Allow-Origin', '*');
-            res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-            res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+            const rawUrl = (req.url || '/').split('?')[0];
+            const action = rawUrl.replace(/^\/+|\/+$/g, '') || (req.method === 'GET' ? 'status' : '');
+            const guardMod = (await server.ssrLoadModule('/server/geminiGuard.ts')) as {
+              validateGeminiRequest: (opts: Record<string, unknown>) => {
+                ok: boolean;
+                status?: number;
+                error?: string;
+                headers: Record<string, string>;
+              };
+              GEMINI_MAX_BODY_BYTES: number;
+            };
+            const contentLength = Number(req.headers['content-length'] || '');
+            const guard = guardMod.validateGeminiRequest({
+              method: req.method || 'GET',
+              action,
+              origin: typeof req.headers.origin === 'string' ? req.headers.origin : null,
+              ip: req.socket.remoteAddress || 'unknown',
+              contentLength: Number.isFinite(contentLength) ? contentLength : null,
+              appClientHeader: typeof req.headers['x-tween-client'] === 'string' ? req.headers['x-tween-client'] : null,
+            });
+            for (const [name, value] of Object.entries(guard.headers)) res.setHeader(name, value);
+            if (!guard.ok) {
+              res.statusCode = guard.status || 403;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ ok: false, error: guard.error || 'Forbidden' }));
+              return;
+            }
             if (req.method === 'OPTIONS') {
               res.statusCode = 204;
               res.end();
               return;
             }
-            const rawUrl = (req.url || '/').split('?')[0];
-            const action = rawUrl.replace(/^\/+|\/+$/g, '') || (req.method === 'GET' ? 'status' : '');
             if (!action) {
               next();
               return;
@@ -200,7 +222,7 @@ export default defineConfig(() => {
                 for await (const chunk of req) {
                   const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
                   totalBytes += buf.length;
-                  if (totalBytes > 18 * 1024 * 1024) {
+                  if (totalBytes > guardMod.GEMINI_MAX_BODY_BYTES) {
                     res.statusCode = 413;
                     res.setHeader('Content-Type', 'application/json');
                     res.end(JSON.stringify({ ok: false, error: 'Request payload too large.' }));
