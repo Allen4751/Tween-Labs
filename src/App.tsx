@@ -19,6 +19,7 @@ import { TimelineDock, type ActiveDrawer } from './components/TimelineDock';
 import { LipSyncDrawer, MultiAudioDrawer, SoundDrawer } from './components/panels/SoundAndAudioDrawers';
 import { CameraDrawer, FxDrawer, LoopTweenDrawer, TemplatesDrawer } from './components/panels/AnimationToolDrawers';
 import { StickRigDrawer } from './components/panels/RigAndCharacterDrawers';
+import { CharacterStudioDrawer } from './components/panels/CharacterStudioDrawer';
 import { ScriptStudioDrawer } from './components/panels/ScriptStudioDrawer';
 import { AiBridgeDrawer } from './components/panels/AiBridgeDrawer';
 import { AssetsDrawer, SfxDrawer } from './components/panels/LibraryAndSfxDrawers';
@@ -349,6 +350,7 @@ export default function App() {
       {activeDrawer === 'camera' && <CameraDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
       {activeDrawer === 'loop' && <LoopTweenDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
       {activeDrawer === 'templates' && <TemplatesDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
+      {activeDrawer === 'character' && <CharacterStudioDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
       {activeDrawer === 'rig' && <StickRigDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
       {activeDrawer === 'script' && <ScriptStudioDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
       {activeDrawer === 'ai' && <AiBridgeDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}

@@ -57,7 +57,7 @@ async function requestGemini<T>(
   const url = resolveGeminiUrl(action);
   const res = await fetch(url, {
     method,
-    headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+    headers: method === 'POST' ? { 'Content-Type': 'application/json', 'X-Tween-Client': 'tween-studio' } : { 'X-Tween-Client': 'tween-studio' },
     body: method === 'POST' ? JSON.stringify(payload || {}) : undefined,
   });
 

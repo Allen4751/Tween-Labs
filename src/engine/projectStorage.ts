@@ -48,6 +48,7 @@ export interface SerializedProject {
   audStartFrame?: number;
   audStart?: number;
   audVol?: number;
+  audMuted?: boolean;
   audTrim?: number;
   audName?: string;
   paperBg?: PaperBgMode;
@@ -64,14 +65,14 @@ export interface SerializedProject {
     objs?: SerializedNode[][];
   }[];
   audio?: string | null;
-  extraAudios?: { name: string; vol: number; offset: number; trim: number; trimEnd: number; data: string }[];
+  extraAudios?: { name: string; vol: number; muted?: boolean; offset: number; trim: number; trimEnd: number; data: string }[];
 }
 
 export function loadImg(src: string): Promise<HTMLImageElement> {
   return new Promise((res, rej) => {
     const i = new Image();
     i.onload = () => res(i);
-    i.onerror = rej;
+    i.onerror = () => rej(new Error('Could not decode image'));
     i.src = src;
   });
 }
@@ -221,6 +222,7 @@ export function serializeProject(
     onionN: number;
     audStartFrame: number;
     audVol: number;
+    audMuted?: boolean;
     audTrim: number;
     audName: string;
     paperBg: PaperBgMode;
@@ -228,7 +230,7 @@ export function serializeProject(
     frameGroups?: FrameGroup[];
     frames: FrameData[];
   },
-  withAudio?: { audData: string | null; extraAudios?: { name: string; vol: number; offset: number; trim: number; trimEnd: number; data: string }[] },
+  withAudio?: { audData: string | null; extraAudios?: { name: string; vol: number; muted?: boolean; offset: number; trim: number; trimEnd: number; data: string }[] },
 ): SerializedProject {
   const bmpUrlCache = new Map<HTMLCanvasElement, string>();
   const urlCounts = new Map<string, number>();
@@ -315,6 +317,7 @@ export function serializeProject(
     onionN: params.onionN,
     audStartFrame: params.audStartFrame,
     audVol: params.audVol,
+    audMuted: !!params.audMuted,
     audTrim: params.audTrim,
     audName: params.audName,
     paperBg: params.paperBg,
@@ -429,6 +432,7 @@ export async function saveProjectToIDB(
           name: t.name,
           blob: t.blob,
           vol: t.vol,
+          muted: !!t.muted,
           offset: t.offset,
           trim: t.trim,
           trimEnd: t.trimEnd,
@@ -443,6 +447,7 @@ interface BackupExtraTrack {
   name: string;
   data: string;
   vol: number;
+  muted?: boolean;
   offset: number;
   trim: number;
   trimEnd: number;
@@ -469,7 +474,7 @@ export async function exportFullBackupJson(): Promise<void> {
     if (!pr) continue;
     const au = await IDB.getK<{ blob: Blob; name: string }>('aud:' + m.id);
     const audData = au && au.blob ? { name: au.name, data: await blobToDataUrl(au.blob) } : null;
-    const ma = await IDB.getK<{ name: string; blob: Blob; vol: number; offset: number; trim: number; trimEnd: number }[]>('multiAud:' + m.id);
+    const ma = await IDB.getK<{ name: string; blob: Blob; vol: number; muted?: boolean; offset: number; trim: number; trimEnd: number }[]>('multiAud:' + m.id);
     const multiAud: BackupExtraTrack[] = [];
     if (ma && ma.length) {
       for (const tr of ma) {
@@ -478,6 +483,7 @@ export async function exportFullBackupJson(): Promise<void> {
           name: tr.name,
           data: await blobToDataUrl(tr.blob),
           vol: tr.vol,
+          muted: !!tr.muted,
           offset: tr.offset,
           trim: tr.trim,
           trimEnd: tr.trimEnd,
@@ -528,7 +534,7 @@ export async function importFullBackupPayload(parsed: unknown): Promise<string |
       }
     }
     if (it.multiAud && it.multiAud.length) {
-      const restored: { name: string; blob: Blob; vol: number; offset: number; trim: number; trimEnd: number }[] = [];
+      const restored: { name: string; blob: Blob; vol: number; muted?: boolean; offset: number; trim: number; trimEnd: number }[] = [];
       for (const tr of it.multiAud) {
         const b = tr.data ? dataURLtoBlob(tr.data) : null;
         if (b) {
@@ -536,6 +542,7 @@ export async function importFullBackupPayload(parsed: unknown): Promise<string |
             name: tr.name,
             blob: b,
             vol: tr.vol ?? 1,
+            muted: !!tr.muted,
             offset: tr.offset ?? 0,
             trim: tr.trim ?? 0,
             trimEnd: tr.trimEnd ?? 0,

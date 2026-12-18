@@ -15,6 +15,45 @@ const isDev = process.argv.includes('--dev');
 let mainWin = null;
 let isDirty = false;
 let forceQuit = false;
+// Only paths the user selected through a native open/save dialog may be
+// written again without a dialog. The renderer can never invent a path.
+const approvedProjectPaths = new Set();
+const MAX_PROJECT_TEXT_BYTES = 96 * 1024 * 1024;
+const MAX_EXPORT_BYTES = 256 * 1024 * 1024;
+
+function isTrustedSender(event) {
+  const rawUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || '';
+  if (!rawUrl) return false;
+  let parsed;
+  try { parsed = new URL(rawUrl); } catch { return false; }
+  if (parsed.protocol === 'file:') return true;
+  const origin = parsed.origin;
+  if (origin === 'https://tweenlab.netlify.app') return true;
+  if (isDev && (origin === 'http://localhost:3000' || origin === 'http://127.0.0.1:3000')) return true;
+  const liveUrl = getConfiguredLiveUrl();
+  if (liveUrl) {
+    try { return origin === new URL(liveUrl).origin && parsed.protocol === 'https:'; } catch { return false; }
+  }
+  return false;
+}
+
+function requireTrustedSender(event) {
+  return isTrustedSender(event) ? null : { ok: false, error: 'Untrusted sender' };
+}
+
+function safeSuggestedName(name, fallback) {
+  const base = path.basename(String(name || fallback)).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim();
+  return base || fallback;
+}
+
+function isAllowedLiveUrl(rawUrl) {
+  if (!rawUrl) return true;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'https:') return true;
+    return parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+  } catch { return false; }
+}
 
 function resolveIconPath() {
   const candidates = [
@@ -36,13 +75,13 @@ function getUserSyncConfigPath() {
 
 function getConfiguredLiveUrl() {
   const envUrl = (process.env.TWEEN_DESKTOP_URL || process.env.TWEEN_LIVE_URL || '').trim();
-  if (/^https?:\/\//i.test(envUrl)) return envUrl;
+  if (isAllowedLiveUrl(envUrl)) return envUrl;
   const candidates = [getUserSyncConfigPath(), path.join(__dirname, 'live-sync.json')];
   for (const p of candidates) {
     try {
       if (fs.existsSync(p)) {
         const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
-        if (parsed && typeof parsed.liveUrl === 'string' && /^https?:\/\//i.test(parsed.liveUrl.trim())) {
+        if (parsed && typeof parsed.liveUrl === 'string' && isAllowedLiveUrl(parsed.liveUrl.trim())) {
           return parsed.liveUrl.trim();
         }
       }
@@ -193,6 +232,23 @@ function createWindow() {
     return { action: 'deny' };
   });
 
+  mainWin.webContents.on('will-navigate', (event, url) => {
+    let parsed;
+    try { parsed = new URL(url); } catch { event.preventDefault(); return; }
+    const liveUrl = getConfiguredLiveUrl();
+    let liveOrigin = '';
+    try { liveOrigin = liveUrl ? new URL(liveUrl).origin : ''; } catch {}
+    const allowed =
+      parsed.protocol === 'file:' ||
+      parsed.origin === 'https://tweenlab.netlify.app' ||
+      (liveOrigin && parsed.origin === liveOrigin && parsed.protocol === 'https:') ||
+      (isDev && (parsed.origin === 'http://localhost:3000' || parsed.origin === 'http://127.0.0.1:3000'));
+    if (!allowed) {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    }
+  });
+
   mainWin.on('close', (e) => {
     if (forceQuit || !isDirty) return;
     e.preventDefault();
@@ -216,15 +272,17 @@ function createWindow() {
   loadAppContent();
 }
 
-ipcMain.handle('desktop:get-live-sync', () => {
+ipcMain.handle('desktop:get-live-sync', (event) => {
+  if (!isTrustedSender(event)) return '';
   return getConfiguredLiveUrl();
 });
 
-ipcMain.handle('desktop:set-live-sync', async (_event, rawUrl) => {
+ipcMain.handle('desktop:set-live-sync', async (event, rawUrl) => {
+  const denied = requireTrustedSender(event); if (denied) return denied;
   try {
     const cleaned = typeof rawUrl === 'string' ? rawUrl.trim() : '';
-    if (cleaned && !/^https?:\/\//i.test(cleaned)) {
-      return { ok: false, error: 'URL must start with https:// or http://' };
+    if (!isAllowedLiveUrl(cleaned)) {
+      return { ok: false, error: 'Live sync URL must use https:// (http is only allowed for localhost)' };
     }
     const cfgPath = getUserSyncConfigPath();
     await fs.promises.mkdir(path.dirname(cfgPath), { recursive: true });
@@ -235,15 +293,17 @@ ipcMain.handle('desktop:set-live-sync', async (_event, rawUrl) => {
   }
 });
 
-ipcMain.handle('desktop:reload-app', async () => {
+ipcMain.handle('desktop:reload-app', async (event) => {
+  if (!isTrustedSender(event)) return { ok: false, error: 'Untrusted sender' };
   loadAppContent();
 });
 
 ipcMain.on('desktop:has-ffmpeg', (event) => {
-  event.returnValue = Boolean(ffmpegPath && fs.existsSync(ffmpegPath));
+  event.returnValue = isTrustedSender(event) && Boolean(ffmpegPath && fs.existsSync(ffmpegPath));
 });
 
-ipcMain.on('desktop:set-title', (_event, payload) => {
+ipcMain.on('desktop:set-title', (event, payload) => {
+  if (!isTrustedSender(event)) return;
   if (!payload || typeof payload !== 'object') return;
   isDirty = Boolean(payload.dirty);
   if (mainWin && !mainWin.isDestroyed() && typeof payload.title === 'string') {
@@ -251,7 +311,8 @@ ipcMain.on('desktop:set-title', (_event, payload) => {
   }
 });
 
-ipcMain.handle('desktop:open-project', async () => {
+ipcMain.handle('desktop:open-project', async (event) => {
+  if (!isTrustedSender(event)) return { canceled: true, error: 'Untrusted sender' };
   const res = await dialog.showOpenDialog(mainWin, {
     title: 'Open Tween Studio Project',
     properties: ['openFile'],
@@ -262,6 +323,7 @@ ipcMain.handle('desktop:open-project', async () => {
   });
   if (res.canceled || !res.filePaths.length) return { canceled: true };
   const filePath = res.filePaths[0];
+  approvedProjectPaths.add(path.resolve(filePath));
   const text = await fs.promises.readFile(filePath, 'utf8');
   return {
     canceled: false,
@@ -271,28 +333,41 @@ ipcMain.handle('desktop:open-project', async () => {
   };
 });
 
-ipcMain.handle('desktop:write-project', async (_event, payload) => {
+ipcMain.handle('desktop:write-project', async (event, payload) => {
+  const denied = requireTrustedSender(event); if (denied) return denied;
   try {
     if (!payload || typeof payload.filePath !== 'string' || typeof payload.text !== 'string') {
       return { ok: false, error: 'Invalid save payload' };
     }
-    await fs.promises.writeFile(payload.filePath, payload.text, 'utf8');
+    if (Buffer.byteLength(payload.text, 'utf8') > MAX_PROJECT_TEXT_BYTES) {
+      return { ok: false, error: 'Project file is too large to save' };
+    }
+    const resolvedPath = path.resolve(payload.filePath);
+    if (!approvedProjectPaths.has(resolvedPath)) {
+      return { ok: false, error: 'Save path was not approved through a file dialog. Use Save As.' };
+    }
+    await fs.promises.writeFile(resolvedPath, payload.text, 'utf8');
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err?.message || 'Failed to write file' };
   }
 });
 
-ipcMain.handle('desktop:save-project-as', async (_event, payload) => {
+ipcMain.handle('desktop:save-project-as', async (event, payload) => {
+  const denied = requireTrustedSender(event); if (denied) return denied;
   try {
-    const suggestedName = typeof payload?.suggestedName === 'string' ? payload.suggestedName : 'animation.tween.json';
+    const suggestedName = safeSuggestedName(payload?.suggestedName, 'animation.tween.json');
     const text = typeof payload?.text === 'string' ? payload.text : '';
+    if (Buffer.byteLength(text, 'utf8') > MAX_PROJECT_TEXT_BYTES) {
+      return { ok: false, error: 'Project file is too large to save' };
+    }
     const res = await dialog.showSaveDialog(mainWin, {
       title: 'Save Tween Studio Project',
       defaultPath: suggestedName,
       filters: [{ name: 'Tween Studio Project', extensions: ['tween.json', 'json'] }],
     });
     if (res.canceled || !res.filePath) return { canceled: true };
+    approvedProjectPaths.add(path.resolve(res.filePath));
     await fs.promises.writeFile(res.filePath, text, 'utf8');
     return {
       canceled: false,
@@ -305,12 +380,16 @@ ipcMain.handle('desktop:save-project-as', async (_event, payload) => {
   }
 });
 
-ipcMain.handle('desktop:save-export', async (_event, payload) => {
+ipcMain.handle('desktop:save-export', async (event, payload) => {
+  const denied = requireTrustedSender(event); if (denied) return denied;
   try {
-    const suggestedName = typeof payload?.suggestedName === 'string' ? payload.suggestedName : 'export.bin';
+    const suggestedName = safeSuggestedName(payload?.suggestedName, 'export.bin');
     const bytes = payload?.bytes;
     if (!(bytes instanceof Uint8Array || Buffer.isBuffer(bytes))) {
       return { ok: false, error: 'Invalid binary payload' };
+    }
+    if (bytes.byteLength > MAX_EXPORT_BYTES) {
+      return { ok: false, error: 'Export file is too large' };
     }
     const filters = Array.isArray(payload?.filters) ? payload.filters : undefined;
     const res = await dialog.showSaveDialog(mainWin, {
@@ -326,7 +405,8 @@ ipcMain.handle('desktop:save-export', async (_event, payload) => {
   }
 });
 
-ipcMain.handle('desktop:transcode-mp4', async (_event, payload) => {
+ipcMain.handle('desktop:transcode-mp4', async (event, payload) => {
+  const denied = requireTrustedSender(event); if (denied) return denied;
   if (!ffmpegPath || !fs.existsSync(ffmpegPath)) {
     return { ok: false, error: 'FFmpeg binary not bundled' };
   }
@@ -334,7 +414,10 @@ ipcMain.handle('desktop:transcode-mp4', async (_event, payload) => {
   if (!(webmBytes instanceof Uint8Array || Buffer.isBuffer(webmBytes))) {
     return { ok: false, error: 'Invalid video data' };
   }
-  const suggestedName = typeof payload?.suggestedName === 'string' ? payload.suggestedName : 'animation.mp4';
+  if (webmBytes.byteLength > MAX_EXPORT_BYTES) {
+    return { ok: false, error: 'Video file is too large' };
+  }
+  const suggestedName = safeSuggestedName(payload?.suggestedName, 'animation.mp4');
   const res = await dialog.showSaveDialog(mainWin, {
     title: 'Save MP4 Video',
     defaultPath: suggestedName,

@@ -257,6 +257,19 @@ export interface ProjectMeta {
   bytes: number;
 }
 
+export type CharacterHairstyle =
+  | 'sweep'
+  | 'crop'
+  | 'bob'
+  | 'long'
+  | 'bun'
+  | 'curly'
+  | 'buzz'
+  | 'none'
+  // Legacy values from saved characters / AI bundles.
+  | 'tuft'
+  | 'short';
+
 export interface CharacterLook {
   skin: string;
   hair: string;
@@ -264,6 +277,12 @@ export interface CharacterLook {
   pants: string;
   shoes: string;
   frame: string;
+  /** Accent used for outfit details, cap, scarf and shoe trim. */
+  accent?: string;
+  eyeColor?: string;
+  outfit?: 'tee' | 'hoodie' | 'jacket' | 'sweater';
+  accessory?: 'none' | 'cap' | 'headphones' | 'scarf';
+  facialHair?: 'none' | 'beard' | 'mustache' | 'goatee';
   h: number;
   bw: number;
   belly: number;
@@ -275,7 +294,7 @@ export interface CharacterLook {
   chin: number;
   nose: number;
   glasses: number;
-  hairstyle: 'tuft' | 'short' | 'none';
+  hairstyle: CharacterHairstyle;
 }
 
 export interface CharacterPose {

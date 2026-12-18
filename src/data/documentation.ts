@@ -318,9 +318,9 @@ export const DOC_SECTIONS: DocSection[] = [
       {
         type: 'bullets',
         items: [
-          'Pose Tab: Switch between Side and Front views, pick preset poses (Stand, Walk, Run, Wave, Sit, Jump, Crouch, Think, Shock, Read), set Eyes, Mouth, Brow Angle, Props/Emotes (book, coffee mug, radio, speech bubble, !, ?, heart, sweat, Zzz, music notes), and save custom poses.',
-          'Look Tab: Switch instantly between 4 one-click studio presets (Alex, Maya, Leo, Sam) or customize Skin, Hair, Shirt, Pants, Shoes, Glasses, Hairstyle (Tuft, Short Crop, Bald/None), Height, Build Width, Belly, Head Scale, Limb Lengths, Chin, and Nose. Click Save to Assets to store your character in your Cast Library.',
-          'Animate Tab: Build Walk/Run cycles across the stage from Start X to End X, or set Key A and Key B poses to tween smoothly between expressions and body positions.',
+          'Pose Tab: Switch between Side and Front views, pick from the pose library (stand, walk, run, wave, sit, jump, think, surprised, read and more), set eyes, mouth, brows, gaze, props/emotes, torso/head angles and every limb joint.',
+          'Look Tab: Start from 8 cast presets or build your own with skin tone, 8 hairstyles, tee/hoodie/jacket/sweater outfits, cap/headphones/scarf, glasses, facial hair, full color control and proportion sliders. Save the result to My Assets.',
+          'Animate Tab: Place the character, build walk/run cycles across the stage, set Key A and Key B for a pose-to-pose tween, or generate the night-room scene with your cast member.',
         ],
       },
       {
@@ -332,7 +332,7 @@ export const DOC_SECTIONS: DocSection[] = [
         items: [
           {
             title: 'Activate IK Pose',
-            detail: 'In either Stick Rig or Character Studio, click Pose Directly on Canvas (IK) / IK Pose.',
+            detail: 'In Character Studio click Pose on canvas; in Stick Rig click Pose Directly on Canvas (IK).',
           },
           {
             title: 'Drag Joint Pins Directly on Stage',

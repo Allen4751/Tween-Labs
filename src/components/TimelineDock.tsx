@@ -61,6 +61,7 @@ export type ActiveDrawer =
   | 'camera'
   | 'loop'
   | 'templates'
+  | 'character'
   | 'rig'
   | 'script'
   | 'ai'
@@ -717,7 +718,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
 
   const audioDrawerActive = activeDrawer === 'sound' || activeDrawer === 'sfx' || activeDrawer === 'multiaud' || activeDrawer === 'lipsync';
   const fxDrawerActive = activeDrawer === 'fx' || activeDrawer === 'camera' || activeDrawer === 'loop' || activeDrawer === 'templates' || activeDrawer === 'assets';
-  const castDrawerActive = activeDrawer === 'rig' || activeDrawer === 'script';
+  const castDrawerActive = activeDrawer === 'character' || activeDrawer === 'rig' || activeDrawer === 'script';
 
   const atFirst = snap.frameIndex <= 0;
   const atLast = snap.frameIndex >= snap.frameCount - 1;
@@ -2467,6 +2468,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             data-wheel-scope="true"
             className="absolute right-2 bottom-full mb-2 w-56 max-w-[calc(100vw-16px)] p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl z-50 grid grid-cols-1 gap-1.5"
           >
+            {studioBtn('character', 'Character Studio', <Users className="w-3.5 h-3.5" />, true)}
             {studioBtn('rig', 'Stick Rig', <Users className="w-3.5 h-3.5" />, true)}
             {studioBtn('script', 'Script Studio', <Video className="w-3.5 h-3.5" />, true)}
           </div>
@@ -2553,6 +2555,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         {studioBtn('camera', 'Camera', <Camera className="w-3.5 h-3.5" />)}
         {studioBtn('loop', 'Loop Tween', <RefreshCw className="w-3.5 h-3.5" />)}
         {studioBtn('templates', 'Templates', <Film className="w-3.5 h-3.5" />)}
+        {studioBtn('character', 'Characters', <Users className="w-3.5 h-3.5" />)}
         {studioBtn('rig', 'Stick Rig', <Users className="w-3.5 h-3.5" />)}
         {studioBtn('script', 'Script Studio', <Video className="w-3.5 h-3.5" />)}
         {studioBtn('ai', 'AI Bridge', <Bot className={`w-3.5 h-3.5 ${activeDrawer === 'ai' ? 'text-white' : 'text-[#e8472f]'}`} />)}
