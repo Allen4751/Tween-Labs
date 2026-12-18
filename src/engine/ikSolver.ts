@@ -1,5 +1,5 @@
 import type { CharacterLook, CharacterPose, Point, RigState } from '../types/studio';
-import { POSE0, charInfo } from './character';
+import { CHARACTER_DIMS, POSE0, charInfo, normalizeCharacterLook } from './character';
 import { clamp } from '../utils/color';
 
 export type JointId = 'head' | 'hip' | 'handN' | 'handF' | 'footN' | 'footF';
@@ -176,12 +176,13 @@ export function computeCharJoints(
   oy: number,
   sc: number,
 ): RigJointPin[] {
+  look = normalizeCharacterLook(look);
   const fullPose = Object.assign({}, POSE0, pose);
   const info = charInfo(look, fullPose);
   const r = Math.PI / 180;
   const dir = fullPose.dir < 0 ? -1 : 1;
-  const thLen = 62 * look.ll;
-  const shLen = 60 * look.ll;
+  const thLen = CHARACTER_DIMS.thigh * look.ll;
+  const shLen = CHARACTER_DIMS.shin * look.ll;
   const legAnkle = (L: [number, number], sg: number) => {
     if (fullPose.view === 'front') {
       const h = L[0] * r;
@@ -189,7 +190,7 @@ export function computeCharJoints(
       const kx = sg * Math.sin(h) * tl;
       const ky = Math.cos(h) * tl;
       const h2 = (L[0] - L[1]) * r;
-      const hx = sg * (14 * look.bw + 6);
+      const hx = sg * (14 * look.bw + 5);
       return {
         x: info.hip[0] + hx + kx + sg * Math.sin(h2) * shLen,
         y: info.hip[1] + ky + Math.cos(h2) * shLen,
@@ -226,6 +227,7 @@ export function applyCharJointDrag(
   joint: JointId,
   pt: Point,
 ): { pose: CharacterPose; x: number; y: number } {
+  look = normalizeCharacterLook(look);
   const next = Object.assign({}, POSE0, pose);
   const dir = next.dir < 0 ? -1 : 1;
   const info = charInfo(look, next);
@@ -251,10 +253,10 @@ export function applyCharJointDrag(
 
   if (joint === 'handN' || joint === 'handF') {
     const isFront = next.view === 'front';
-    const ua = 50 * look.al;
-    const fa = 46 * look.al + (!isFront && joint === 'handN' ? 5 : 0);
+    const ua = CHARACTER_DIMS.upperArm * look.al;
+    const fa = CHARACTER_DIMS.forearm * look.al + (!isFront && joint === 'handN' ? 4 : 0);
     const sg = joint === 'handN' ? -1 : 1;
-    const shO = 30 * look.bw + 3;
+    const shO = 33 * look.bw - 1;
     const tr = next.t * r;
     const shoX = isFront ? info.sho[0] - 2 * Math.sin(tr) + sg * shO * Math.cos(tr) : info.sho[0];
     const shoY = isFront ? info.sho[1] + 2 * Math.cos(tr) + sg * shO * Math.sin(tr) : info.sho[1];
@@ -285,10 +287,10 @@ export function applyCharJointDrag(
 
   if (joint === 'footN' || joint === 'footF') {
     const isFront = next.view === 'front';
-    const thL = 62 * look.ll * (isFront ? 1 - 0.62 * next.fs : 1);
-    const shL = 60 * look.ll;
+    const thL = CHARACTER_DIMS.thigh * look.ll * (isFront ? 1 - 0.62 * next.fs : 1);
+    const shL = CHARACTER_DIMS.shin * look.ll;
     const sg = joint === 'footN' ? -1 : 1;
-    const hipX = isFront ? info.hip[0] + sg * (14 * look.bw + 6) : info.hip[0];
+    const hipX = isFront ? info.hip[0] + sg * (14 * look.bw + 5) : info.hip[0];
     const hipY = info.hip[1];
     const tx = isFront || Math.abs(next.tv) < 0.1 ? lx : lx / next.tv;
     const effDir = isFront ? sg : dir;
