@@ -255,6 +255,7 @@ export const CharacterStudioDrawer: React.FC<Props> = ({ engine, snap, onClose }
       subtitle="Build, pose and animate a cast member"
       onClose={onClose}
       widthClass="sm:w-[460px]"
+      mobileSheet
       stickyTop={sticky}
     >
       {tab === 'look' && (

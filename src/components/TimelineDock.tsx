@@ -2307,7 +2307,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
       />
 
       {/* Mobile (< md): Clean 4-button Launcher Row */}
-      <div ref={row3MenuRef} className="md:hidden relative px-2 py-1.5 flex items-center justify-between gap-1.5">
+      <div ref={row3MenuRef} className="md:hidden relative px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto overflow-y-visible no-scrollbar">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -2339,8 +2339,26 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             }`}
           >
             <Wand2 className={`w-3.5 h-3.5 ${row3Menu === 'fx' || fxDrawerActive ? 'text-white' : 'text-purple-500'}`} />
-            <span>Motion & FX</span>
+            <span>FX</span>
             <ChevronDown className="w-3 h-3 opacity-70" />
+          </button>
+
+          <button
+            type="button"
+            data-drawer-btn="character"
+            onClick={() => {
+              setFrameMenuOpen(false);
+              setRow3Menu(null);
+              handleToggleDrawer(activeDrawer === 'character' ? null : 'character');
+            }}
+            className={`${btnCls} ${
+              activeDrawer === 'character'
+                ? 'bg-[#e8472f] text-white hover:bg-[#d13b24]'
+                : ''
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Characters</span>
           </button>
 
           <button
@@ -2356,7 +2374,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             }`}
           >
             <Users className="w-3.5 h-3.5" />
-            <span>Cast & Rig</span>
+            <span>Rig</span>
             <ChevronDown className="w-3 h-3 opacity-70" />
           </button>
         </div>
