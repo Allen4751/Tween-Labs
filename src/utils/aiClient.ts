@@ -124,6 +124,13 @@ export async function generateGeminiSpeech(opts: {
   return requestGemini('tts', opts as unknown as Record<string, unknown>);
 }
 
+export interface AudioChunkInput {
+  base64: string;
+  mimeType: string;
+  offsetSec: number;
+  durationSec?: number;
+}
+
 export async function transcribeGeminiAudio(opts: {
   audioBase64: string;
   mimeType: string;
@@ -131,6 +138,82 @@ export async function transcribeGeminiAudio(opts: {
   contextNote?: string;
 }): Promise<{ ok: boolean; transcript: string; model: string }> {
   return requestGemini('transcribe', opts as unknown as Record<string, unknown>);
+}
+
+function formatTranscriptTime(totalSec: number): string {
+  const clamped = Math.max(0, totalSec);
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped - mins * 60;
+  const whole = Math.floor(secs);
+  const tenths = Math.floor((secs - whole) * 10);
+  return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenths}`;
+}
+
+function shiftTranscriptTimestamps(text: string, offsetSec: number): string {
+  if (!offsetSec || offsetSec <= 0) return text.trim();
+  return text
+    .split(/\r?\n/)
+    .map((line) => {
+      const rangeMatch = line.match(/^(\s*)\[(\d+:\d+(?:\.\d+)?)\s*([-–])\s*(\d+:\d+(?:\.\d+)?)\](.*)$/);
+      if (rangeMatch) {
+        const start = parseTranscriptTime(rangeMatch[2]) + offsetSec;
+        const end = parseTranscriptTime(rangeMatch[4]) + offsetSec;
+        return `${rangeMatch[1]}[${formatTranscriptTime(start)} - ${formatTranscriptTime(end)}]${rangeMatch[5]}`;
+      }
+      const singleMatch = line.match(/^(\s*)\[(\d+:\d+(?:\.\d+)?)\](.*)$/);
+      if (singleMatch) {
+        const t = parseTranscriptTime(singleMatch[2]) + offsetSec;
+        return `${singleMatch[1]}[${formatTranscriptTime(t)}]${singleMatch[3]}`;
+      }
+      return line;
+    })
+    .join('\n')
+    .trim();
+}
+
+export async function transcribeGeminiAudioChunks(opts: {
+  chunks: AudioChunkInput[];
+  mode?: 'plain' | 'timed' | 'skit';
+  contextNote?: string;
+  onChunkProgress?: (index: number, total: number) => void;
+}): Promise<{ ok: boolean; transcript: string; model: string }> {
+  const valid = opts.chunks.filter((c) => Boolean(c.base64));
+  if (!valid.length) {
+    throw new Error('No audio data available to transcribe.');
+  }
+  const parts: string[] = [];
+  let modelUsed = '';
+  for (let i = 0; i < valid.length; i += 1) {
+    opts.onChunkProgress?.(i, valid.length);
+    const chunk = valid[i];
+    try {
+      const res = await transcribeGeminiAudio({
+        audioBase64: chunk.base64,
+        mimeType: chunk.mimeType,
+        mode: opts.mode,
+        contextNote:
+          valid.length > 1
+            ? `${opts.contextNote ? `${opts.contextNote} — ` : ''}Segment ${i + 1}/${valid.length}. Start timestamps at 00:00.0 for this segment.`
+            : opts.contextNote,
+      });
+      modelUsed = res.model || modelUsed;
+      const shifted =
+        opts.mode === 'plain' ? res.transcript.trim() : shiftTranscriptTimestamps(res.transcript, chunk.offsetSec);
+      if (shifted) parts.push(shifted);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      // If a trailing/quiet chunk contains no speech, continue gracefully when other chunks succeed
+      if (/no speech/i.test(msg) && valid.length > 1) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  const transcript = parts.join(opts.mode === 'plain' ? ' ' : '\n').trim();
+  if (!transcript) {
+    throw new Error('No speech was detected in this audio clip.');
+  }
+  return { ok: true, transcript, model: modelUsed || 'gemini-3.5-transcribe' };
 }
 
 export async function critiqueGeminiFrame(opts: {
@@ -264,28 +347,42 @@ function buildSkitPlanFromTranscriptFallback(transcript: string, durationSec = 0
 }
 
 export async function generateAudioSkit(opts: {
-  audioBase64: string;
-  mimeType: string;
+  audioBase64?: string;
+  mimeType?: string;
+  chunks?: AudioChunkInput[];
   fps: number;
   durationSec?: number;
   contextNote?: string;
   scriptSpec?: string;
-  onProgress?: (stage: 'transcribe' | 'plan') => void;
+  onProgress?: (stage: 'transcribe' | 'plan', label?: string) => void;
 }): Promise<{
   ok: boolean;
   transcript: string;
   skit: AudioSkitPlan;
   models: { transcribe: string; director: string };
 }> {
-  opts.onProgress?.('transcribe');
-  const transcribed = await transcribeGeminiAudio({
-    audioBase64: opts.audioBase64,
-    mimeType: opts.mimeType,
+  const chunkList: AudioChunkInput[] =
+    opts.chunks && opts.chunks.length > 0
+      ? opts.chunks
+      : opts.audioBase64
+        ? [{ base64: opts.audioBase64, mimeType: opts.mimeType || 'audio/wav', offsetSec: 0, durationSec: opts.durationSec }]
+        : [];
+
+  opts.onProgress?.('transcribe', chunkList.length > 1 ? `1/2 Transcribing part 1/${chunkList.length}…` : undefined);
+  const transcribed = await transcribeGeminiAudioChunks({
+    chunks: chunkList,
     mode: 'skit',
     contextNote: opts.contextNote,
+    onChunkProgress: (idx, total) => {
+      if (total > 1) {
+        opts.onProgress?.('transcribe', `1/2 Transcribing part ${idx + 1}/${total}…`);
+      } else {
+        opts.onProgress?.('transcribe', '1/2 Listening & timing speech…');
+      }
+    },
   });
 
-  opts.onProgress?.('plan');
+  opts.onProgress?.('plan', '2/2 Building comedy beats…');
   try {
     const planned = await planSkitFromTranscript({
       transcript: transcribed.transcript,

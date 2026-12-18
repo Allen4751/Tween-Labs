@@ -134,7 +134,8 @@ import {
   makeGroupNode,
   nextOid,
   nodeBounds,
-  nodeIntersectsPoly,
+  nodeContainedInPoly,
+  nodeContainedInRect,
   objsOf,
   paintNode,
   pointInPoly,
@@ -203,6 +204,7 @@ export class StudioEngine {
   W = 960;
   H = 540;
   paperBg: PaperBgMode = 'white';
+  private lastNonCheckerBg: PaperBgMode = 'white';
 
   frames: FrameData[] = [];
   fi = 0;
@@ -289,6 +291,20 @@ export class StudioEngine {
   private lastDoubleFinishTs = 0;
   private lastDotUndoTs = 0;
   private lastDotPt: Point | null = null;
+  private lastFastClickTs = 0;
+  private lastFastClickPt: Point | null = null;
+  private lastFastClickTool: ToolId | null = null;
+  private lastClickWasFastDbl = false;
+  private readonly FAST_DBL_MS = 220;
+  private uiCssW = 0;
+  private uiCssH = 0;
+  private uiDpr = 1;
+  dropFrameIdx: number | null = null;
+  dragGhost: { x: number; y: number; name: string } | null = null;
+  private dropFrameHoverTs = 0;
+  private dropFrameOriginIdx: number | null = null;
+  private dropFrameSwitched = false;
+  private onionLayerOpaqueCache = new WeakMap<HTMLCanvasElement, { d: number; opaque: boolean }>();
 
   zoom = 1;
   panX = 0;
@@ -346,8 +362,11 @@ export class StudioEngine {
   audioAnalysisVersion = 0;
   private frameWaveCache: { key: string; samplesPerFrame: number; data: Float32Array } | null = null;
   audVol = 1;
+  audMuted = false;
   audStartFrame = 1;
   audTrim = 0;
+  previewingAudioId: string | null = null;
+  private previewAudioEl: HTMLAudioElement | null = null;
   private audDelayTimer: ReturnType<typeof setTimeout> | null = null;
   private audEndTimer: ReturnType<typeof setTimeout> | null = null;
   extraTracks: AudioTrackClip[] = [];
@@ -571,18 +590,21 @@ export class StudioEngine {
       selectedFrameIndices: Array.from(this.frameSel).sort((a, b) => a - b),
       hasAudio: !!this.audEl,
       audioName: this.audName,
-      audioDuration: this.audDuration,
+      audioDuration: this.audDuration || this.audBuf?.duration || 0,
       audVolPct: Math.round(this.audVol * 100),
+      audMuted: this.audMuted,
       audStartFrame: this.audStartFrame,
       audTrimSec: this.audTrim,
+      previewingAudioId: this.previewingAudioId,
       extraTracks: this.extraTracks.map((t) => ({
         id: t.id,
         name: t.name,
         vol: t.vol,
+        muted: !!t.muted,
         offset: t.offset,
         trim: t.trim,
         trimEnd: t.trimEnd,
-        duration: t.el.duration || 0,
+        duration: Number.isFinite(t.el.duration) && t.el.duration > 0 ? t.el.duration : t.duration || 0,
       })),
       totalDurationSec: totalTicks / Math.max(1, this.fps),
       hasSelection: !!this.floatSel,
@@ -631,6 +653,8 @@ export class StudioEngine {
       thumbnailFrameIndex: clamp(this.thumbFrameIdx, 0, Math.max(0, this.frames.length - 1)),
       addFrameDragMode: this.addFrameDragMode,
       resumeSeq: this.resumeSeq,
+      dropFrameIdx: this.dropFrameIdx,
+      dragGhost: this.dragGhost ? { ...this.dragGhost } : null,
       diskFileName: getLinkedDiskFileName(),
       desktopMode: detectDesktopMode(),
     };
@@ -654,17 +678,36 @@ export class StudioEngine {
   }
 
   private resizeCanvasStack(): void {
-    [this.paperC, this.compC, this.onionC, this.liveC, this.uiC].forEach((c) => {
+    [this.paperC, this.compC, this.onionC, this.liveC].forEach((c) => {
       if (!c) return;
       c.width = this.W;
       c.height = this.H;
     });
+    this.syncUiCanvasSize();
     this.releaseScratchCanvases();
     if (this.stageEl) {
       this.stageEl.style.width = `${this.W}px`;
       this.stageEl.style.height = `${this.H}px`;
     }
     this.drawPaper();
+  }
+
+  syncUiCanvasSize(): { w: number; h: number; dpr: number } {
+    const fallback = { w: this.W, h: this.H, dpr: 1 };
+    if (!this.uiC || !this.viewEl) return fallback;
+    const w = Math.max(1, Math.round(this.viewEl.clientWidth));
+    const h = Math.max(1, Math.round(this.viewEl.clientHeight));
+    const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+    const pw = Math.round(w * dpr);
+    const ph = Math.round(h * dpr);
+    if (this.uiC.width !== pw || this.uiC.height !== ph || this.uiCssW !== w || this.uiCssH !== h || this.uiDpr !== dpr) {
+      this.uiC.width = pw;
+      this.uiC.height = ph;
+      this.uiCssW = w;
+      this.uiCssH = h;
+      this.uiDpr = dpr;
+    }
+    return { w, h, dpr };
   }
 
   private ensureScratch(slot: 'fx' | 'onion', w: number, h: number): HTMLCanvasElement {
@@ -889,7 +932,7 @@ export class StudioEngine {
         this.panY = oldPanY + (targetPanY - oldPanY) * alpha;
       }
 
-      this.applyTx(false, true);
+      this.applyTx(true);
       this.zoomRafId = requestAnimationFrame(step);
     };
     this.zoomRafId = requestAnimationFrame(step);
@@ -967,6 +1010,13 @@ export class StudioEngine {
     this.bsplineHoverIdx = null;
     this.rulerAnchor = null;
     this.activeSnapLines = {};
+    if (this.dropFrameSwitched && this.dropFrameOriginIdx != null) {
+      this.fi = clamp(this.dropFrameOriginIdx, 0, Math.max(0, this.frames.length - 1));
+    }
+    this.dropFrameIdx = null;
+    this.dragGhost = null;
+    this.dropFrameOriginIdx = null;
+    this.dropFrameSwitched = false;
     this.hoverPt = null;
     this.spaceDown = false;
     this.shiftDown = false;
@@ -1010,12 +1060,13 @@ export class StudioEngine {
       }
     }
 
-    const stackDrifted = [this.paperC, this.compC, this.onionC, this.liveC, this.uiC].some(
+    const stackDrifted = [this.paperC, this.compC, this.onionC, this.liveC].some(
       (c) => c && (c.width !== this.W || c.height !== this.H),
     );
     if (stackDrifted) {
       this.resizeCanvasStack();
     } else {
+      this.syncUiCanvasSize();
       this.drawPaper();
     }
 
@@ -1237,6 +1288,33 @@ export class StudioEngine {
     this.drawUI();
   }
 
+  private isOpaqueBackgroundLayer(L: LayerCanvas): boolean {
+    if (!L || (L._objs && L._objs.length > 0)) return false;
+    const dStamp = L._d || 0;
+    const cached = this.onionLayerOpaqueCache.get(L);
+    if (cached && cached.d === dStamp) return cached.opaque;
+    let opaque = false;
+    try {
+      const sample = document.createElement('canvas');
+      sample.width = 16;
+      sample.height = 9;
+      const sg = sample.getContext('2d');
+      if (sg) {
+        sg.drawImage(L, 0, 0, 16, 9);
+        const data = sg.getImageData(0, 0, 16, 9).data;
+        let filled = 0;
+        for (let i = 3; i < data.length; i += 4) {
+          if (data[i] > 210) filled++;
+        }
+        opaque = filled >= 16 * 9 * 0.85;
+      }
+    } catch {
+      opaque = false;
+    }
+    this.onionLayerOpaqueCache.set(L, { d: dStamp, opaque });
+    return opaque;
+  }
+
   private drawOnion(): void {
     if (!this.onionC) return;
     const g = this.onionC.getContext('2d')!;
@@ -1254,31 +1332,48 @@ export class StudioEngine {
       b.fillRect(0, 0, this.W, this.H);
       b.restore();
       g.save();
-      g.globalAlpha = a;
+      g.globalAlpha = clamp(a, 0.04, 0.82);
       g.drawImage(c, 0, 0);
       g.restore();
     };
     const drawAll = (fr: FrameData) => (b: CanvasRenderingContext2D) => {
+      const grp = fr.groupId ? this.getFrameGroup(fr.groupId) : null;
+      if (grp && grp.hidden) return;
       const useSolo = this.soloLi != null && this.soloLi >= 0 && this.soloLi < fr.layers.length;
-      fr.layers.forEach((_l, j) => {
+      const skipBg = fr.layers.length > 1;
+      fr.layers.forEach((layer, j) => {
         const isVis = useSolo ? j === this.soloLi : !!fr.meta[j]?.visible;
-        if (isVis) this.drawLayerOn(b, fr, j);
+        if (!isVis) return;
+        // Skip fully opaque painted background layers (when multi-layer) so they don't tint the entire canvas
+        if (skipBg && !useSolo && j === 0 && this.isOpaqueBackgroundLayer(layer)) return;
+        this.drawLayerOn(b, fr, j);
       });
     };
-    for (let k = 1; k <= this.onionN; k++) {
-      if (this.fi - k >= 0) tint(drawAll(this.frames[this.fi - k]), '#e8472f', this.onionOp / k);
-      if (this.fi + k < this.frames.length) tint(drawAll(this.frames[this.fi + k]), '#2d6cdf', this.onionOp / k);
+    // Smooth perceptual falloff keeps 2–4 neighbor frames readable; draw furthest first
+    for (let k = this.onionN; k >= 1; k--) {
+      const alpha = this.onionOp * Math.pow(0.68, k - 1);
+      if (this.fi - k >= 0) tint(drawAll(this.frames[this.fi - k]), '#e8472f', alpha);
+      if (this.fi + k < this.frames.length) tint(drawAll(this.frames[this.fi + k]), '#2563eb', alpha);
     }
   }
 
   // ---------- UI Overlay (handles, guides, ruler, camera box, hover brush ring) ----------
   drawUI(): void {
     if (!this.uiC) return;
+    const { w: uiW, h: uiH, dpr } = this.syncUiCanvasSize();
     const g = this.uiC.getContext('2d')!;
-    g.clearRect(0, 0, this.W, this.H);
-    if (this.playing) return;
+    g.save();
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, uiW, uiH);
+    if (this.playing) {
+      g.restore();
+      return;
+    }
 
-    const u = 1 / this.zoom;
+    g.translate(this.panX, this.panY);
+    g.scale(this.zoom, this.zoom);
+
+    const u = 1 / Math.max(0.1, this.zoom);
     if (this.gridMode === 'grid') {
       const step = 40;
       g.save();
@@ -1385,14 +1480,23 @@ export class StudioEngine {
 
     if (this.drag && (this.drag.mode === 'lasso' || this.drag.mode === 'marq')) {
       g.save();
-      g.strokeStyle = '#e8472f';
-      g.lineWidth = 1.6 * u;
-      g.setLineDash([5 * u, 4 * u]);
       if (this.drag.mode === 'marq' && this.drag.last) {
         const a = this.drag.p0;
         const b = this.drag.last;
-        g.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+        const rx = Math.min(a.x, b.x);
+        const ry = Math.min(a.y, b.y);
+        const rw = Math.abs(b.x - a.x);
+        const rh = Math.abs(b.y - a.y);
+        g.fillStyle = 'rgba(37, 99, 235, 0.08)';
+        g.fillRect(rx, ry, rw, rh);
+        g.strokeStyle = '#2563eb';
+        g.lineWidth = 1.6 * u;
+        g.setLineDash([5 * u, 4 * u]);
+        g.strokeRect(rx, ry, rw, rh);
       } else if (this.drag.pts.length > 1) {
+        g.strokeStyle = '#2563eb';
+        g.lineWidth = 1.6 * u;
+        g.setLineDash([5 * u, 4 * u]);
         g.beginPath();
         this.drag.pts.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)));
         g.stroke();
@@ -1545,6 +1649,7 @@ export class StudioEngine {
       g.stroke();
       g.restore();
     }
+    g.restore();
   }
 
   private getRulerGeometry(): { cx: number; cy: number; ux: number; uy: number; angle: number; arm: number } {
@@ -1556,7 +1661,8 @@ export class StudioEngine {
     const ux = dx / L;
     const uy = dy / L;
     const angle = Math.atan2(uy, ux);
-    const arm = clamp(Math.min(this.W, this.H) * 0.34, 120, 260);
+    // Keep rotate knobs at a consistent comfortable screen distance from the center pivot across zoom levels
+    const arm = clamp(150 / Math.max(0.25, this.zoom), 42, Math.max(this.W, this.H) * 0.45);
     return { cx, cy, ux, uy, angle, arm };
   }
 
@@ -2336,6 +2442,16 @@ export class StudioEngine {
     if (e.button !== 0) return;
 
     const p = this.toStage(e.clientX, e.clientY);
+    const nowTs = Date.now();
+    const isFastDblClick =
+      this.lastFastClickTool === this.tool &&
+      this.lastFastClickPt != null &&
+      nowTs - this.lastFastClickTs <= this.FAST_DBL_MS &&
+      Math.hypot(p.x - this.lastFastClickPt.x, p.y - this.lastFastClickPt.y) <= 10 / Math.max(0.25, this.zoom);
+    this.lastClickWasFastDbl = isFastDblClick;
+    this.lastFastClickTs = nowTs;
+    this.lastFastClickPt = { x: p.x, y: p.y };
+    this.lastFastClickTool = this.tool;
 
     // Special interactive picking modes
     if (this.pickingMode === 'pivot' && this.floatSel) {
@@ -2489,7 +2605,7 @@ export class StudioEngine {
           return;
         }
       }
-      if (e.detail >= 2) {
+      if (isFastDblClick) {
         this.lastDoubleFinishTs = Date.now();
         if (this.curveAnchors.length >= 2) {
           const last = this.curveAnchors[this.curveAnchors.length - 1];
@@ -2500,7 +2616,6 @@ export class StudioEngine {
         } else {
           this.cancelCurveStroke();
         }
-        this.setTool('sel');
         return;
       }
       this.curveAnchors.push({ x: p.x, y: p.y, hx: p.x, hy: p.y });
@@ -2522,7 +2637,7 @@ export class StudioEngine {
         this.emit();
         return;
       }
-      if (e.detail >= 2) {
+      if (isFastDblClick) {
         this.lastDoubleFinishTs = Date.now();
         if (this.bsplineNodes.length >= 2) {
           const last = this.bsplineNodes[this.bsplineNodes.length - 1];
@@ -2534,7 +2649,6 @@ export class StudioEngine {
         } else {
           this.cancelBSplineStroke();
         }
-        this.setTool('sel');
         return;
       }
       if (hitIdx !== -1) {
@@ -3098,6 +3212,40 @@ export class StudioEngine {
       const st = this.drag.start;
       const h = this.drag.h || 'move';
       if (h === 'move') {
+        const overFrame = this.findTimelineFrameAtClient(e.clientX, e.clientY);
+        if (overFrame != null) {
+          if (this.dropFrameOriginIdx == null) {
+            this.dropFrameOriginIdx = this.frames.indexOf(s.frame);
+          }
+          const changedTarget = this.dropFrameIdx !== overFrame;
+          this.dropFrameIdx = overFrame;
+          this.dragGhost = { x: e.clientX, y: e.clientY, name: s.objectName || 'Object' };
+          if (changedTarget) {
+            this.dropFrameHoverTs = Date.now();
+          } else if (
+            !this.dropFrameSwitched ||
+            this.fi !== overFrame
+          ) {
+            if (Date.now() - this.dropFrameHoverTs >= 220 && this.fi !== overFrame) {
+              this.fi = overFrame;
+              this.dropFrameSwitched = true;
+              this.render();
+            }
+          }
+          this.emit();
+          return;
+        }
+        if (this.dropFrameIdx != null) {
+          if (this.dropFrameOriginIdx != null && this.fi !== this.dropFrameOriginIdx) {
+            this.fi = clamp(this.dropFrameOriginIdx, 0, Math.max(0, this.frames.length - 1));
+          }
+          this.dropFrameIdx = null;
+          this.dragGhost = null;
+          this.dropFrameSwitched = false;
+          this.dropFrameOriginIdx = null;
+          this.render();
+          this.emit();
+        }
         let ddx = p.x - this.drag.p0.x;
         let ddy = p.y - this.drag.p0.y;
         if (e.shiftKey) {
@@ -3498,7 +3646,7 @@ export class StudioEngine {
               { x: d.p0.x, y: d.last.y },
             ]
           : d.pts;
-      if (this.objMode && this.selectObjectsInPoly(poly, e.shiftKey)) {
+      if (this.objMode && this.selectObjectsInPoly(poly, e.shiftKey, d.mode)) {
         this.drawUI();
         return;
       }
@@ -3510,6 +3658,77 @@ export class StudioEngine {
 
     if (d.mode === 'tr') {
       this.activeSnapLines = {};
+      if (this.dropFrameIdx != null && this.floatSel && d.start) {
+        const targetIdx = clamp(this.dropFrameIdx, 0, Math.max(0, this.frames.length - 1));
+        const s = this.floatSel;
+        const originIdx = this.dropFrameOriginIdx ?? this.frames.indexOf(s.frame);
+        const origLayerIdx = s.li;
+        const clipNode = this.floatToNode({
+          ...s,
+          objectId: nextOid(),
+          cx: d.start.cx,
+          cy: d.start.cy,
+          sx: d.start.sx,
+          sy: d.start.sy,
+          rot: d.start.rot,
+          bmp: cloneCanvas(s.bmp),
+          shape: cloneShapeSpec(s.shape),
+          textSpec: s.textSpec ? Object.assign({}, s.textSpec) : null,
+          outline: s.outline ? Object.assign({}, s.outline) : null,
+          kids: s.kids ? s.kids.map(cloneNode) : null,
+        } as FloatingSelection);
+        // Reset source object to its original position so dragging to another frame performs a clean copy-drop
+        s.cx = d.start.cx;
+        s.cy = d.start.cy;
+        s.sx = d.start.sx;
+        s.sy = d.start.sy;
+        s.rot = d.start.rot;
+        this.dropFrameIdx = null;
+        this.dragGhost = null;
+        this.dropFrameOriginIdx = null;
+        this.dropFrameSwitched = false;
+
+        if (targetIdx !== originIdx) {
+          this.commitFloat();
+          const targetFrame = this.frames[targetIdx];
+          const targetLi = clamp(origLayerIdx, 0, Math.max(0, targetFrame.layers.length - 1));
+          const targetL = targetFrame.layers[targetLi];
+          const preTargetObjs = snapObjs(targetL);
+          this.fi = targetIdx;
+          this.li = targetLi;
+          if (!targetL._objs) targetL._objs = [];
+          targetL._objs.push(clipNode);
+          const newNode = targetL._objs.pop()!;
+          this.lastObjSnapshot = { c: targetL, objs: preTargetObjs };
+          this.makeFloat(newNode.bmp, newNode.cx, newNode.cy, {
+            sx: newNode.sx,
+            sy: newNode.sy,
+            rot: newNode.rot,
+            alpha: newNode.alpha,
+            objectId: newNode.id,
+            objectName: newNode.name,
+            shape: newNode.shape || null,
+            textSpec: newNode.textSpec || null,
+            outline: newNode.outline || null,
+            kids: newNode.kids || null,
+            bx: newNode.bx || 0,
+            by: newNode.by || 0,
+            temp: !!newNode.temp,
+            zi: targetL._objs.length,
+          });
+          this.floatDirty = true;
+          this.commitObjUndo();
+          targetL._d = 1;
+          this.render();
+          this.dirty();
+          this.emit();
+          this.toast(`Copied "${clipNode.name}" to Frame ${targetIdx + 1}`);
+          return;
+        }
+        this.render();
+        this.emit();
+        return;
+      }
       if (this.floatSel && d.start && d.preObjs) {
         const s = this.floatSel;
         const changed =
@@ -3917,8 +4136,22 @@ export class StudioEngine {
     return Math.round(angle / step) * step;
   }
 
+  private findTimelineFrameAtClient(cx: number, cy: number): number | null {
+    if (typeof document === 'undefined') return null;
+    const els = document.elementsFromPoint(cx, cy);
+    for (const el of els) {
+      const attr = (el as HTMLElement).getAttribute?.('data-frame-idx');
+      if (attr != null) {
+        const idx = Number(attr);
+        if (Number.isInteger(idx) && idx >= 0 && idx < this.frames.length) return idx;
+      }
+    }
+    return null;
+  }
+
   onStageDoubleClick(e: MouseEvent): void {
     if (this.playing) return;
+    if (!this.lastClickWasFastDbl) return;
     const p = this.toStage(e.clientX, e.clientY);
     if (Date.now() - this.lastDoubleFinishTs < 400) return;
 
@@ -3934,7 +4167,6 @@ export class StudioEngine {
       } else {
         this.cancelBSplineStroke();
       }
-      this.setTool('sel');
       return;
     }
 
@@ -3949,20 +4181,11 @@ export class StudioEngine {
       } else {
         this.cancelCurveStroke();
       }
-      this.setTool('sel');
       return;
     }
 
     if (this.tool === 'pen' || this.tool === 'eraser' || this.tool === 'line' || this.tool === 'rect' || this.tool === 'ellipse') {
-      // Remove any accidental tiny stationary dot stamped by the double-click's first tap
-      if (
-        this.tool === 'pen' &&
-        this.lastDotPt &&
-        Date.now() - this.lastDotUndoTs < 500 &&
-        Math.hypot(this.lastDotPt.x - p.x, this.lastDotPt.y - p.y) <= 14 / Math.max(0.25, this.zoom)
-      ) {
-        this.undo();
-      }
+      // Stop any active in-progress drag WITHOUT undoing drawn lines or dropping the active tool
       this.lastDotPt = null;
       this.lastDotUndoTs = 0;
       this.drag = null;
@@ -3971,7 +4194,7 @@ export class StudioEngine {
         this.liveC.style.opacity = '1';
         this.liveC.getContext('2d')?.clearRect(0, 0, this.W, this.H);
       }
-      this.setTool('sel');
+      this.drawUI();
     }
   }
 
@@ -4318,12 +4541,28 @@ export class StudioEngine {
     return null;
   }
 
-  private selectObjectsInPoly(poly: Point[], _whole: boolean): boolean {
+  private selectObjectsInPoly(poly: Point[], _whole: boolean, mode: 'marq' | 'lasso' = 'lasso'): boolean {
     const f = this.curF();
     const L = f.layers[this.li];
     const a = L._objs;
     if (!a || !a.length || poly.length < 3) return false;
-    const hits = a.filter((n) => nodeIntersectsPoly(n, poly));
+    let hits: SceneNode[];
+    if (mode === 'marq') {
+      let x0 = Infinity;
+      let y0 = Infinity;
+      let x1 = -Infinity;
+      let y1 = -Infinity;
+      for (const pt of poly) {
+        if (pt.x < x0) x0 = pt.x;
+        if (pt.y < y0) y0 = pt.y;
+        if (pt.x > x1) x1 = pt.x;
+        if (pt.y > y1) y1 = pt.y;
+      }
+      // CorelDRAW-style containment: marquee box must completely enclose the entire object
+      hits = a.filter((n) => nodeContainedInRect(n, x0, y0, x1, y1));
+    } else {
+      hits = a.filter((n) => nodeContainedInPoly(n, poly));
+    }
     if (!hits.length) return false;
     this.commitFloat();
     this.lastObjSnapshot = { c: L, objs: snapObjs(L) };
@@ -4600,6 +4839,73 @@ export class StudioEngine {
     }
     this.emit();
     this.drawUI();
+  }
+
+  applyNoFill(): void {
+    const s = this.floatSel;
+    if (s) {
+      if (s.shape && !s.kids && this.isClosedVectorShape(s.shape)) {
+        this.promoteFloatToObjectLayer(s);
+        s.shape.fill = false;
+        if (s.shape.stroke === false) s.shape.stroke = true;
+        this.floatDirty = true;
+        this.redrawFloatShape();
+        this.toast('No fill (transparent)');
+        return;
+      }
+      if (s.kids && s.kids.length) {
+        let changed = false;
+        this.promoteFloatToObjectLayer(s);
+        s.kids = s.kids.map((k) => {
+          if (k.shape && this.isClosedVectorShape(k.shape)) {
+            changed = true;
+            const sh = cloneShapeSpec(k.shape)!;
+            sh.fill = false;
+            if (sh.stroke === false) sh.stroke = true;
+            const res = renderShapeToBitmap(sh);
+            if (res) {
+              return Object.assign({}, k, { shape: sh, bmp: res.bmp, w: res.w, h: res.h, _outCache: null });
+            }
+          }
+          return k;
+        });
+        if (changed) {
+          const g = makeGroupNode(s.kids, !!s.temp, this.W, this.H);
+          s.bmp = g.bmp;
+          s._outCache = null;
+          this.floatDirty = true;
+          this.render();
+          this.dirty();
+          this.emit();
+          this.toast('No fill (transparent)');
+          return;
+        }
+      }
+      this.toast('No fill applies to closed shapes');
+      return;
+    }
+    this.fillShape = false;
+    if (!this.outlineShape) this.outlineShape = true;
+    this.emit();
+    this.toast('Shape fill: None (transparent)');
+  }
+
+  applyNoOutline(): void {
+    const s = this.floatSel;
+    if (s) {
+      if (s.shape && !s.kids && this.isClosedVectorShape(s.shape)) {
+        this.setSelectionShape({ stroke: false });
+        this.toast('No outline');
+        return;
+      }
+      this.setSelectionOutline({ on: false });
+      this.toast('No outline');
+      return;
+    }
+    this.outlineShape = false;
+    if (!this.fillShape) this.fillShape = true;
+    this.emit();
+    this.toast('Shape outline: None');
   }
 
   setToolProp(patch: { size?: number; alphaPct?: number; brush?: BrushId; smooth?: number; press?: boolean }): void {
@@ -5075,7 +5381,7 @@ export class StudioEngine {
     this.emit();
   }
 
-  copySelection(): void {
+  copySelection(silent = false): void {
     const s = this.floatSel;
     if (!s) return;
     this.selClip = Object.assign({}, s, {
@@ -5087,7 +5393,14 @@ export class StudioEngine {
       kids: s.kids ? s.kids.map(cloneNode) : null,
     });
     this.emit();
-    this.toast('Copied');
+    if (!silent) this.toast('Copied');
+  }
+
+  cutSelection(): void {
+    if (!this.floatSel) return;
+    this.copySelection(true);
+    this.deleteSelection();
+    this.toast('Cut');
   }
 
   pasteSelection(): void {
@@ -7179,18 +7492,26 @@ export class StudioEngine {
     this.audUrl = URL.createObjectURL(blob);
     const el = new Audio(this.audUrl);
     el.preload = 'auto';
-    el.volume = this.audVol;
+    el.volume = this.audMuted ? 0 : this.audVol;
     this.audEl = el;
     el.onloadedmetadata = () => {
-      this.audDuration = el.duration || 0;
-      this.emit();
+      if (Number.isFinite(el.duration) && el.duration > 0) {
+        this.audDuration = el.duration;
+        this.invalidateWaveCache();
+        this.emit();
+      }
     };
     const { buf, peaks, envelope, envelopeRate } = await decodeAudioAndPeaks(blob);
     this.audBuf = buf;
     this.audPeaks = peaks;
     this.audEnvelope = envelope;
     this.audEnvelopeRate = envelopeRate;
-    if (!this.audDuration && buf?.duration) this.audDuration = buf.duration;
+    if ((!this.audDuration || !Number.isFinite(this.audDuration)) && buf?.duration) {
+      this.audDuration = buf.duration;
+    }
+    if (!envelope && !buf) {
+      this.toast('Loaded audio, but waveform decode was unavailable for this format');
+    }
     this.invalidateWaveCache();
     this.drawWave();
     this.emit();
@@ -7219,10 +7540,11 @@ export class StudioEngine {
   getTimelineWaveformData(samplesPerFrame = 16): Float32Array {
     const holdsSig = this.frames.map((f) => f.hold || 1).join(',');
     const extrasSig = this.extraTracks
-      .map((t) => `${t.id}:${t.vol}:${t.offset}:${t.trim}:${t.trimEnd}:${t.envelope?.length || 0}`)
+      .map((t) => `${t.id}:${t.muted ? 0 : t.vol}:${t.offset}:${t.trim}:${t.trimEnd}:${t.envelope?.length || 0}`)
       .join('|');
     const mainDur = this.audDuration || this.audBuf?.duration || 0;
-    const key = `${this.audioAnalysisVersion}:${this.fps}:${samplesPerFrame}:${this.audVol}:${this.audStartFrame}:${this.audTrim}:${mainDur}:${this.audEnvelope?.length || 0}:${holdsSig}:${extrasSig}`;
+    const effMainVol = this.audMuted ? 0 : this.audVol;
+    const key = `${this.audioAnalysisVersion}:${this.fps}:${samplesPerFrame}:${effMainVol}:${this.audStartFrame}:${this.audTrim}:${mainDur}:${this.audEnvelope?.length || 0}:${holdsSig}:${extrasSig}`;
     if (this.frameWaveCache && this.frameWaveCache.key === key && this.frameWaveCache.samplesPerFrame === samplesPerFrame) {
       return this.frameWaveCache.data;
     }
@@ -7233,10 +7555,10 @@ export class StudioEngine {
       mainEnvelope: this.audEnvelope,
       mainEnvelopeRate: this.audEnvelopeRate,
       mainDuration: mainDur,
-      mainVol: this.audVol,
+      mainVol: effMainVol,
       mainStartFrame: this.audStartFrame,
       mainTrim: this.audTrim,
-      extraTracks: this.extraTracks,
+      extraTracks: this.extraTracks.map((t) => (t.muted ? { ...t, vol: 0 } : t)),
     });
     this.frameWaveCache = { key, samplesPerFrame, data };
     return data;
@@ -7284,10 +7606,139 @@ export class StudioEngine {
 
   setAudioVol(pct: number): void {
     this.audVol = clamp(pct, 0, 100) / 100;
-    if (this.audEl) this.audEl.volume = this.audVol;
+    if (this.audVol > 0 && this.audMuted) this.audMuted = false;
+    if (this.audEl) this.audEl.volume = this.audMuted ? 0 : this.audVol;
+    if (this.previewAudioEl && this.previewingAudioId === 'main') {
+      this.previewAudioEl.volume = this.audMuted ? 0 : this.audVol;
+    }
+    this.invalidateWaveCache();
+    this.drawWave();
+    this.dirty();
+    this.emit();
+  }
+
+  toggleMainAudioMute(): void {
+    this.audMuted = !this.audMuted;
+    if (this.audEl) this.audEl.volume = this.audMuted ? 0 : this.audVol;
+    if (this.previewAudioEl && this.previewingAudioId === 'main') {
+      this.previewAudioEl.volume = this.audMuted ? 0 : this.audVol;
+    }
+    this.invalidateWaveCache();
+    this.drawWave();
+    this.emit();
+  }
+
+  toggleExtraAudioMute(id: string): void {
+    const tr = this.extraTracks.find((x) => x.id === id);
+    if (!tr) return;
+    tr.muted = !tr.muted;
+    tr.el.volume = tr.muted ? 0 : tr.vol;
+    if (this.previewAudioEl && this.previewingAudioId === id) {
+      this.previewAudioEl.volume = tr.muted ? 0 : tr.vol;
+    }
     this.invalidateWaveCache();
     this.dirty();
     this.emit();
+  }
+
+  stopAudioPreview(): void {
+    if (this.previewAudioEl) {
+      try {
+        this.previewAudioEl.pause();
+        this.previewAudioEl.onended = null;
+      } catch {
+        // ignore
+      }
+      this.previewAudioEl = null;
+    }
+    if (this.previewingAudioId !== null) {
+      this.previewingAudioId = null;
+      this.emit();
+    }
+  }
+
+  togglePreviewMainAudio(): void {
+    if (!this.audUrl) return;
+    if (this.previewingAudioId === 'main') {
+      this.stopAudioPreview();
+      return;
+    }
+    this.stopAudioPreview();
+    if (this.playing) this.stop();
+    const el = new Audio(this.audUrl);
+    el.currentTime = Math.max(0, this.audTrim || 0);
+    el.volume = this.audMuted ? 0 : this.audVol;
+    el.onended = () => {
+      if (this.previewingAudioId === 'main') this.stopAudioPreview();
+    };
+    this.previewAudioEl = el;
+    this.previewingAudioId = 'main';
+    this.emit();
+    el.play().catch(() => {
+      this.stopAudioPreview();
+      this.toast('Could not play audio preview');
+    });
+  }
+
+  togglePreviewExtraAudio(id: string): void {
+    const tr = this.extraTracks.find((x) => x.id === id);
+    if (!tr || !tr.url) return;
+    if (this.previewingAudioId === id) {
+      this.stopAudioPreview();
+      return;
+    }
+    this.stopAudioPreview();
+    if (this.playing) this.stop();
+    const el = new Audio(tr.url);
+    el.currentTime = Math.max(0, tr.trim || 0);
+    el.volume = tr.muted ? 0 : tr.vol;
+    el.onended = () => {
+      if (this.previewingAudioId === id) this.stopAudioPreview();
+    };
+    this.previewAudioEl = el;
+    this.previewingAudioId = id;
+    this.emit();
+    el.play().catch(() => {
+      this.stopAudioPreview();
+      this.toast('Could not preview this audio track');
+    });
+  }
+
+  fitFramesToAudio(): void {
+    const rawDur = this.audDuration || this.audBuf?.duration || 0;
+    if (!this.audEl || rawDur <= 0) {
+      this.toast('Load a main audio file first');
+      return;
+    }
+    const safeFps = Math.max(1, this.fps);
+    const activeDur = Math.max(0.25, rawDur - (this.audTrim || 0));
+    const startSec = Math.max(0, (this.audStartFrame - 1) / safeFps);
+    const targetTicks = Math.max(1, Math.ceil((startSec + activeDur) * safeFps));
+    const curTicks = this.getEffectiveTotalTicks();
+    if (curTicks >= targetTicks) {
+      this.toast(`Timeline already covers the audio (${(curTicks / safeFps).toFixed(1)}s)`);
+      return;
+    }
+    const missingTicks = targetTicks - curTicks;
+    const ci = importCap(this.frames, this.W, this.H, this.totalUndoBytes());
+    const maxSafeExtra = Math.max(0, Math.min(180, ci.cap));
+    this.saveStructUndo();
+    const framesToAdd = Math.min(missingTicks, maxSafeExtra);
+    const leftoverTicks = missingTicks - framesToAdd;
+    if (framesToAdd > 0) {
+      const last = this.frames[this.frames.length - 1];
+      for (let i = 0; i < framesToAdd; i++) {
+        this.frames.push(cloneFrame(last, this.W, this.H));
+      }
+    }
+    if (leftoverTicks > 0 && this.frames.length > 0) {
+      const last = this.frames[this.frames.length - 1];
+      last.hold = Math.min(300, (last.hold || 1) + leftoverTicks);
+    }
+    this.invalidateWaveCache();
+    this.dirty();
+    this.emit();
+    this.toast(`Matched timeline to ${(this.getEffectiveTotalTicks() / safeFps).toFixed(1)}s audio`);
   }
 
   setAudioStartFrame(frameNum: number): void {
@@ -7312,7 +7763,7 @@ export class StudioEngine {
   }
 
   scrubAudioAtSec(sec: number): void {
-    if (!this.audioScrubOn || !this.audBuf || this.audVol <= 0.01) return;
+    if (!this.audioScrubOn || this.audMuted || !this.audBuf || this.audVol <= 0.01) return;
     if (sec < 0 || sec >= this.audBuf.duration) return;
     try {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -7437,6 +7888,7 @@ export class StudioEngine {
 
   private startAllAudioAt(fi: number): void {
     this.stopAllAudio();
+    this.stopAudioPreview();
     const safeFps = Math.max(1, this.fps);
     const playT = this.ticksAt(fi) / safeFps;
     const rangeEndAnimT = this.playbackRange
@@ -7444,11 +7896,11 @@ export class StudioEngine {
       : null;
     const remainingRangeSec = rangeEndAnimT != null ? Math.max(0.02, rangeEndAnimT - playT) : null;
 
-    if (this.audEl) {
+    if (this.audEl && !this.audMuted && this.audVol > 0) {
       const startSec = (this.audStartFrame - 1) / safeFps;
       const t = playT - startSec + this.audTrim;
       if (t >= 0) {
-        if (t < (this.audDuration || 9999)) {
+        if (t < (this.audDuration || this.audBuf?.duration || 9999)) {
           this.audEl.currentTime = t;
           this.audEl.volume = this.audVol;
           this.audEl.play().catch(() => {});
@@ -7472,6 +7924,7 @@ export class StudioEngine {
       }
     }
     this.extraTracks.forEach((tr) => {
+      if (tr.muted || tr.vol <= 0) return;
       const t = playT - tr.offset + tr.trim;
       const dur = Number.isFinite(tr.el.duration) && tr.el.duration > 0 ? tr.el.duration : null;
       const maxEnd = dur != null ? Math.max(tr.trim, dur - (tr.trimEnd || 0)) : null;
@@ -7558,11 +8011,20 @@ export class StudioEngine {
     if (!g) return;
     g.clearRect(0, 0, c.width, c.height);
     if (!this.audPeaks) return;
-    g.fillStyle = '#2d6cdf';
+    const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+    const effVol = this.audMuted ? 0 : this.audVol;
+    g.fillStyle = this.audMuted
+      ? isDark
+        ? 'rgba(148,163,184,0.3)'
+        : 'rgba(100,116,139,0.3)'
+      : isDark
+        ? '#38bdf8'
+        : '#0284c7';
     const n = this.audPeaks.length;
     const bw = c.width / n;
     for (let i = 0; i < n; i++) {
-      const h = Math.max(2, this.audPeaks[i] * c.height * 0.9);
+      const amp = this.audPeaks[i] * (this.audMuted ? 0.35 : Math.max(0.15, effVol));
+      const h = Math.max(2, amp * c.height * 0.9);
       g.fillRect(i * bw, (c.height - h) / 2, Math.max(1, bw - 0.5), h);
     }
   }
@@ -7586,8 +8048,10 @@ export class StudioEngine {
         if (e.data.size) this.recChunks.push(e.data);
       };
       this.recMedia.onstop = async () => {
-        const blob = new Blob(this.recChunks, { type: 'audio/webm' });
-        const f = new File([blob], 'mic_recording.webm', { type: 'audio/webm' });
+        const mime = this.recMedia?.mimeType || 'audio/webm';
+        const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
+        const blob = new Blob(this.recChunks, { type: mime });
+        const f = new File([blob], `mic_recording.${ext}`, { type: mime });
         await this.addExtraAudio(f);
         if (this.recStream) this.recStream.getTracks().forEach((t) => t.stop());
         this.recStream = null;
@@ -8707,6 +9171,24 @@ export class StudioEngine {
     this.toast(`Canvas ${this.W}×${this.H}`);
   }
 
+  toggleCheckerBg(): void {
+    if (this.paperBg === 'checker') {
+      this.paperBg = this.lastNonCheckerBg || 'white';
+    } else {
+      this.lastNonCheckerBg = this.paperBg;
+      this.paperBg = 'checker';
+    }
+    this.drawPaper();
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(
+      this.paperBg === 'checker'
+        ? 'Transparency grid ON (white fills stay opaque)'
+        : 'Transparency grid OFF',
+    );
+  }
+
   // ---------- Storage & Project Library ----------
   dirty(): void {
     this.saveStatus = 'unsaved';
@@ -9011,6 +9493,11 @@ export class StudioEngine {
     if (mod && e.key.toLowerCase() === 'y') {
       e.preventDefault();
       this.redo();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'x') {
+      e.preventDefault();
+      this.cutSelection();
       return;
     }
     if (mod && e.key.toLowerCase() === 'c') {

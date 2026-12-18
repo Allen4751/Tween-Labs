@@ -237,6 +237,7 @@ export interface AudioTrackClip {
   url: string;
   el: HTMLAudioElement;
   vol: number;
+  muted?: boolean;
   offset: number;
   trim: number;
   trimEnd: number;
@@ -417,12 +418,15 @@ export interface EngineSnapshot {
   audioName: string;
   audioDuration: number;
   audVolPct: number;
+  audMuted: boolean;
   audStartFrame: number;
   audTrimSec: number;
+  previewingAudioId: string | null;
   extraTracks: {
     id: string;
     name: string;
     vol: number;
+    muted?: boolean;
     offset: number;
     trim: number;
     trimEnd: number;
@@ -468,6 +472,8 @@ export interface EngineSnapshot {
   thumbnailFrameIndex: number;
   addFrameDragMode: boolean;
   resumeSeq: number;
+  dropFrameIdx: number | null;
+  dragGhost: { x: number; y: number; name: string } | null;
   diskFileName: string | null;
   desktopMode: 'electron' | 'pwa' | 'web';
 }

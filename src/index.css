@@ -66,6 +66,41 @@ body,
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 
+/* CorelDRAW-style transparent / no-fill swatch indicator */
+.swatch-none {
+  position: relative;
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(45deg, #e2e8f0 25%, transparent 25%),
+    linear-gradient(-45deg, #e2e8f0 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e2e8f0 75%),
+    linear-gradient(-45deg, transparent 75%, #e2e8f0 75%);
+  background-size: 8px 8px;
+  background-position: 0 0, 0 4px, 4px -4px, -4px 0;
+}
+.swatch-none::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  background: linear-gradient(
+    to top right,
+    transparent calc(50% - 1.25px),
+    #e11d48 calc(50% - 1.25px),
+    #e11d48 calc(50% + 1.25px),
+    transparent calc(50% + 1.25px)
+  );
+  pointer-events: none;
+  border-radius: inherit;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Clean range slider styling */
 input[type="range"] {
   accent-color: #e8472f;

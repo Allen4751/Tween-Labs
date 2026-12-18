@@ -162,8 +162,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         engine.cancelZoomAnim(false);
         engine.panX += Math.round((rect.width - prevW) / 2);
         engine.panY += Math.round((rect.height - prevH) / 2);
+        engine.syncUiCanvasSize();
         engine.applyTx(true);
       } else {
+        engine.syncUiCanvasSize();
         engine.fitZoom();
       }
       prevW = rect.width;
@@ -279,11 +281,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   return (
     <div className="flex-1 min-w-0 flex flex-col bg-slate-100 dark:bg-[#141519] relative overflow-hidden">
-      {/* Docked Responsive Context & Object Property Bar (wraps cleanly so properties are never hidden or clipped) */}
+      {/* Fixed-Height Single-Row Context & Object Property Bar — NEVER grows or shifts the canvas vertically */}
       <div
         ref={contextBarRef}
-        className="min-h-10 px-2 sm:px-3 py-1 flex flex-wrap items-center gap-1 sm:gap-1.5 bg-white/95 dark:bg-[#1c1e24]/95 border-b border-slate-200/80 dark:border-slate-800/80 text-xs shrink-0 select-none z-10"
+        className="h-10 px-2 sm:px-3 flex flex-nowrap items-center gap-1.5 bg-white/95 dark:bg-[#1c1e24]/95 border-b border-slate-200/80 dark:border-slate-800/80 text-xs shrink-0 select-none z-10 overflow-hidden"
       >
+        <div
+          data-wheel-scope="true"
+          className="flex-1 min-w-0 h-full flex flex-nowrap items-center gap-1 sm:gap-1.5 overflow-x-auto overflow-y-hidden no-scrollbar"
+        >
         {hasRigOverlay ? (
           <div className="flex items-center gap-1.5 shrink-0">
             <span className="inline-flex items-center px-1.5 h-6 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px] font-bold uppercase tracking-wider shrink-0">
@@ -475,7 +481,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             </button>
           </div>
         ) : hasDockedSelection && snap.selection ? (
-          <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0">
+          <div className="flex flex-nowrap items-center gap-1 sm:gap-1.5 shrink-0">
             <span className="inline-flex items-center px-1.5 h-6 rounded bg-[#e8472f]/12 text-[#e8472f] text-[10px] font-bold uppercase tracking-wider shrink-0">
               {snap.selection.isGroup
                 ? `${snap.selection.kidCount} items`
@@ -492,33 +498,73 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               aria-label="Object name"
               className="w-20 sm:w-24 h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-[#e8472f] shrink-0"
             />
-            <label
-              className="inline-flex items-center gap-1 h-7 px-1.5 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
-              title={snap.selection.shapeClosed ? 'Fill / Primary Color' : 'Object Color'}
-            >
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {snap.selection.shapeClosed ? 'Fill' : 'Color'}
-              </span>
-              <input
-                type="color"
-                value={
-                  snap.selection.hasText
-                    ? snap.selection.textColor
-                    : snap.selection.hasShape
-                      ? snap.selection.shapeClosed
-                        ? snap.selection.shapeFillColor
-                        : snap.selection.shapeColor
-                      : snap.color
-                }
-                onChange={(e) => engine.recolorSelection(e.target.value)}
-                onBlur={(e) => engine.commitRecentColor(e.target.value)}
-                aria-label="Selection fill or primary color"
-                className="w-5 h-5 rounded border-0 cursor-pointer bg-transparent shrink-0"
-              />
-            </label>
+            {snap.selection.hasShape && snap.selection.shapeClosed ? (
+              <div className="inline-flex items-center gap-1 h-7 px-1.5 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => engine.setSelectionShape({ fill: !snap.selection!.shapeFill })}
+                  title={
+                    snap.selection.shapeFill
+                      ? 'Click to remove fill (make transparent inside)'
+                      : 'No Fill (Transparent) — click to fill'
+                  }
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap"
+                >
+                  <span>{snap.selection.shapeFill ? 'Fill' : 'No Fill'}</span>
+                  {!snap.selection.shapeFill && (
+                    <span className="w-4 h-4 rounded border border-slate-400/70 swatch-none inline-block shrink-0" />
+                  )}
+                </button>
+                {snap.selection.shapeFill && (
+                  <>
+                    <input
+                      type="color"
+                      value={snap.selection.shapeFillColor}
+                      onChange={(e) => engine.recolorSelection(e.target.value)}
+                      onBlur={(e) => engine.commitRecentColor(e.target.value)}
+                      aria-label="Selection fill color"
+                      title={
+                        snap.selection.shapeFillColor.toLowerCase() === '#ffffff'
+                          ? 'Solid White fill (opaque — covers items below)'
+                          : `Fill color: ${snap.selection.shapeFillColor}`
+                      }
+                      className="w-5 h-5 rounded border border-slate-300 dark:border-slate-500 cursor-pointer bg-transparent shrink-0"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => engine.applyNoFill()}
+                      title="Set No Fill (Transparent)"
+                      aria-label="Set No Fill (Transparent)"
+                      className="w-4 h-4 rounded border border-slate-300 dark:border-slate-600 swatch-none cursor-pointer hover:scale-110 transition shrink-0"
+                    />
+                  </>
+                )}
+              </div>
+            ) : (
+              <label
+                className="inline-flex items-center gap-1 h-7 px-1.5 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                title="Object Color"
+              >
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">Color</span>
+                <input
+                  type="color"
+                  value={
+                    snap.selection.hasText
+                      ? snap.selection.textColor
+                      : snap.selection.hasShape
+                        ? snap.selection.shapeColor
+                        : snap.color
+                  }
+                  onChange={(e) => engine.recolorSelection(e.target.value)}
+                  onBlur={(e) => engine.commitRecentColor(e.target.value)}
+                  aria-label="Selection primary color"
+                  className="w-5 h-5 rounded border border-slate-300 dark:border-slate-500 cursor-pointer bg-transparent shrink-0"
+                />
+              </label>
+            )}
             {snap.selection.hasShape && snap.selection.shapeClosed && (
               <div className="inline-flex items-center gap-1 h-7 px-1.5 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] shrink-0">
-                <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
                   <input
                     type="checkbox"
                     checked={snap.selection.shapeStroke}
@@ -527,14 +573,19 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                   />
                   <span>Line</span>
                 </label>
-                {snap.selection.shapeStroke && (
+                {snap.selection.shapeStroke ? (
                   <input
                     type="color"
                     value={snap.selection.shapeColor}
                     onChange={(e) => engine.setSelectionShape({ color: e.target.value })}
                     onBlur={(e) => engine.commitRecentColor(e.target.value)}
                     aria-label="Shape outline color"
-                    className="w-5 h-5 rounded border-0 cursor-pointer bg-transparent shrink-0"
+                    className="w-5 h-5 rounded border border-slate-300 dark:border-slate-500 cursor-pointer bg-transparent shrink-0"
+                  />
+                ) : (
+                  <span
+                    className="w-4 h-4 rounded border border-slate-400/70 swatch-none inline-block shrink-0"
+                    title="No Outline"
                   />
                 )}
               </div>
@@ -809,17 +860,28 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                     onChange={(e) => engine.setFillShape(e.target.checked)}
                     className="accent-[#e8472f]"
                   />
-                  <span>Fill</span>
+                  <span>{snap.fillShape ? 'Fill' : 'No Fill'}</span>
                 </label>
-                {snap.fillShape && (
+                {snap.fillShape ? (
                   <input
                     type="color"
                     value={snap.fillColor}
                     onChange={(e) => engine.setFillColor(e.target.value, false)}
                     onBlur={(e) => engine.commitRecentColor(e.target.value)}
                     aria-label="Shape fill color"
-                    title="Fill color"
-                    className="w-5 h-5 rounded border border-slate-300 dark:border-slate-600 cursor-pointer bg-transparent shrink-0"
+                    title={
+                      snap.fillColor.toLowerCase() === '#ffffff'
+                        ? 'Solid White fill (opaque)'
+                        : `Fill color: ${snap.fillColor}`
+                    }
+                    className="w-5 h-5 rounded border border-slate-300 dark:border-slate-500 cursor-pointer bg-transparent shrink-0"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => engine.setFillShape(true)}
+                    title="Transparent (No Fill) — click to enable fill"
+                    className="w-4 h-4 rounded border border-slate-400/70 swatch-none cursor-pointer shrink-0"
                   />
                 )}
               </div>
@@ -844,9 +906,28 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           )
         )}
 
-        <div className="flex-1 min-w-[4px]" />
+        </div>
 
-        {/* Mode & View Toggles */}
+        {/* Stationary Right Controls: Mode & View Toggles (never wrap or push canvas) */}
+        <div className="flex flex-nowrap items-center gap-1 shrink-0 pl-1.5 border-l border-slate-200/70 dark:border-slate-800/80">
+        <button
+          type="button"
+          onClick={() => engine.toggleCheckerBg()}
+          title={
+            snap.paperBg === 'checker'
+              ? 'Transparent checkerboard preview ON (click for white paper)'
+              : 'Preview transparency with checkerboard (distinguishes white vs no fill)'
+          }
+          aria-label="Toggle transparency checkerboard preview"
+          className={`hidden sm:inline-flex items-center gap-1 h-7 px-1.5 rounded-lg border transition cursor-pointer shrink-0 ${
+            snap.paperBg === 'checker'
+              ? 'border-[#e8472f]/60 bg-[#e8472f]/10 text-[#e8472f]'
+              : 'border-transparent bg-slate-100/80 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-white/[0.11]'
+          }`}
+        >
+          <span className="w-4 h-4 rounded-sm border border-slate-400/70 canvas-checker block shrink-0" />
+        </button>
+
         <button
           type="button"
           onClick={() => engine.setObjMode(!snap.objMode)}
@@ -944,22 +1025,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               </button>
               {snap.symmetryOn && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => engine.resetSymmetryAxis()}
-                    className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl font-medium cursor-pointer bg-violet-500/12 text-violet-700 dark:text-violet-300"
-                  >
-                    <span>Center Line</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      engine.setSymmetryOrientation(Math.abs(snap.symmetryAngleDeg - 90) < 20 ? 'vertical' : 'horizontal')
-                    }
-                    className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl font-medium cursor-pointer bg-slate-100/80 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200"
-                  >
-                    <span>{Math.abs(snap.symmetryAngleDeg - 90) < 20 ? 'Make Vert' : 'Make Horiz'}</span>
-                  </button>
+              <div className="col-span-2 grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => engine.resetSymmetryAxis()}
+                  className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl font-medium cursor-pointer bg-violet-500/12 text-violet-700 dark:text-violet-300"
+                >
+                  <span>Center Line</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    engine.setSymmetryOrientation(Math.abs(snap.symmetryAngleDeg - 90) < 20 ? 'vertical' : 'horizontal')
+                  }
+                  className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl font-medium cursor-pointer bg-slate-100/80 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200"
+                >
+                  <span>{Math.abs(snap.symmetryAngleDeg - 90) < 20 ? 'Make Vert' : 'Make Horiz'}</span>
+                </button>
+              </div>
                 </>
               )}
             </div>
@@ -1189,25 +1272,25 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             </div>
           )}
         </div>
-      </div>
-
-      {/* Docked Interactive Picking Sub-Bar (glued below top bar, never floating over stage) */}
-      {pickingLabel && (
-        <div className="px-3 py-1.5 bg-blue-600 text-white border-b border-blue-700 text-xs font-semibold flex flex-wrap items-center justify-center gap-2 shrink-0 select-none z-10">
-          <Crosshair className="w-3.5 h-3.5 shrink-0" />
-          <span>{pickingLabel}</span>
-          <button
-            type="button"
-            onClick={() => engine.setPickingMode(null)}
-            className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[11px] cursor-pointer shrink-0"
-          >
-            Cancel
-          </button>
         </div>
-      )}
+      </div>
 
       {/* Stage Viewport Wrapper */}
       <div className="relative flex-1 min-h-0 flex">
+        {/* Floating Interactive Picking Banner (overlays stage without shifting canvas vertically) */}
+        {pickingLabel && (
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-1rem)] px-3 py-1.5 rounded-xl bg-blue-600/95 text-white border border-blue-500 shadow-lg text-xs font-semibold flex items-center gap-2 select-none backdrop-blur-sm">
+            <Crosshair className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{pickingLabel}</span>
+            <button
+              type="button"
+              onClick={() => engine.setPickingMode(null)}
+              className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[11px] cursor-pointer shrink-0"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
         {/* Stage Viewport */}
         <div
           ref={viewRef}
@@ -1249,8 +1332,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <canvas ref={compRef} className="absolute inset-0 pointer-events-none block" />
             <canvas ref={onionRef} className="absolute inset-0 pointer-events-none block" />
             <canvas ref={liveRef} className="absolute inset-0 pointer-events-none block" />
-            <canvas ref={uiRef} className="absolute inset-0 pointer-events-none block" />
           </div>
+          <canvas ref={uiRef} className="absolute inset-0 w-full h-full pointer-events-none block z-[5]" />
         </div>
 
         {/* Bottom-left Stage Status & Zoom HUD */}

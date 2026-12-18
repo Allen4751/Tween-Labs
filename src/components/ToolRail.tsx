@@ -262,6 +262,25 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
                 </label>
               </div>
               <div className="grid grid-cols-6 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine.applyNoFill();
+                    setColorOpen(false);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    engine.applyNoOutline();
+                    setColorOpen(false);
+                  }}
+                  title="No Fill (Transparent) · Right-click: No Outline"
+                  aria-label="No Fill (Transparent)"
+                  className={`w-6 h-6 rounded-full swatch-none border cursor-pointer transition ${
+                    !snap.fillShape && !snap.hasSelection
+                      ? 'ring-2 ring-[#e8472f] scale-110 border-slate-400'
+                      : 'border-slate-300 dark:border-slate-600'
+                  }`}
+                />
                 {BASE_SWATCHES.map((hex) => (
                   <button
                     key={hex}
@@ -275,7 +294,15 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
                       engine.applyPaletteColor(hex, 'stroke', true);
                       setColorOpen(false);
                     }}
-                    title={snap.hasSelection ? `${hex} · Click: Color/Fill · Right-click: Outline` : hex}
+                    title={
+                      hex.toLowerCase() === '#ffffff'
+                        ? snap.hasSelection
+                          ? 'Solid White (#ffffff, opaque) · Click: Fill · Right-click: Outline'
+                          : 'Solid White (#ffffff, opaque)'
+                        : snap.hasSelection
+                          ? `${hex} · Click: Color/Fill · Right-click: Outline`
+                          : hex
+                    }
                     className={`w-6 h-6 rounded-full border cursor-pointer transition ${
                       snap.color === hex ? 'ring-2 ring-[#e8472f] scale-110' : 'border-slate-300 dark:border-slate-700'
                     }`}
@@ -387,6 +414,22 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
 
       {/* Desktop/Tablet Base Swatches */}
       <div className="hidden sm:grid grid-cols-2 md:grid-cols-3 gap-1 pt-0.5">
+        <button
+          type="button"
+          onClick={() => engine.applyNoFill()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            engine.applyNoOutline();
+          }}
+          title="No Fill (Transparent) · Right-click: No Outline"
+          aria-label="No Fill (Transparent)"
+          className={`w-4 h-4 rounded-full swatch-none border cursor-pointer transition ${
+            (snap.hasSelection && snap.selection?.shapeClosed && !snap.selection?.shapeFill) ||
+            (!snap.hasSelection && !snap.fillShape)
+              ? 'ring-2 ring-[#e8472f] scale-110 border-slate-400'
+              : 'border-slate-300 dark:border-slate-600'
+          }`}
+        />
         {BASE_SWATCHES.map((hex) => (
           <button
             key={hex}
@@ -396,7 +439,15 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
               e.preventDefault();
               engine.applyPaletteColor(hex, 'stroke', true);
             }}
-            title={snap.hasSelection ? `${hex} · Click: Fill/Color · Right-click: Outline` : hex}
+            title={
+              hex.toLowerCase() === '#ffffff'
+                ? snap.hasSelection
+                  ? 'Solid White (#ffffff, opaque) · Click: Fill · Right-click: Outline'
+                  : 'Solid White (#ffffff, opaque)'
+                : snap.hasSelection
+                  ? `${hex} · Click: Fill/Color · Right-click: Outline`
+                  : hex
+            }
             className={`w-4 h-4 rounded-full border cursor-pointer transition ${
               snap.color === hex ? 'ring-2 ring-[#e8472f] scale-110' : 'border-slate-300 dark:border-slate-700'
             }`}

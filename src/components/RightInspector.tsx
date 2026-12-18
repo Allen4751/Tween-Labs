@@ -212,22 +212,33 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
           <div className="grid grid-cols-2 gap-1.5 text-xs">
             <label className="flex items-center justify-between gap-1 bg-slate-50 dark:bg-[#141519] px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800">
-              <span className="text-slate-500">{sel.shapeClosed ? 'Fill/Color' : 'Color'}</span>
-              <input
-                type="color"
-                value={
-                  sel.hasText
-                    ? sel.textColor
-                    : sel.hasShape
-                      ? sel.shapeClosed
-                        ? sel.shapeFillColor
-                        : sel.shapeColor
-                      : snap.color
-                }
-                onChange={(e) => engine.recolorSelection(e.target.value)}
-                onBlur={(e) => engine.commitRecentColor(e.target.value)}
-                className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent"
-              />
+              <span className="text-slate-500">
+                {sel.shapeClosed ? (sel.shapeFill ? 'Fill' : 'Fill: None') : 'Color'}
+              </span>
+              {sel.shapeClosed && !sel.shapeFill ? (
+                <button
+                  type="button"
+                  onClick={() => engine.setSelectionShape({ fill: true })}
+                  title="Currently No Fill (Transparent). Click to enable fill."
+                  className="w-6 h-5 rounded swatch-none border border-slate-300 dark:border-slate-600 cursor-pointer shrink-0"
+                />
+              ) : (
+                <input
+                  type="color"
+                  value={
+                    sel.hasText
+                      ? sel.textColor
+                      : sel.hasShape
+                        ? sel.shapeClosed
+                          ? sel.shapeFillColor
+                          : sel.shapeColor
+                        : snap.color
+                  }
+                  onChange={(e) => engine.recolorSelection(e.target.value)}
+                  onBlur={(e) => engine.commitRecentColor(e.target.value)}
+                  className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent"
+                />
+              )}
             </label>
             <label className="flex items-center justify-between gap-1 bg-slate-50 dark:bg-[#141519] px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800">
               <span className="text-slate-500">Alpha</span>
@@ -284,26 +295,59 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </div>
               )}
               {sel.shapeClosed && (
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200 dark:border-slate-800">
-                  <label className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-medium cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={sel.shapeFill}
-                      onChange={(e) => engine.setSelectionShape({ fill: e.target.checked })}
-                      className="accent-[#e8472f]"
-                    />
-                    <span>Fill</span>
-                  </label>
-                  {sel.shapeFill && (
-                    <input
-                      type="color"
-                      value={sel.shapeFillColor}
-                      onChange={(e) => engine.setSelectionShape({ fillColor: e.target.value })}
-                      onBlur={(e) => engine.commitRecentColor(e.target.value)}
-                      aria-label="Shape fill color"
-                      className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent"
-                    />
-                  )}
+                <div className="space-y-1.5 pt-1 border-t border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={sel.shapeFill}
+                        onChange={(e) => engine.setSelectionShape({ fill: e.target.checked })}
+                        className="accent-[#e8472f]"
+                      />
+                      <span>{sel.shapeFill ? 'Fill' : 'No Fill (Transparent)'}</span>
+                    </label>
+                    {sel.shapeFill ? (
+                      <input
+                        type="color"
+                        value={sel.shapeFillColor}
+                        onChange={(e) => engine.setSelectionShape({ fillColor: e.target.value })}
+                        onBlur={(e) => engine.commitRecentColor(e.target.value)}
+                        aria-label="Shape fill color"
+                        className="w-6 h-5 rounded border-0 cursor-pointer bg-transparent"
+                      />
+                    ) : (
+                      <span
+                        className="w-6 h-5 rounded swatch-none border border-slate-300 dark:border-slate-600 inline-block shrink-0"
+                        title="No Fill (Transparent)"
+                      />
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => engine.applyNoFill()}
+                      className={`inline-flex items-center justify-center gap-1 h-6 rounded border text-[11px] font-medium cursor-pointer ${
+                        !sel.shapeFill
+                          ? 'border-[#e8472f] bg-[#e8472f]/10 text-[#e8472f]'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      <span className="w-3 h-3 rounded-sm swatch-none border border-slate-400 inline-block" />
+                      <span>None</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => engine.setSelectionShape({ fill: true, fillColor: '#ffffff' })}
+                      className={`inline-flex items-center justify-center gap-1 h-6 rounded border text-[11px] font-medium cursor-pointer ${
+                        sel.shapeFill && sel.shapeFillColor.toLowerCase() === '#ffffff'
+                          ? 'border-[#e8472f] bg-[#e8472f]/10 text-[#e8472f]'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      <span className="w-3 h-3 rounded-sm bg-white border border-slate-400 inline-block" />
+                      <span>White</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

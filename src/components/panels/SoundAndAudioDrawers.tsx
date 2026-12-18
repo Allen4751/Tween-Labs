@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Crosshair, Music, Plus, Trash2 } from 'lucide-react';
-import type { EngineSnapshot } from '../../types/studio';
+import { Crosshair, Maximize2, Music, Play, Plus, Square, Trash2, Volume2, VolumeX } from 'lucide-react';
+import type { EngineSnapshot, WaveformStyle } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
 import { MOUTHS, drawMouth } from '../../engine/templates';
 import { DrawerFrame } from './DrawerFrame';
@@ -12,10 +12,27 @@ interface DrawerProps {
   onClose: () => void;
 }
 
+const WAVE_STYLES: { id: WaveformStyle; label: string }[] = [
+  { id: 'bars', label: 'Bars' },
+  { id: 'line', label: 'Line' },
+  { id: 'mirrored', label: 'Mirror' },
+];
+
 export const SoundDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
   const inputRef = useRef<HTMLInputElement>(null);
+  const startSec = Math.max(0, (snap.audStartFrame - 1) / Math.max(1, snap.fps));
+  const activeAudioDur = Math.max(0, snap.audioDuration - snap.audTrimSec);
+  const audioEndSec = startSec + activeAudioDur;
+  const audioLonger = snap.hasAudio && audioEndSec > snap.totalDurationSec + 0.05;
+  const isPreviewingMain = snap.previewingAudioId === 'main';
+
   return (
-    <DrawerFrame title="Soundtrack Settings" subtitle={snap.hasAudio ? snap.audioName : 'No main audio loaded'} onClose={onClose} widthClass="sm:w-[390px]">
+    <DrawerFrame
+      title="Soundtrack Settings"
+      subtitle={snap.hasAudio ? snap.audioName : 'No main audio loaded'}
+      onClose={onClose}
+      widthClass="sm:w-[400px]"
+    >
       <input
         ref={inputRef}
         type="file"
@@ -27,7 +44,7 @@ export const SoundDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) =>
           e.target.value = '';
         }}
       />
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5">
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
@@ -37,25 +54,50 @@ export const SoundDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) =>
           <span>{snap.hasAudio ? 'Replace Audio' : 'Load Audio File'}</span>
         </button>
         {snap.hasAudio && (
-          <button
-            type="button"
-            onClick={() => engine.clearAudio()}
-            className="h-8 px-2.5 rounded-lg border border-rose-300 dark:border-rose-900 text-rose-600 cursor-pointer"
-          >
-            Remove
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => engine.togglePreviewMainAudio()}
+              title={isPreviewingMain ? 'Stop preview' : 'Preview main audio'}
+              className={`h-8 w-8 inline-flex items-center justify-center rounded-lg border cursor-pointer transition ${
+                isPreviewingMain
+                  ? 'bg-sky-500 text-white border-sky-500'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
+              }`}
+            >
+              {isPreviewingMain ? <Square className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.clearAudio()}
+              title="Remove main audio"
+              className="h-8 px-2.5 rounded-lg border border-rose-300 dark:border-rose-900/70 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+            >
+              Remove
+            </button>
+          </>
         )}
       </div>
 
-      <div className="space-y-1">
-        <div className="flex justify-between text-slate-600 dark:text-slate-300">
-          <span>Volume</span>
-          <span className="font-mono-num">{snap.audVolPct}%</span>
+      <div className="space-y-1.5 p-2.5 rounded-xl bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800">
+        <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
+          <button
+            type="button"
+            onClick={() => engine.toggleMainAudioMute()}
+            className={`inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer ${
+              snap.audMuted ? 'text-rose-500' : 'text-slate-700 dark:text-slate-200'
+            }`}
+            title={snap.audMuted ? 'Unmute main soundtrack' : 'Mute main soundtrack'}
+          >
+            {snap.audMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5 text-sky-500" />}
+            <span>{snap.audMuted ? 'Muted' : 'Volume'}</span>
+          </button>
+          <span className="font-mono-num text-xs">{snap.audMuted ? '0%' : `${snap.audVolPct}%`}</span>
         </div>
         <TouchSafeSlider
           min={0}
           max={100}
-          value={snap.audVolPct}
+          value={snap.audMuted ? 0 : snap.audVolPct}
           ariaLabel="Soundtrack volume"
           onChange={(v) => engine.setAudioVol(v)}
         />
@@ -63,7 +105,10 @@ export const SoundDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) =>
 
       <div className="grid grid-cols-2 gap-2">
         <label className="block space-y-1">
-          <span className="text-slate-600 dark:text-slate-300">Start on Frame</span>
+          <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+            <span>Start Frame</span>
+            <span className="font-mono-num text-[10px] text-slate-400">{startSec.toFixed(2)}s</span>
+          </div>
           <input
             type="number"
             min={1}
@@ -74,7 +119,7 @@ export const SoundDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) =>
           />
         </label>
         <label className="block space-y-1">
-          <span className="text-slate-600 dark:text-slate-300">Skip Start (sec)</span>
+          <span className="block text-slate-600 dark:text-slate-300">Skip Start (sec)</span>
           <input
             type="number"
             min={0}
@@ -86,10 +131,58 @@ export const SoundDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) =>
         </label>
       </div>
 
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => engine.toggleAudioScrub()}
+          className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition ${
+            snap.audioScrubOn
+              ? 'border-sky-500/40 bg-sky-500/12 text-sky-700 dark:text-sky-300'
+              : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          {snap.audioScrubOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+          <span>Scrub: {snap.audioScrubOn ? 'On' : 'Off'}</span>
+        </button>
+
+        <div className="flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519]">
+          {WAVE_STYLES.map((ws) => (
+            <button
+              key={ws.id}
+              type="button"
+              onClick={() => engine.setWaveformStyle(ws.id)}
+              className={`flex-1 h-7 rounded-md text-[11px] font-semibold cursor-pointer transition ${
+                snap.waveformStyle === ws.id
+                  ? 'bg-white dark:bg-[#252934] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              {ws.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {snap.hasAudio && (
-        <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
-          Audio duration: <strong className="text-slate-800 dark:text-white">{snap.audioDuration.toFixed(2)}s</strong> ·
-          Animation length: <strong className="text-slate-800 dark:text-white">{snap.totalDurationSec.toFixed(2)}s</strong>
+        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-2 text-[11px]">
+          <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+            <span>
+              Audio <strong className="font-mono-num text-slate-800 dark:text-white">{snap.audioDuration.toFixed(2)}s</strong>
+            </span>
+            <span>
+              Timeline <strong className="font-mono-num text-slate-800 dark:text-white">{snap.totalDurationSec.toFixed(2)}s</strong>
+            </span>
+          </div>
+          {audioLonger && (
+            <button
+              type="button"
+              onClick={() => engine.fitFramesToAudio()}
+              className="w-full inline-flex items-center justify-center gap-1.5 h-7 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer transition"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span>Match Timeline to Audio ({audioEndSec.toFixed(1)}s)</span>
+            </button>
+          )}
         </div>
       )}
     </DrawerFrame>
@@ -99,7 +192,12 @@ export const SoundDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) =>
 export const MultiAudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   return (
-    <DrawerFrame title="Audio Track Mixer" subtitle="Layer voiceovers, music & SFX synced to frames" onClose={onClose} widthClass="sm:w-[390px]">
+    <DrawerFrame
+      title="Audio Track Mixer"
+      subtitle="Layer voiceovers, music & SFX synced to frames"
+      onClose={onClose}
+      widthClass="sm:w-[400px]"
+    >
       <input
         ref={inputRef}
         type="file"
@@ -126,69 +224,109 @@ export const MultiAudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose 
         </p>
       ) : (
         <div className="space-y-2.5">
-          {snap.extraTracks.map((tr) => (
-            <div
-              key={tr.id}
-              className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-2"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-900 dark:text-white truncate">{tr.name}</span>
-                <button
-                  type="button"
-                  onClick={() => engine.removeExtraAudio(tr.id)}
-                  className="p-1 text-rose-500 hover:bg-rose-500/10 rounded cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="w-14 text-slate-500">Volume</span>
-                <TouchSafeSlider
-                  min={0}
-                  max={100}
-                  value={Math.round(tr.vol * 100)}
-                  ariaLabel={`${tr.name} volume`}
-                  onChange={(v) => engine.updateExtraAudio(tr.id, { vol: v / 100 })}
-                  className="flex-1"
-                />
-                <span className="font-mono-num w-8 text-right">{Math.round(tr.vol * 100)}%</span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                <label className="block">
-                  <span className="text-[10px] text-slate-500">Offset (s)</span>
-                  <input
-                    type="number"
-                    step={0.1}
-                    value={tr.offset}
-                    onChange={(e) => engine.updateExtraAudio(tr.id, { offset: Number(e.target.value) })}
-                    className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-[10px] text-slate-500">Trim In (s)</span>
-                  <input
-                    type="number"
+          {snap.extraTracks.map((tr) => {
+            const isPreviewing = snap.previewingAudioId === tr.id;
+            const durText = Number.isFinite(tr.duration) && tr.duration > 0 ? `${tr.duration.toFixed(2)}s` : '—';
+            const isMuted = Boolean(tr.muted);
+            return (
+              <div
+                key={tr.id}
+                className={`p-2.5 rounded-xl bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-2 transition ${
+                  isMuted ? 'opacity-65' : ''
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => engine.togglePreviewExtraAudio(tr.id)}
+                      title={isPreviewing ? 'Stop preview' : 'Preview track'}
+                      className={`w-6 h-6 rounded-md inline-flex items-center justify-center shrink-0 cursor-pointer transition ${
+                        isPreviewing
+                          ? 'bg-sky-500 text-white'
+                          : 'bg-white dark:bg-[#22252d] border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {isPreviewing ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 fill-current" />}
+                    </button>
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 dark:text-white truncate text-xs">{tr.name}</div>
+                      <div className="text-[10px] font-mono-num text-slate-400">{durText}</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => engine.toggleExtraAudioMute(tr.id)}
+                      title={isMuted ? 'Unmute track' : 'Mute track'}
+                      className={`p-1 rounded cursor-pointer ${
+                        isMuted ? 'text-rose-500 bg-rose-500/10' : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => engine.removeExtraAudio(tr.id)}
+                      title="Remove track"
+                      className="p-1 text-rose-500 hover:bg-rose-500/10 rounded cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="w-12 text-slate-500 text-[11px]">Volume</span>
+                  <TouchSafeSlider
                     min={0}
-                    step={0.1}
-                    value={tr.trim}
-                    onChange={(e) => engine.updateExtraAudio(tr.id, { trim: Number(e.target.value) })}
-                    className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num"
+                    max={100}
+                    value={isMuted ? 0 : Math.round(tr.vol * 100)}
+                    ariaLabel={`${tr.name} volume`}
+                    onChange={(v) => {
+                      if (v > 0 && isMuted) engine.toggleExtraAudioMute(tr.id);
+                      engine.updateExtraAudio(tr.id, { vol: v / 100 });
+                    }}
+                    className="flex-1"
                   />
-                </label>
-                <label className="block">
-                  <span className="text-[10px] text-slate-500">Trim End</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={0.1}
-                    value={tr.trimEnd}
-                    onChange={(e) => engine.updateExtraAudio(tr.id, { trimEnd: Number(e.target.value) })}
-                    className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num"
-                  />
-                </label>
+                  <span className="font-mono-num w-8 text-right text-[11px]">{isMuted ? '0%' : `${Math.round(tr.vol * 100)}%`}</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <label className="block">
+                    <span className="text-[10px] text-slate-500">Offset (s)</span>
+                    <input
+                      type="number"
+                      step={0.1}
+                      value={tr.offset}
+                      onChange={(e) => engine.updateExtraAudio(tr.id, { offset: Number(e.target.value) })}
+                      className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[10px] text-slate-500">Trim In (s)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.1}
+                      value={tr.trim}
+                      onChange={(e) => engine.updateExtraAudio(tr.id, { trim: Number(e.target.value) })}
+                      className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[10px] text-slate-500">Trim End (s)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.1}
+                      value={tr.trimEnd}
+                      onChange={(e) => engine.updateExtraAudio(tr.id, { trimEnd: Number(e.target.value) })}
+                      className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num"
+                    />
+                  </label>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </DrawerFrame>

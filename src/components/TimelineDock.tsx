@@ -104,8 +104,18 @@ const FrameThumb: React.FC<{
     if (!cv) return;
     const g = cv.getContext('2d');
     if (!g) return;
-    g.fillStyle = engine.paperBg === 'slate' ? '#1e2430' : engine.paperBg === 'cream' ? '#faf3e3' : '#ffffff';
-    g.fillRect(0, 0, cv.width, cv.height);
+    if (engine.paperBg === 'checker') {
+      const sz = 6;
+      for (let y = 0; y < cv.height; y += sz) {
+        for (let x = 0; x < cv.width; x += sz) {
+          g.fillStyle = ((x / sz + y / sz) & 1) === 0 ? '#ffffff' : '#dce2ea';
+          g.fillRect(x, y, sz, sz);
+        }
+      }
+    } else {
+      g.fillStyle = engine.paperBg === 'slate' ? '#1e2430' : engine.paperBg === 'cream' ? '#faf3e3' : '#ffffff';
+      g.fillRect(0, 0, cv.width, cv.height);
+    }
     const tmp = document.createElement('canvas');
     tmp.width = width;
     tmp.height = height;
@@ -439,6 +449,18 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
       }
     }
 
+    // Crisp vertical playhead synced to the active frame
+    const activeRect = rects[snap.frameIndex];
+    if (activeRect) {
+      const px = Math.round(activeRect.x) + 0.5;
+      g.strokeStyle = '#e8472f';
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.moveTo(px, 0);
+      g.lineTo(px, WAVE_ROW_HEIGHT);
+      g.stroke();
+    }
+
     g.restore();
   }, [
     engine,
@@ -447,6 +469,8 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     snap.frameCount,
     snap.frameIndex,
     snap.hasAudio,
+    snap.audMuted,
+    snap.audVolPct,
     snap.extraTracks.length,
     snap.audioAnalysisVersion,
     snap.waveformStyle,
@@ -1378,6 +1402,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                   const firstIdx = item.frameIndices[0];
                   const firstFrame = engine.frames[firstIdx];
                   const activeInGroup = item.frameIndices.includes(snap.frameIndex);
+                  const isDropTarget = snap.dropFrameIdx === firstIdx;
                   const totalHolds = item.frameIndices.reduce((acc, idx) => acc + (engine.frames[idx]?.hold || 1), 0);
                   const tickKey = `${snap.paperBg}_${snap.resumeSeq}_${firstFrame?.layers.map((l) => l._d || 0).join(',')}`;
 
@@ -1391,9 +1416,11 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                         openGroupPopupAt(g, r.left, r.top);
                       }}
                       className={`absolute top-0 h-[54px] rounded-xl overflow-hidden border-2 cursor-pointer transition bg-white dark:bg-[#1c1e24] ${
-                        activeInGroup
-                          ? 'border-cyan-500 ring-2 ring-cyan-400/40 shadow-sm'
-                          : 'border-cyan-500/70 hover:border-cyan-400'
+                        isDropTarget
+                          ? 'border-sky-500 ring-2 ring-sky-400/70 scale-[1.03] z-20 shadow-lg'
+                          : activeInGroup
+                            ? 'border-cyan-500 ring-2 ring-cyan-400/40 shadow-sm'
+                            : 'border-cyan-500/70 hover:border-cyan-400'
                       } ${g.hidden ? 'opacity-45' : ''}`}
                     >
                       {firstFrame && (
@@ -1407,6 +1434,13 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                         />
                       )}
                       <div className="absolute inset-0 bg-cyan-950/20 pointer-events-none" />
+                      {isDropTarget && (
+                        <div className="absolute inset-0 bg-sky-500/20 flex items-center justify-center pointer-events-none">
+                          <span className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[9px] font-bold shadow-sm">
+                            Drop copy
+                          </span>
+                        </div>
+                      )}
                       <span className="absolute top-0.5 left-1 px-1 rounded bg-cyan-600 text-white font-mono-num text-[9px] font-bold flex items-center gap-0.5">
                         <Repeat2 className="w-2.5 h-2.5" />
                         <span>{item.frameIndices.length}f</span>
@@ -1425,6 +1459,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                 const sel = snap.selectedFrameIndices.includes(i);
                 const inLoop = hasLoopRange && i >= loopMin && i <= loopMax;
                 const isThumb = snap.thumbnailFrameIndex === i;
+                const isDropTarget = snap.dropFrameIdx === i;
                 const isHiddenGrp = !!item.group?.hidden;
                 const camKey = !!frame.cam;
                 const fxKey = frame.fx ? JSON.stringify(frame.fx) : '';
@@ -1469,11 +1504,13 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                     className={`absolute top-0 h-[54px] rounded-xl overflow-hidden border-2 transition bg-white dark:bg-[#1c1e24] ${
                       snap.addFrameDragMode ? 'cursor-ew-resize ring-1 ring-cyan-400/50' : 'cursor-pointer'
                     } ${isHiddenGrp ? 'opacity-45' : ''} ${
-                      sel
-                        ? 'border-amber-500 ring-2 ring-amber-400/50'
-                        : active
-                          ? 'border-[#e8472f] ring-2 ring-[#e8472f]/30 shadow-sm'
-                          : 'border-slate-200/80 dark:border-white/[0.08] hover:border-slate-400 dark:hover:border-white/25'
+                      isDropTarget
+                        ? 'border-sky-500 ring-2 ring-sky-400/70 scale-[1.03] z-20 shadow-lg'
+                        : sel
+                          ? 'border-amber-500 ring-2 ring-amber-400/50'
+                          : active
+                            ? 'border-[#e8472f] ring-2 ring-[#e8472f]/30 shadow-sm'
+                            : 'border-slate-200/80 dark:border-white/[0.08] hover:border-slate-400 dark:hover:border-white/25'
                     }`}
                   >
                     <FrameThumb
@@ -1485,6 +1522,13 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                       tickKey={tickKey}
                     />
                     {inLoop && <span className="absolute top-0 inset-x-0 h-1 bg-emerald-500 pointer-events-none" />}
+                    {isDropTarget && (
+                      <div className="absolute inset-0 bg-sky-500/20 flex items-center justify-center pointer-events-none">
+                        <span className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[9px] font-bold shadow-sm">
+                          Drop copy
+                        </span>
+                      </div>
+                    )}
                     <span className="absolute top-0.5 left-1 px-1 rounded bg-black/60 text-white font-mono-num text-[10px] font-semibold">
                       {i + 1}
                     </span>
@@ -2337,11 +2381,11 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                 <>
                   <button
                     type="button"
-                    onClick={() => engine.toggleAudioScrub()}
-                    className={`${btnCls} h-8 ${snap.audioScrubOn ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300' : 'opacity-65'}`}
-                    title={snap.audioScrubOn ? 'Audio scrubbing ON' : 'Audio scrubbing muted'}
+                    onClick={() => engine.toggleMainAudioMute()}
+                    className={`${btnCls} h-8 ${snap.audMuted ? 'bg-rose-500/15 text-rose-500' : 'text-sky-600 dark:text-sky-400'}`}
+                    title={snap.audMuted ? 'Unmute main audio' : 'Mute main audio'}
                   >
-                    {snap.audioScrubOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                    {snap.audMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
                   </button>
                   <button
                     type="button"
@@ -2356,16 +2400,30 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             </div>
 
             {snap.hasAudio && (
-              <canvas
-                ref={mobileWaveRef}
-                width={240}
-                height={28}
-                onClick={(e) => {
-                  const r = e.currentTarget.getBoundingClientRect();
-                  engine.seekAudio((e.clientX - r.left) / r.width);
-                }}
-                className="w-full h-7 rounded-lg bg-slate-100 dark:bg-[#141519] cursor-pointer"
-              />
+              <div className="space-y-1">
+                <canvas
+                  ref={mobileWaveRef}
+                  width={240}
+                  height={28}
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    engine.seekAudio((e.clientX - r.left) / r.width);
+                  }}
+                  className="w-full h-7 rounded-lg bg-slate-100 dark:bg-[#141519] cursor-pointer"
+                />
+                <div className="flex items-center justify-between text-[10px] font-mono-num text-slate-400 px-0.5">
+                  <span>{snap.audioDuration.toFixed(1)}s audio</span>
+                  {snap.audioDuration > snap.totalDurationSec + 0.05 && (
+                    <button
+                      type="button"
+                      onClick={() => engine.fitFramesToAudio()}
+                      className="text-sky-600 dark:text-sky-400 font-semibold cursor-pointer"
+                    >
+                      Match Timeline
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
 
             <div className="grid grid-cols-2 gap-1.5">
@@ -2433,16 +2491,29 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                 engine.seekAudio((e.clientX - r.left) / r.width);
               }}
               title="Click overview waveform to scrub"
-              className="w-36 h-6 rounded-lg bg-slate-100 dark:bg-[#141519] cursor-pointer shrink-0"
+              className="w-32 h-6 rounded-lg bg-slate-100 dark:bg-[#141519] cursor-pointer shrink-0"
             />
+            <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400 shrink-0">
+              {snap.audioDuration.toFixed(1)}s
+            </span>
             <button
               type="button"
-              onClick={() => engine.toggleAudioScrub()}
-              title={snap.audioScrubOn ? 'Audio scrubbing ON while stepping frames' : 'Audio scrubbing muted'}
-              className={`${btnCls} ${snap.audioScrubOn ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300' : 'opacity-65'}`}
+              onClick={() => engine.toggleMainAudioMute()}
+              title={snap.audMuted ? 'Unmute main audio' : 'Mute main audio'}
+              className={`${btnCls} ${snap.audMuted ? 'bg-rose-500/15 text-rose-500' : 'text-sky-600 dark:text-sky-400'}`}
             >
-              {snap.audioScrubOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              {snap.audMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
             </button>
+            {snap.audioDuration > snap.totalDurationSec + 0.05 && (
+              <button
+                type="button"
+                onClick={() => engine.fitFramesToAudio()}
+                title={`Extend timeline to match ${snap.audioDuration.toFixed(1)}s audio`}
+                className="inline-flex items-center h-7 px-2 rounded-lg text-[11px] font-semibold bg-sky-500/15 text-sky-700 dark:text-sky-300 hover:bg-sky-500/25 cursor-pointer shrink-0"
+              >
+                Match
+              </button>
+            )}
             <button
               type="button"
               onClick={() => engine.clearAudio()}
@@ -2486,6 +2557,14 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         {studioBtn('script', 'Script Studio', <Video className="w-3.5 h-3.5" />)}
         {studioBtn('ai', 'AI Bridge', <Bot className={`w-3.5 h-3.5 ${activeDrawer === 'ai' ? 'text-white' : 'text-[#e8472f]'}`} />)}
       </div>
+      {snap.dragGhost && (
+        <div
+          className="fixed pointer-events-none z-[120] px-2.5 py-1 rounded-lg bg-sky-600 text-white text-[11px] font-semibold shadow-xl border border-sky-300/60 whitespace-nowrap"
+          style={{ left: snap.dragGhost.x + 12, top: snap.dragGhost.y + 12 }}
+        >
+          Copy &ldquo;{snap.dragGhost.name}&rdquo; &rarr; F{(snap.dropFrameIdx ?? 0) + 1}
+        </div>
+      )}
     </footer>
   );
 };

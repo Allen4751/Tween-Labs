@@ -106,3 +106,103 @@ export async function prepareAudioForGemini(
     compressed: false,
   };
 }
+
+export interface PreparedAudioChunk {
+  base64: string;
+  mimeType: string;
+  offsetSec: number;
+  durationSec: number;
+  totalDurationSec: number;
+  index: number;
+  count: number;
+}
+
+const CHUNK_TRIGGER_SEC = 38;
+const CHUNK_LENGTH_SEC = 35;
+const MAX_CHUNKS = 8; // caps at ~4.6 minutes inline
+
+/**
+ * Splits audio longer than ~38 seconds into compact 16 kHz mono WAV chunks (~1.1 MB each)
+ * so every AI transcription request finishes well below reverse-proxy 504 timeout limits.
+ */
+export async function prepareAudioChunksForGemini(
+  blob: Blob,
+  opts?: { fileName?: string; decodedBuffer?: AudioBuffer | null; chunkSec?: number },
+): Promise<PreparedAudioChunk[]> {
+  let audioBuf = opts?.decodedBuffer ?? null;
+  if (!audioBuf) {
+    audioBuf = await decodeToBuffer(blob);
+  }
+
+  const chunkSec = Math.max(15, Math.min(45, opts?.chunkSec || CHUNK_LENGTH_SEC));
+  if (audioBuf && audioBuf.duration > 0 && typeof OfflineAudioContext !== 'undefined') {
+    const totalDurationSec = audioBuf.duration;
+    if (totalDurationSec <= CHUNK_TRIGGER_SEC) {
+      const single = await prepareAudioForGemini(blob, {
+        fileName: opts?.fileName,
+        decodedBuffer: audioBuf,
+      });
+      return [
+        {
+          base64: single.base64,
+          mimeType: single.mimeType,
+          offsetSec: 0,
+          durationSec: totalDurationSec,
+          totalDurationSec,
+          index: 0,
+          count: 1,
+        },
+      ];
+    }
+
+    const cappedTotal = Math.min(totalDurationSec, chunkSec * MAX_CHUNKS);
+    const targetSr = 16000;
+    const chunks: PreparedAudioChunk[] = [];
+    const totalCount = Math.ceil(cappedTotal / chunkSec);
+
+    for (let i = 0; i < totalCount; i += 1) {
+      const offsetSec = i * chunkSec;
+      const durationSec = Math.min(chunkSec, cappedTotal - offsetSec);
+      if (durationSec <= 0.1) break;
+      const length = Math.max(1, Math.ceil(durationSec * targetSr));
+      const offline = new OfflineAudioContext(1, length, targetSr);
+      const source = offline.createBufferSource();
+      source.buffer = audioBuf;
+      source.connect(offline.destination);
+      source.start(0, offsetSec, durationSec);
+      const rendered = await offline.startRendering();
+      const wavBlob = encodeWavMono(rendered.getChannelData(0), targetSr);
+      const base64 = await blobToBase64(wavBlob);
+      chunks.push({
+        base64,
+        mimeType: 'audio/wav',
+        offsetSec,
+        durationSec,
+        totalDurationSec,
+        index: i,
+        count: totalCount,
+      });
+    }
+
+    if (chunks.length > 0) {
+      return chunks.map((c, idx) => ({ ...c, index: idx, count: chunks.length }));
+    }
+  }
+
+  const single = await prepareAudioForGemini(blob, {
+    fileName: opts?.fileName,
+    decodedBuffer: audioBuf,
+  });
+  return [
+    {
+      base64: single.base64,
+      mimeType: single.mimeType,
+      offsetSec: 0,
+      durationSec: single.durationSec,
+      totalDurationSec: single.durationSec,
+      index: 0,
+      count: 1,
+    },
+  ];
+}
+

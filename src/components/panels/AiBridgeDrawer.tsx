@@ -42,9 +42,9 @@ import {
   generateAudioSkit,
   generateGeminiAnimation,
   generateGeminiSpeech,
-  transcribeGeminiAudio,
+  transcribeGeminiAudioChunks,
 } from '../../utils/aiClient';
-import { prepareAudioForGemini } from '../../utils/audioPrep';
+import { prepareAudioChunksForGemini } from '../../utils/audioPrep';
 
 interface AiBridgeDrawerProps {
   engine: StudioEngine;
@@ -372,12 +372,11 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
     setTranscribing(true);
     setTranscribeError(null);
     try {
-      const prepared = await prepareAudioForGemini(blob, {
+      const chunks = await prepareAudioChunksForGemini(blob, {
         fileName: blob instanceof File ? blob.name : undefined,
       });
-      const res = await transcribeGeminiAudio({
-        audioBase64: prepared.base64,
-        mimeType: prepared.mimeType,
+      const res = await transcribeGeminiAudioChunks({
+        chunks,
         mode: 'plain',
       });
       setTranscriptText(res.transcript);
@@ -447,24 +446,25 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
           decodedBuf = loaded.buf;
         }
       }
-      const prepared = await prepareAudioForGemini(blob, {
+      const chunks = await prepareAudioChunksForGemini(blob, {
         fileName: label,
         decodedBuffer: decodedBuf,
       });
-      if (!durationSec && prepared.durationSec > 0) {
-        durationSec = prepared.durationSec;
+      const totalDur = chunks[0]?.totalDurationSec || 0;
+      if (!durationSec && totalDur > 0) {
+        durationSec = totalDur;
       }
       setSkitDurationSec(durationSec);
       const res = await generateAudioSkit({
-        audioBase64: prepared.base64,
-        mimeType: prepared.mimeType,
+        chunks,
         fps: snap.fps || 12,
         durationSec,
         contextNote: skitContext.trim() || undefined,
         scriptSpec: SCRIPT_SPEC,
-        onProgress: (stage) => {
+        onProgress: (stage, labelText) => {
           setSkitStageLabel(
-            stage === 'transcribe' ? '1/2 Listening & timing speech…' : '2/2 Building comedy beats…',
+            labelText ||
+              (stage === 'transcribe' ? '1/2 Listening & timing speech…' : '2/2 Building comedy beats…'),
           );
         },
       });

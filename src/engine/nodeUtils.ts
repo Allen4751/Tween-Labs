@@ -495,6 +495,110 @@ export function nodeIntersectsPoly(n: SceneNode, poly: Point[]): boolean {
   return false;
 }
 
+/**
+ * Returns the tight world-space bounding box and sampled visible corners of a node's
+ * non-transparent pixels so CorelDRAW-style containment selection ignores empty bitmap padding.
+ */
+function getNodeVisibleWorldPoints(n: SceneNode): {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  samplePts: Point[];
+} | null {
+  const rb = getNodeRenderBitmap(n);
+  if (rb.w <= 0 || rb.h <= 0) return null;
+  const ctx = rb.bmp.getContext('2d');
+  if (!ctx) return null;
+  const data = ctx.getImageData(0, 0, rb.w, rb.h).data;
+  const sx = n.sx || 1;
+  const sy = n.sy || 1;
+  const c = Math.cos(n.rot || 0);
+  const s = Math.sin(n.rot || 0);
+
+  const area = rb.w * rb.h;
+  const step = area > 60000 ? Math.max(2, Math.ceil(Math.sqrt(area / 30000))) : 1;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let found = false;
+  const samplePts: Point[] = [];
+  const toWorld = (lx: number, ly: number): Point => {
+    const uOff = (lx + 0.5 - rb.w / 2) * sx;
+    const vOff = (ly + 0.5 - rb.h / 2) * sy;
+    return {
+      x: n.cx + uOff * c - vOff * s,
+      y: n.cy + uOff * s + vOff * c,
+    };
+  };
+
+  for (let ly = 0; ly < rb.h; ly += step) {
+    let rowFirstX = -1;
+    let rowLastX = -1;
+    for (let lx = 0; lx < rb.w; lx += step) {
+      if (data[(ly * rb.w + lx) * 4 + 3] <= 20) continue;
+      if (rowFirstX === -1) rowFirstX = lx;
+      rowLastX = lx;
+      const wp = toWorld(lx, ly);
+      if (wp.x < minX) minX = wp.x;
+      if (wp.y < minY) minY = wp.y;
+      if (wp.x > maxX) maxX = wp.x;
+      if (wp.y > maxY) maxY = wp.y;
+      found = true;
+    }
+    if (rowFirstX !== -1) {
+      samplePts.push(toWorld(rowFirstX, ly));
+      if (rowLastX !== rowFirstX) samplePts.push(toWorld(rowLastX, ly));
+    }
+  }
+
+  if (!found) return null;
+  return { minX, minY, maxX, maxY, samplePts };
+}
+
+/**
+ * CorelDRAW-style marquee containment: returns true ONLY when the entire visible
+ * object lies inside [x0..x1, y0..y1]. Partial touch/overlap returns false.
+ */
+export function nodeContainedInRect(n: SceneNode, x0: number, y0: number, x1: number, y1: number): boolean {
+  const b = nodeBounds(n);
+  // Quick reject when node's outer box cannot possibly fit
+  if (b.x1 < x0 || b.x0 > x1 || b.y1 < y0 || b.y0 > y1) return false;
+  // Fast accept when entire outer box is already strictly inside rect
+  if (b.x0 >= x0 && b.x1 <= x1 && b.y0 >= y0 && b.y1 <= y1) return true;
+  // Otherwise inspect tight visible alpha bounds so transparent padding doesn't block exact wraps
+  const vis = getNodeVisibleWorldPoints(n);
+  if (!vis) return false;
+  return vis.minX >= x0 && vis.maxX <= x1 && vis.minY >= y0 && vis.maxY <= y1;
+}
+
+/**
+ * CorelDRAW-style lasso containment: returns true ONLY when every visible
+ * boundary pixel of the object lies inside the lasso polygon.
+ */
+export function nodeContainedInPoly(n: SceneNode, poly: Point[]): boolean {
+  if (poly.length < 3) return false;
+  let px0 = Infinity;
+  let py0 = Infinity;
+  let px1 = -Infinity;
+  let py1 = -Infinity;
+  for (const pt of poly) {
+    if (pt.x < px0) px0 = pt.x;
+    if (pt.y < py0) py0 = pt.y;
+    if (pt.x > px1) px1 = pt.x;
+    if (pt.y > py1) py1 = pt.y;
+  }
+  const vis = getNodeVisibleWorldPoints(n);
+  if (!vis) return false;
+  if (vis.minX < px0 || vis.maxX > px1 || vis.minY < py0 || vis.maxY > py1) return false;
+  for (const pt of vis.samplePts) {
+    if (!pointInPoly(pt, poly)) return false;
+  }
+  return true;
+}
+
 export function recolorCanvas(bmp: HTMLCanvasElement, hex: string): HTMLCanvasElement {
   const c = document.createElement('canvas');
   c.width = bmp.width;

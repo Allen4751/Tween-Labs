@@ -414,6 +414,62 @@ async function handleTts(body: Record<string, unknown>): Promise<Record<string, 
   };
 }
 
+async function transcribeAudioWithFallback(
+  audioBase64: string,
+  mimeType: string,
+  prompt: string,
+): Promise<{ transcript: string; model: string }> {
+  const { ai, audioAi } = getClients();
+  const attempts: Array<{ client: GoogleGenAI; model: string; thinking?: 'low' }> = [
+    { client: audioAi, model: FREE_TRANSCRIBE_MODEL },
+    { client: ai, model: FREE_TEXT_MODEL, thinking: 'low' },
+  ];
+
+  let lastErr: unknown;
+  for (let i = 0; i < attempts.length; i += 1) {
+    const { client, model, thinking } = attempts[i];
+    try {
+      const interaction = await client.interactions.create({
+        model,
+        input: [
+          {
+            type: 'audio',
+            data: audioBase64,
+            mime_type: mimeType,
+          },
+          {
+            type: 'text',
+            text: prompt,
+          },
+        ],
+        ...(thinking ? { generation_config: { thinking_level: thinking } } : {}),
+        store: false,
+      });
+      const transcript = interaction.output_text?.trim() || '';
+      if (!transcript) {
+        throw new GeminiRouteError(422, 'No speech was detected in this audio clip.');
+      }
+      return { transcript, model };
+    } catch (err) {
+      lastErr = err;
+      if (err instanceof GeminiRouteError && err.status === 422) {
+        throw err;
+      }
+      const { status, message } = extractStatusAndMessage(err);
+      const shouldFallback =
+        status === 504 ||
+        status === 503 ||
+        status === 502 ||
+        status === 429 ||
+        /DEADLINE_EXCEEDED|timed?\s*out/i.test(message);
+      if (!shouldFallback || i === attempts.length - 1) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr;
+}
+
 async function handleTranscribe(body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const audioBase64 = cleanBase64(body.audioBase64);
   if (!audioBase64) {
@@ -438,30 +494,8 @@ async function handleTranscribe(body: Record<string, unknown>): Promise<Record<s
         ? 'Transcribe this audio accurately. Format short spoken lines on separate lines with brief [mm:ss] timestamps if multiple phrases occur.'
         : 'Transcribe all spoken words cleanly as plain text suitable for a comic speech bubble or caption. Return only the spoken words.';
 
-  const { audioAi } = getClients();
-  const interaction = await withRetry(() =>
-    audioAi.interactions.create({
-      model: FREE_TRANSCRIBE_MODEL,
-      input: [
-        {
-          type: 'audio',
-          data: audioBase64,
-          mime_type: mimeType,
-        },
-        {
-          type: 'text',
-          text: prompt,
-        },
-      ],
-      store: false,
-    }),
-  );
-
-  const transcript = interaction.output_text?.trim() || '';
-  if (!transcript) {
-    throw new GeminiRouteError(422, 'No speech was detected in this audio clip.');
-  }
-  return { ok: true, transcript, model: FREE_TRANSCRIBE_MODEL };
+  const { transcript, model } = await transcribeAudioWithFallback(audioBase64, mimeType, prompt);
+  return { ok: true, transcript, model };
 }
 
 async function handleCritique(body: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -652,36 +686,17 @@ async function handleSkit(body: Record<string, unknown>): Promise<Record<string,
   const contextNote = asString(body.contextNote, 800);
   const scriptSpec = asString(body.scriptSpec, 12000);
 
-  const { ai, audioAi } = getClients();
+  const { ai } = getClients();
 
-  const transcribeRes = await withRetry(() =>
-    audioAi.interactions.create({
-      model: FREE_TRANSCRIBE_MODEL,
-      input: [
-        {
-          type: 'audio',
-          data: audioBase64,
-          mime_type: mimeType,
-        },
-        {
-          type: 'text',
-          text: [
-            'Transcribe this comedy/skit audio clip with accurate [MM:SS.d - MM:SS.d] timestamps on every spoken phrase, joke, gasp, laugh, or dramatic pause.',
-            'Label speaker changes (Speaker A, Speaker B, etc.) and note comedic delivery tone in brackets (e.g. [shocked], [laughing], [whispering], [angry]).',
-            contextNote ? `Context: ${contextNote}` : '',
-          ]
-            .filter(Boolean)
-            .join('\n'),
-        },
-      ],
-      store: false,
-    }),
-  );
+  const prompt = [
+    'Transcribe this comedy/skit audio clip with accurate [MM:SS.d - MM:SS.d] timestamps on every spoken phrase, joke, gasp, laugh, or dramatic pause.',
+    'Label speaker changes (Speaker A, Speaker B, etc.) and note comedic delivery tone in brackets (e.g. [shocked], [laughing], [whispering], [angry]).',
+    contextNote ? `Context: ${contextNote}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
-  const transcript = transcribeRes.output_text?.trim() || '';
-  if (!transcript) {
-    throw new GeminiRouteError(422, 'No speech or audible comedy beats were detected in this audio.');
-  }
+  const { transcript, model: transcribeModel } = await transcribeAudioWithFallback(audioBase64, mimeType, prompt);
 
   const { skit, model } = await buildSkitPlanFromTranscript(ai, {
     transcript,
@@ -694,7 +709,7 @@ async function handleSkit(body: Record<string, unknown>): Promise<Record<string,
     ok: true,
     transcript,
     skit,
-    models: { transcribe: FREE_TRANSCRIBE_MODEL, director: model },
+    models: { transcribe: transcribeModel, director: model },
   };
 }
 
