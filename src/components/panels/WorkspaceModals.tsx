@@ -60,7 +60,7 @@ const ModalShell: React.FC<{ title: string; onClose: () => void; widthClass?: st
       onClick={onClose}
     >
       <div
-        className={`w-full ${widthClass} max-h-[90dvh] sm:max-h-[85vh] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden text-xs`}
+        className={`w-full ${widthClass} max-h-[90dvh] sm:max-h-[85dvh] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden text-xs`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
@@ -202,7 +202,7 @@ export const ProjectsModal: React.FC<{ engine: StudioEngine; snap: EngineSnapsho
               <img
                 src={p.thumb}
                 alt={p.name}
-                className="w-24 h-14 object-cover rounded-lg border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+                className="w-20 sm:w-24 h-14 object-cover rounded-lg border border-slate-200 dark:border-slate-700 bg-white shrink-0"
               />
               <div className="flex-1 min-w-0 space-y-1">
                 <div className="font-bold text-slate-900 dark:text-white truncate">
@@ -212,11 +212,11 @@ export const ProjectsModal: React.FC<{ engine: StudioEngine; snap: EngineSnapsho
                 <div className="text-[11px] text-slate-500">
                   {p.frames} frames · {(p.bytes / 1024).toFixed(0)} KB
                 </div>
-                <div className="flex items-center gap-1 pt-0.5">
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
                   <button
                     type="button"
                     onClick={() => void engine.loadProj(p.id).then(() => onClose())}
-                    className="inline-flex items-center gap-1 h-6 px-2 rounded bg-[#e8472f] text-white text-[11px] font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded bg-[#e8472f] text-white text-[11px] font-semibold cursor-pointer"
                   >
                     <FolderOpen className="w-3 h-3" />
                     <span>Open</span>
@@ -224,7 +224,7 @@ export const ProjectsModal: React.FC<{ engine: StudioEngine; snap: EngineSnapsho
                   <button
                     type="button"
                     onClick={() => void engine.duplicateProject(p.id).then(refresh)}
-                    className="inline-flex items-center gap-1 h-6 px-2 rounded border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer"
+                    className="inline-flex items-center gap-1 h-7 px-2 rounded border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer"
                   >
                     <Copy className="w-3 h-3" />
                   </button>
@@ -234,7 +234,7 @@ export const ProjectsModal: React.FC<{ engine: StudioEngine; snap: EngineSnapsho
                       if (armedDel !== p.id) setArmedDel(p.id);
                       else void engine.deleteProject(p.id).then(() => { setArmedDel(null); refresh(); });
                     }}
-                    className={`inline-flex items-center gap-1 h-6 px-2 rounded text-[11px] cursor-pointer ${
+                    className={`inline-flex items-center gap-1 h-7 px-2 rounded text-[11px] cursor-pointer ${
                       armedDel === p.id
                         ? 'bg-rose-600 text-white font-semibold'
                         : 'border border-slate-200 dark:border-slate-700 text-rose-500'
@@ -330,7 +330,7 @@ export const CanvasSizeModal: React.FC<{ engine: StudioEngine; snap: EngineSnaps
 
       <div className="space-y-1">
         <span className="text-slate-500">Stage Paper Surface</span>
-        <div className="grid grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
           {(
             [
               ['white', 'White', '#ffffff'],
@@ -921,7 +921,7 @@ export const DesktopAppModal: React.FC<{
             onChange={(e) => setLiveUrlDraft(e.target.value)}
             placeholder="https://tweenlab.netlify.app"
             aria-label="Live Git deployment URL"
-            className="flex-1 min-w-[180px] h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs text-slate-900 dark:text-white outline-none focus:border-[#e8472f]"
+            className="flex-1 min-w-0 w-full sm:w-auto sm:min-w-[180px] h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs text-slate-900 dark:text-white outline-none focus:border-[#e8472f]"
           />
           <button
             type="button"

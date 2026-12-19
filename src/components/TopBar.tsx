@@ -157,7 +157,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Project Name + Save State */}
         <div
-          className="flex items-center gap-1.5 bg-slate-100/90 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 rounded-lg px-2 h-8 min-w-[52px] flex-1 max-w-[118px] sm:max-w-[160px] focus-within:border-[#e8472f]/70 transition-colors"
+          className="flex items-center gap-1.5 bg-slate-100/90 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 rounded-lg px-2 h-8 min-w-[68px] flex-1 max-w-[148px] sm:max-w-[180px] focus-within:border-[#e8472f]/70 transition-colors"
           title={statusTitle}
         >
           <input
@@ -195,7 +195,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             disabled={!snap.canUndo}
             onClick={() => engine.undo()}
-            className="inline-flex items-center justify-center w-7 sm:w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
+            className="inline-flex items-center justify-center w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
             title="Undo (Ctrl+Z)"
             aria-label="Undo"
           >
@@ -206,7 +206,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             disabled={!snap.canRedo}
             onClick={() => engine.redo()}
-            className="inline-flex items-center justify-center w-7 sm:w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
+            className="inline-flex items-center justify-center w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
             title="Redo (Ctrl+Y)"
             aria-label="Redo"
           >
@@ -337,10 +337,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onOpenHelp}
           title="Documentation & Studio Guide"
           aria-label="Help & Documentation"
-          className="inline-flex items-center justify-center gap-1 h-8 px-2 sm:px-2.5 rounded-lg text-xs font-semibold bg-slate-100/80 dark:bg-white/[0.06] text-slate-800 dark:text-slate-100 hover:bg-[#e8472f]/10 hover:text-[#e8472f] dark:hover:text-[#ff7a61] cursor-pointer transition whitespace-nowrap shrink-0"
+          className="inline-flex items-center justify-center gap-1 w-8 sm:w-auto h-8 sm:px-2.5 rounded-lg text-xs font-semibold bg-slate-100/80 dark:bg-white/[0.06] text-slate-800 dark:text-slate-100 hover:bg-[#e8472f]/10 hover:text-[#e8472f] dark:hover:text-[#ff7a61] cursor-pointer transition whitespace-nowrap shrink-0"
         >
           <HelpCircle className="w-3.5 h-3.5 shrink-0 text-[#e8472f]" />
-          <span>Help</span>
+          <span className="hidden sm:inline">Help</span>
         </button>
 
         {/* Compact/Mobile Workspace Overflow Menu */}
@@ -483,7 +483,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
 
-        <PWAInstallButton compactMobile />
+        <div className="hidden sm:block shrink-0">
+          <PWAInstallButton compactMobile />
+        </div>
 
         {/* Export Dropdown */}
         <div ref={exportRef} className="relative shrink-0">
@@ -500,10 +502,10 @@ export const TopBar: React.FC<TopBarProps> = ({
               }
               setExportOpen((v) => !v);
             }}
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white shadow-sm cursor-pointer transition whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white shadow-sm cursor-pointer transition whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
-            <span>Export</span>
+            <span className="hidden sm:inline">Export</span>
           </button>
           {exportOpen && (
             <div

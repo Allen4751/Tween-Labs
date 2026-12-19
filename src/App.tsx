@@ -73,9 +73,29 @@ export default function App() {
   } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const timelineWrapRef = useRef<HTMLDivElement>(null);
   const isOnline = useOnlineStatus();
   const [offlineDismissed, setOfflineDismissed] = useState(false);
   const updateStatus = useSyncExternalStore(subscribeAppUpdateStatus, getAppUpdateStatus);
+
+  useEffect(() => {
+    const tl = timelineWrapRef.current;
+    const root = rootRef.current;
+    if (!tl || !root) return;
+    const syncHeight = () => {
+      const h = Math.round(tl.getBoundingClientRect().height);
+      if (h > 0) root.style.setProperty('--timeline-h', `${h}px`);
+    };
+    syncHeight();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', syncHeight);
+      return () => window.removeEventListener('resize', syncHeight);
+    }
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(tl);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     if (isOnline) setOfflineDismissed(false);
@@ -258,7 +278,11 @@ export default function App() {
   };
 
   return (
-    <div className="h-[100dvh] w-screen flex flex-col bg-slate-50 dark:bg-[#141519] text-slate-900 dark:text-slate-100 overflow-hidden">
+    <div
+      ref={rootRef}
+      data-inspector={inspectorOpen ? 'open' : 'closed'}
+      className="group/app h-[100dvh] w-screen flex flex-col bg-slate-50 dark:bg-[#141519] text-slate-900 dark:text-slate-100 overflow-hidden"
+    >
       <TopBar
         engine={engine}
         snap={snap}
@@ -310,37 +334,41 @@ export default function App() {
 
         {/* Non-Blocking Reopen Controls when Inspector is closed */}
         {!inspectorOpen && (
-          <div className="absolute right-2.5 bottom-2.5 z-20 flex items-center gap-1.5">
+          <div className="absolute right-2 bottom-2.5 z-20 flex items-center gap-1.5">
             {snap.hasSelection && (
               <button
                 type="button"
                 onClick={() => openInspectorTab('properties')}
                 title="Open Object Properties"
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/95 dark:bg-[#1c1e24]/95 border border-[#e8472f]/40 shadow-md backdrop-blur-md text-xs font-semibold text-[#e8472f] cursor-pointer hover:bg-[#e8472f]/10 transition"
+                aria-label="Open Object Properties"
+                className="inline-flex items-center justify-center gap-1.5 h-8 w-8 sm:w-auto sm:px-3 rounded-xl bg-white/95 dark:bg-[#1c1e24]/95 border border-[#e8472f]/40 shadow-md backdrop-blur-md text-xs font-semibold text-[#e8472f] cursor-pointer hover:bg-[#e8472f]/10 transition"
               >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Properties</span>
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Properties</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => openInspectorTab('layers')}
               title="Open Layers"
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-slate-700/80 shadow-md backdrop-blur-md text-xs font-semibold cursor-pointer hover:border-slate-300 dark:hover:border-slate-600 transition"
+              aria-label="Open Layers"
+              className="inline-flex items-center justify-center gap-1.5 h-8 w-8 sm:w-auto sm:px-3 rounded-xl bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-slate-700/80 shadow-md backdrop-blur-md text-xs font-semibold cursor-pointer hover:border-slate-300 dark:hover:border-slate-600 transition"
             >
-              <Layers className="w-3.5 h-3.5 text-[#e8472f]" />
-              <span>Layers</span>
+              <Layers className="w-3.5 h-3.5 text-[#e8472f] shrink-0" />
+              <span className="hidden sm:inline">Layers</span>
             </button>
           </div>
         )}
       </main>
 
-      <TimelineDock
-        engine={engine}
-        snap={snap}
-        activeDrawer={activeDrawer}
-        onToggleDrawer={setActiveDrawer}
-      />
+      <div ref={timelineWrapRef} className="shrink-0">
+        <TimelineDock
+          engine={engine}
+          snap={snap}
+          activeDrawer={activeDrawer}
+          onToggleDrawer={setActiveDrawer}
+        />
+      </div>
 
       {/* Studio Drawers */}
       {activeDrawer === 'sound' && <SoundDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
@@ -398,7 +426,7 @@ export default function App() {
 
       {/* Export Progress Banner */}
       {snap.exportState && (
-        <div className="fixed bottom-44 left-1/2 -translate-x-1/2 z-50 w-[min(22rem,calc(100vw-1.5rem))] p-3 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2">
+        <div className="fixed bottom-[calc(var(--timeline-h,140px)+12px)] left-1/2 -translate-x-1/2 z-50 w-[min(22rem,calc(100vw-1.5rem))] p-3 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2">
           <div className="flex items-center justify-between gap-2 text-xs">
             <div className="min-w-0">
               <div className="font-bold text-slate-900 dark:text-white truncate">{snap.exportState.label}</div>
@@ -463,9 +491,9 @@ export default function App() {
 
       {/* Offline Mode Banner (shown only when disconnected) */}
       {!isOnline && !offlineDismissed && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-semibold shadow-lg">
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-semibold shadow-lg max-w-[calc(100vw-1.5rem)]">
           <WifiOff className="w-3.5 h-3.5 shrink-0" />
-          <span className="whitespace-nowrap">Offline Mode · Local saves active</span>
+          <span className="truncate">Offline Mode · Local saves active</span>
           <button
             type="button"
             onClick={() => setOfflineDismissed(true)}
@@ -479,7 +507,7 @@ export default function App() {
 
       {/* Toast Notification */}
       {toastMsg && !snap.exportState && (
-        <div className="fixed bottom-44 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-900/95 dark:bg-white/95 text-white dark:text-slate-900 text-xs font-semibold shadow-xl pointer-events-none max-w-[calc(100vw-2rem)] text-center">
+        <div className="fixed bottom-[calc(var(--timeline-h,140px)+12px)] left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-900/95 dark:bg-white/95 text-white dark:text-slate-900 text-xs font-semibold shadow-xl pointer-events-none max-w-[calc(100vw-2rem)] text-center">
           {toastMsg}
         </div>
       )}

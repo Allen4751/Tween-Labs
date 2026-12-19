@@ -42,7 +42,7 @@ const STORYBOARD_SNIPPETS: { label: string; cmd: Record<string, unknown> }[] = [
   { label: '+ Title', cmd: { op: 'add_text', frame: 1, text: 'SCENE 1', x: 480, y: 110, fontSize: 44, bold: true, color: '#ffffff', outlineColor: '#1b1f2a', outlineWidth: 4, name: 'Title' } },
   { label: '+ Bubble', cmd: { op: 'add_bubble', frame: 1, text: 'Whoa!', style: 'speech', tail: 'bottom-left', x: 540, y: 160, fontSize: 20, name: 'Bubble1' } },
   { label: '+ Tween', cmd: { op: 'tween_object', frame: 1, target: 'Prop1', frames: 12, to: { dx: 240, dy: -80 }, ease: 'inout' } },
-  { label: '+ Walk', cmd: { op: 'walk_character', frame: 1, preset: 'Maya', x1: 180, x2: 760, y: 460, scale: 0.9, frames: 16 } },
+  { label: '+ Camera', cmd: { op: 'set_camera', frame: 1, z: 1.25 } },
   { label: '+ SFX', cmd: { op: 'add_sfx', frame: 1, sfxId: 'pop' } },
 ];
 
@@ -382,7 +382,7 @@ export const ScriptStudioDrawer: React.FC<ScriptStudioDrawerProps> = ({ engine, 
         <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-1">
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Dialogue Timing Sheet</div>
           {dialogue.map((d, i) => (
-            <div key={i} className="flex justify-between gap-2 text-[11px]">
+            <div key={i} className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-[11px]">
               <span className="text-slate-800 dark:text-slate-200">“{d.text}”</span>
               <span className="font-mono-num text-slate-500 shrink-0">
                 {(d.start / snap.fps).toFixed(1)}s – {(d.end / snap.fps).toFixed(1)}s

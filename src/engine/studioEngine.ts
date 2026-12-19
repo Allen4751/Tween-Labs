@@ -198,6 +198,7 @@ interface DragState {
   preObjs?: SceneNode[] | null;
   s?: Point;
   h?: string;
+  fromSel?: boolean;
 }
 
 export class StudioEngine {
@@ -304,7 +305,7 @@ export class StudioEngine {
   private dropFrameHoverTs = 0;
   private dropFrameOriginIdx: number | null = null;
   private dropFrameSwitched = false;
-  private onionLayerOpaqueCache = new WeakMap<HTMLCanvasElement, { d: number; opaque: boolean }>();
+  private onionProbeC: HTMLCanvasElement | null = null;
 
   zoom = 1;
   panX = 0;
@@ -1289,30 +1290,27 @@ export class StudioEngine {
   }
 
   private isOpaqueBackgroundLayer(L: LayerCanvas): boolean {
-    if (!L || (L._objs && L._objs.length > 0)) return false;
-    const dStamp = L._d || 0;
-    const cached = this.onionLayerOpaqueCache.get(L);
-    if (cached && cached.d === dStamp) return cached.opaque;
-    let opaque = false;
+    if (!L || (L._blank && !L._d) || (L._objs && L._objs.length > 0)) return false;
     try {
-      const sample = document.createElement('canvas');
-      sample.width = 16;
-      sample.height = 9;
-      const sg = sample.getContext('2d');
-      if (sg) {
-        sg.drawImage(L, 0, 0, 16, 9);
-        const data = sg.getImageData(0, 0, 16, 9).data;
-        let filled = 0;
-        for (let i = 3; i < data.length; i += 4) {
-          if (data[i] > 210) filled++;
-        }
-        opaque = filled >= 16 * 9 * 0.85;
+      if (!this.onionProbeC) {
+        const c = document.createElement('canvas');
+        c.width = 16;
+        c.height = 9;
+        this.onionProbeC = c;
       }
+      const sg = this.onionProbeC.getContext('2d', { willReadFrequently: true });
+      if (!sg) return false;
+      sg.clearRect(0, 0, 16, 9);
+      sg.drawImage(L, 0, 0, 16, 9);
+      const data = sg.getImageData(0, 0, 16, 9).data;
+      let filled = 0;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] > 210) filled++;
+      }
+      return filled >= 16 * 9 * 0.85;
     } catch {
-      opaque = false;
+      return false;
     }
-    this.onionLayerOpaqueCache.set(L, { d: dStamp, opaque });
-    return opaque;
   }
 
   private drawOnion(): void {
@@ -1687,7 +1685,7 @@ export class StudioEngine {
     const { movePt, rotA, rotB } = this.getRulerHandles();
     const nx = -uy;
     const ny = ux;
-    const u = 1 / this.zoom;
+    const u = 1 / Math.max(0.1, this.zoom);
     const span = Math.max(this.W, this.H) * 2.5 + 1200;
     const moveActive = this.rulerHover === 2 || this.rulerDrag?.handle === 2;
     const rotAActive = this.rulerHover === 0 || this.rulerDrag?.handle === 0;
@@ -1703,22 +1701,22 @@ export class StudioEngine {
     g.lineTo(cx + ux * span, cy + uy * span);
     g.stroke();
 
-    // Subtle hairline ticks perpendicular to the straight line so it reads clearly as a ruler
+    // Subtle hairline ticks perpendicular to the straight line (batched into a single path)
     const step = this.zoom >= 1.2 ? 20 : this.zoom >= 0.5 ? 40 : 80;
     const halfTicks = Math.ceil((Math.max(this.W, this.H) * 1.2) / step);
     g.strokeStyle = 'rgba(45, 108, 223, 0.45)';
     g.lineWidth = u;
+    g.beginPath();
     for (let k = -halfTicks; k <= halfTicks; k++) {
       if (k === 0) continue;
       const dist = k * step;
       const tickLen = (k % 5 === 0 ? 7 : 3.5) * u;
       const px = cx + ux * dist;
       const py = cy + uy * dist;
-      g.beginPath();
       g.moveTo(px - nx * tickLen, py - ny * tickLen);
       g.lineTo(px + nx * tickLen, py + ny * tickLen);
-      g.stroke();
     }
+    g.stroke();
 
     // Two rotate/tilt knobs on the line
     [
@@ -2607,6 +2605,8 @@ export class StudioEngine {
       }
       if (isFastDblClick) {
         this.lastDoubleFinishTs = Date.now();
+        this.lastFastClickTs = 0;
+        this.lastFastClickPt = null;
         if (this.curveAnchors.length >= 2) {
           const last = this.curveAnchors[this.curveAnchors.length - 1];
           if (this.curveAnchors.length >= 3 && Math.hypot(last.x - p.x, last.y - p.y) <= 12 / this.zoom) {
@@ -2639,6 +2639,8 @@ export class StudioEngine {
       }
       if (isFastDblClick) {
         this.lastDoubleFinishTs = Date.now();
+        this.lastFastClickTs = 0;
+        this.lastFastClickPt = null;
         if (this.bsplineNodes.length >= 2) {
           const last = this.bsplineNodes[this.bsplineNodes.length - 1];
           if (this.bsplineNodes.length >= 3 && Math.hypot(last.x - p.x, last.y - p.y) <= Math.max(8 / this.zoom, hitTol)) {
@@ -2740,7 +2742,7 @@ export class StudioEngine {
         }
       }
       // Fall back to marquee drag in 'sel' so user can drag a box around objects
-      this.drag = { mode: 'marq', p0: { x: p.x, y: p.y }, last: { x: p.x, y: p.y }, pts: [], a0: 0 };
+      this.drag = { mode: 'marq', fromSel: true, p0: { x: p.x, y: p.y }, last: { x: p.x, y: p.y }, pts: [], a0: 0 };
       return;
     }
 
@@ -3650,6 +3652,11 @@ export class StudioEngine {
         this.drawUI();
         return;
       }
+      // In Object Mode, a Select-tool marquee that doesn't fully enclose any object must not lift raster pixels
+      if (d.fromSel && this.objMode) {
+        this.drawUI();
+        return;
+      }
       if (d.mode === 'lasso') this.lassoFinish(d.pts);
       else this.marqFinish(d.p0, d.last);
       this.drawUI();
@@ -4152,6 +4159,9 @@ export class StudioEngine {
   onStageDoubleClick(e: MouseEvent): void {
     if (this.playing) return;
     if (!this.lastClickWasFastDbl) return;
+    this.lastClickWasFastDbl = false;
+    this.lastFastClickTs = 0;
+    this.lastFastClickPt = null;
     const p = this.toStage(e.clientX, e.clientY);
     if (Date.now() - this.lastDoubleFinishTs < 400) return;
 
@@ -4200,7 +4210,7 @@ export class StudioEngine {
 
   private hitRulerHandle(p: Point, pointerType?: string): 0 | 1 | 2 | null {
     if (!this.ruler.on) return null;
-    const z = Math.max(0.25, this.zoom);
+    const z = Math.max(0.1, this.zoom);
     const { movePt, rotA, rotB } = this.getRulerHandles();
     const rotTol = (pointerType === 'touch' ? 20 : 12) / z;
     if (Math.hypot(p.x - rotA.x, p.y - rotA.y) <= rotTol) return 0;
@@ -5525,7 +5535,7 @@ export class StudioEngine {
 
   private getSymmetryHandles(): { movePt: Point; rotPt: Point } {
     const { cx, cy, tx, ty } = this.getSymmetryAxis();
-    const stem = 68 / Math.max(0.25, this.zoom);
+    const stem = 68 / Math.max(0.1, this.zoom);
     return {
       movePt: { x: cx, y: cy },
       rotPt: { x: cx - tx * stem, y: cy - ty * stem },
@@ -5535,7 +5545,7 @@ export class StudioEngine {
   private hitSymmetryHandle(p: Point, pointerType?: string): 'move' | 'rot' | null {
     if (!this.symmetryOn) return null;
     const { movePt, rotPt } = this.getSymmetryHandles();
-    const z = Math.max(0.25, this.zoom);
+    const z = Math.max(0.1, this.zoom);
     const rotTol = (pointerType === 'touch' ? 20 : 12) / z;
     if (Math.hypot(p.x - rotPt.x, p.y - rotPt.y) <= rotTol) return 'rot';
     const moveTol = (pointerType === 'touch' ? 24 : 15) / z;

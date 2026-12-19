@@ -185,7 +185,7 @@ export const TouchSafeSlider: React.FC<TouchSafeSliderProps> = ({
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
       onKeyDown={onKeyDown}
-      className={`relative h-5 flex items-center touch-pan-y select-none cursor-pointer outline-none group ${className}`}
+      className={`relative h-7 flex items-center touch-pan-y select-none cursor-pointer outline-none group ${className}`}
     >
       <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden pointer-events-none">
         <div
@@ -194,7 +194,7 @@ export const TouchSafeSlider: React.FC<TouchSafeSliderProps> = ({
         />
       </div>
       <div
-        className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#e8472f] border-2 border-white dark:border-[#1c1e24] shadow-sm pointer-events-none transition-transform ${
+        className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-[#e8472f] border-2 border-white dark:border-[#1c1e24] shadow-sm pointer-events-none transition-transform ${
           scrubbing ? 'scale-125' : 'group-hover:scale-110 group-focus-visible:ring-2 group-focus-visible:ring-[#e8472f]/50'
         }`}
         style={{ left: `${pct}%` }}

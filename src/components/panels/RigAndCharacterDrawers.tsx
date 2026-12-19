@@ -116,7 +116,7 @@ export const StickRigDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose })
         ref={prevRef}
         width={170}
         height={235}
-        className="w-24 h-32 sm:w-28 sm:h-36 rounded-xl border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+        className="w-20 h-28 sm:w-28 sm:h-36 rounded-xl border border-slate-200 dark:border-slate-700 bg-white shrink-0"
       />
       <div className="flex-1 min-w-0 space-y-1.5">
         <div className="flex flex-wrap gap-1">
@@ -131,18 +131,18 @@ export const StickRigDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose })
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setRig((p) => ({ ...p, f: p.f * -1 }))}
-            className="flex-1 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] font-medium cursor-pointer"
+            className="flex-1 min-w-[92px] h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] font-medium cursor-pointer whitespace-nowrap"
           >
             Facing: {rig.f > 0 ? 'Right' : 'Left'}
           </button>
           <button
             type="button"
             onClick={() => engine.rigPlace(rig)}
-            className="flex-1 h-7 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
+            className="flex-1 min-w-[84px] h-7 px-2 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer whitespace-nowrap"
           >
             Place Pose
           </button>
@@ -212,7 +212,7 @@ export const StickRigDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose })
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2">
           {slider('x', 'Stage X', 40, snap.width - 40, 1)}
           {slider('gy', 'Ground Y', 100, snap.height - 20, 1)}
           {slider('lean', 'Torso Lean', -1.2, 1.2)}

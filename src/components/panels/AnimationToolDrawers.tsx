@@ -406,7 +406,7 @@ export const LoopTweenDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }
       widthClass="sm:w-[410px]"
       ignoreOutside={snap.pickingMode === 'loop'}
     >
-      <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800">
         <span className="font-mono-num">
           Region: {box.x},{box.y} ({box.w}×{box.h})
         </span>

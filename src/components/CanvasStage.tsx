@@ -20,6 +20,7 @@ import {
   MoveVertical,
   RotateCcw,
   RotateCw,
+  Scissors,
   SlidersHorizontal,
   Spline,
   StepForward,
@@ -76,6 +77,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const viewPopRef = useRef<HTMLDivElement>(null);
   const viewMenuRef = useRef<HTMLDivElement>(null);
   const contextBarRef = useRef<HTMLDivElement>(null);
+  const scrollBarRef = useRef<HTMLDivElement>(null);
   const zoomHudRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
@@ -219,7 +221,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       setMirrorPopOpen(false);
       setViewPopOpen(false);
     };
-    const barEl = contextBarRef.current;
+    const barEl = scrollBarRef.current;
     document.addEventListener('pointerdown', onDoc, true);
     document.addEventListener('keydown', onKey);
     window.addEventListener('resize', onClose);
@@ -284,11 +286,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       {/* Fixed-Height Single-Row Context & Object Property Bar — NEVER grows or shifts the canvas vertically */}
       <div
         ref={contextBarRef}
-        className="h-12 sm:h-10 px-2 sm:px-3 flex flex-nowrap items-center gap-1.5 bg-white/95 dark:bg-[#1c1e24]/95 border-b border-slate-200/80 dark:border-slate-800/80 text-xs shrink-0 select-none z-10 overflow-hidden"
+        className="h-10 px-2 sm:px-3 flex flex-nowrap items-center gap-1.5 bg-white/95 dark:bg-[#1c1e24]/95 border-b border-slate-200/80 dark:border-slate-800/80 text-xs shrink-0 select-none z-10 overflow-hidden"
       >
         <div
+          ref={scrollBarRef}
           data-wheel-scope="true"
-          className="flex-1 min-w-0 h-full flex flex-nowrap items-center gap-1 sm:gap-1.5 overflow-x-auto overflow-y-hidden no-scrollbar"
+          className={`flex-1 min-w-0 h-full flex flex-nowrap items-center gap-1 sm:gap-1.5 overflow-x-auto overflow-y-hidden ${hasDockedSelection ? 'studio-scroll' : 'no-scrollbar'}`}
         >
         {hasRigOverlay ? (
           <div className="flex items-center gap-1.5 shrink-0">
@@ -482,51 +485,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           </div>
         ) : hasDockedSelection && snap.selection ? (
           <div className="flex flex-nowrap items-center gap-1 sm:gap-1.5 shrink-0">
-            <span className="inline-flex items-center px-1.5 h-6 rounded bg-[#e8472f]/12 text-[#e8472f] text-[10px] font-bold uppercase tracking-wider shrink-0">
-              {snap.selection.isGroup
-                ? `${snap.selection.kidCount} items`
-                : snap.selection.hasText
-                  ? 'Text'
-                  : snap.selection.hasShape
-                    ? 'Shape'
-                    : 'Object'}
-            </span>
-            <button
-              type="button"
-              onClick={() => engine.deleteSelection()}
-              className="inline-flex items-center justify-center gap-1 h-9 sm:h-7 px-2.5 rounded-md text-xs font-semibold border border-rose-200 dark:border-rose-900/50 bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/50 cursor-pointer shrink-0"
-              title="Delete (Del)"
-              aria-label="Delete selected object"
-            >
-              <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span className="sm:hidden">Delete</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => engine.duplicateSelection()}
-              className="inline-flex items-center justify-center gap-1 h-9 sm:h-7 px-2.5 rounded-lg text-xs font-medium border border-transparent bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition whitespace-nowrap shrink-0"
-              title="Duplicate (Ctrl+D)"
-              aria-label="Duplicate selected object"
-            >
-              <Copy className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span className="sm:hidden">Copy</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => engine.commitFloat()}
-              className="inline-flex items-center gap-1 h-9 sm:h-7 px-2.5 rounded-md text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white cursor-pointer shrink-0"
-              title="Done placing (Enter)"
-            >
-              <Check className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span>Place</span>
-            </button>
-            <input
-              type="text"
-              value={snap.selection.objectName}
-              onChange={(e) => engine.setSelectionName(e.target.value)}
-              aria-label="Object name"
-              className="hidden sm:block w-24 h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-[#e8472f] shrink-0"
-            />
             {snap.selection.hasShape && snap.selection.shapeClosed ? (
               <div className="inline-flex items-center gap-1 h-7 px-1.5 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] shrink-0">
                 <button
@@ -638,7 +596,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <button
               type="button"
               onClick={() => engine.alignSelectionOrientation('horizontal')}
-              className={`${dockedBtn} hidden sm:inline-flex`}
+              className={dockedBtn}
               title="Make Horizontal"
             >
               <MoveHorizontal className="w-3.5 h-3.5" />
@@ -646,7 +604,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <button
               type="button"
               onClick={() => engine.alignSelectionOrientation('vertical')}
-              className={`${dockedBtn} hidden sm:inline-flex`}
+              className={dockedBtn}
               title="Make Vertical"
             >
               <MoveVertical className="w-3.5 h-3.5" />
@@ -671,7 +629,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               type="button"
               disabled={snap.selection.zCount <= 1 || snap.selection.zIndex <= 0}
               onClick={() => engine.reorderSelection('backward')}
-              className={`${dockedBtn} hidden sm:inline-flex disabled:opacity-35 disabled:pointer-events-none`}
+              className={`${dockedBtn} disabled:opacity-35 disabled:pointer-events-none`}
               title="Send Backward"
             >
               <ChevronDown className="w-3.5 h-3.5" />
@@ -680,7 +638,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               type="button"
               disabled={snap.selection.zCount <= 1 || snap.selection.zIndex >= snap.selection.zCount - 1}
               onClick={() => engine.reorderSelection('forward')}
-              className={`${dockedBtn} hidden sm:inline-flex disabled:opacity-35 disabled:pointer-events-none`}
+              className={`${dockedBtn} disabled:opacity-35 disabled:pointer-events-none`}
               title="Bring Forward"
             >
               <ChevronUp className="w-3.5 h-3.5" />
@@ -713,22 +671,40 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <button
               type="button"
               onClick={() => void engine.saveSelectionAsAsset()}
-              className={`${dockedBtn} hidden sm:inline-flex`}
+              className={dockedBtn}
               title="Save selection to My Assets library"
+              aria-label="Save to My Assets"
             >
               <Bookmark className="w-3.5 h-3.5 text-blue-500" />
             </button>
-            {onOpenInspectorProps && (
-              <button
-                type="button"
-                onClick={onOpenInspectorProps}
-                className={`${dockedBtn} ${inspectorOpen ? '' : 'ring-1 ring-[#e8472f]/40 text-[#e8472f]'}`}
-                title="Open full Object Properties & Tween panel"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Props</span>
-              </button>
-            )}
+            <div className="w-px h-4 bg-slate-200/80 dark:bg-white/10 shrink-0 mx-0.5" />
+            <button
+              type="button"
+              onClick={() => engine.cutSelection()}
+              className={dockedBtn}
+              title="Cut (Ctrl+X)"
+              aria-label="Cut selection"
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Cut</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.copySelection()}
+              className={dockedBtn}
+              title="Copy (Ctrl+C)"
+              aria-label="Copy selection"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Copy</span>
+            </button>
+            <input
+              type="text"
+              value={snap.selection.objectName}
+              onChange={(e) => engine.setSelectionName(e.target.value)}
+              aria-label="Object name"
+              className="hidden sm:block w-24 h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs font-medium text-slate-800 dark:text-slate-100 outline-none focus:border-[#e8472f] shrink-0"
+            />
           </div>
         ) : showBrushOpts ? (
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -917,8 +893,54 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
         </div>
 
-        {/* Stationary Right Controls: Mode & View Toggles (never wrap or push canvas) */}
+        {/* Stationary Right Controls: Always-visible Selection Actions when an object is selected, otherwise Mode & View Toggles */}
         <div className="flex flex-nowrap items-center gap-1 shrink-0 pl-1.5 border-l border-slate-200/70 dark:border-slate-800/80">
+        {hasDockedSelection && snap.selection && (
+          <>
+            <button
+              type="button"
+              onClick={() => engine.duplicateSelection()}
+              className={dockedBtn}
+              title="Duplicate (Ctrl+D)"
+              aria-label="Duplicate selection"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Dup</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.deleteSelection()}
+              className="inline-flex items-center justify-center gap-1 h-7 px-2 rounded-lg text-xs font-semibold border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/35 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/55 cursor-pointer transition whitespace-nowrap shrink-0"
+              title="Delete (Del)"
+              aria-label="Delete selection"
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Delete</span>
+            </button>
+            {onOpenInspectorProps && (
+              <button
+                type="button"
+                onClick={onOpenInspectorProps}
+                className={`${dockedBtn} ${inspectorOpen ? '' : 'ring-1 ring-[#e8472f]/40 text-[#e8472f]'}`}
+                title="Open Object Properties & Tween"
+                aria-label="Object Properties"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline">Props</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => engine.commitFloat()}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white cursor-pointer transition whitespace-nowrap shrink-0"
+              title="Done placing (Enter)"
+              aria-label="Done placing"
+            >
+              <Check className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Done</span>
+            </button>
+          </>
+        )}
         <button
           type="button"
           onClick={() => engine.toggleCheckerBg()}
@@ -928,7 +950,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               : 'Preview transparency with checkerboard (distinguishes white vs no fill)'
           }
           aria-label="Toggle transparency checkerboard preview"
-          className={`hidden sm:inline-flex items-center gap-1 h-7 px-1.5 rounded-lg border transition cursor-pointer shrink-0 ${
+          className={`${hasDockedSelection ? 'hidden lg:inline-flex' : 'hidden sm:inline-flex'} items-center gap-1 h-7 px-1.5 rounded-lg border transition cursor-pointer shrink-0 ${
             snap.paperBg === 'checker'
               ? 'border-[#e8472f]/60 bg-[#e8472f]/10 text-[#e8472f]'
               : 'border-transparent bg-slate-100/80 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-white/[0.11]'
@@ -941,7 +963,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           type="button"
           onClick={() => engine.setObjMode(!snap.objMode)}
           title="Objects mode keeps every stroke/shape individually movable & tweenable"
-          className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`${hasDockedSelection ? 'hidden xl:inline-flex' : 'inline-flex'} items-center gap-1 h-7 px-2 sm:px-2.5 rounded-lg text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 ${
             snap.objMode
               ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
               : 'bg-slate-100/80 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 border-transparent hover:bg-slate-200/80'
@@ -953,23 +975,23 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         </button>
 
         {/* Mobile (< md): Calm Stage View Popover for Mirror, Snap, Grid, Guides */}
-        <div ref={viewPopRef} className="relative md:hidden shrink-0">
+        <div ref={viewPopRef} className={`${hasDockedSelection ? 'hidden' : 'relative md:hidden'} shrink-0`}>
           <button
             type="button"
             onClick={() => {
               if (!viewPopOpen && viewPopRef.current) {
                 const r = viewPopRef.current.getBoundingClientRect();
-                const menuW = 200;
+                const menuW = 208;
                 setViewPos({
-                  top: Math.min(window.innerHeight - 210, Math.max(8, r.bottom + 6)),
+                  top: Math.min(window.innerHeight - 230, Math.max(8, r.bottom + 6)),
                   left: Math.min(window.innerWidth - menuW - 8, Math.max(8, r.right - menuW)),
                 });
               }
               setViewPopOpen((v) => !v);
             }}
-            title="Mirror, Snap, Grid & Guides"
+            title="Mirror, Snap, Grid, Guides & Transparency"
             className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-xs font-medium border cursor-pointer shrink-0 ${
-              snap.symmetryOn || snap.snapGuidesOn || snap.gridMode !== 'off' || snap.safeGuides
+              snap.symmetryOn || snap.snapGuidesOn || snap.gridMode !== 'off' || snap.safeGuides || snap.paperBg === 'checker'
                 ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-500/35'
                 : 'border-transparent bg-slate-100/80 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300'
             }`}
@@ -1031,6 +1053,18 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               >
                 <Frame className="w-3.5 h-3.5" />
                 <span>Guides</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => engine.toggleCheckerBg()}
+                className={`col-span-2 flex items-center gap-2 px-2.5 py-2 rounded-xl font-medium cursor-pointer ${
+                  snap.paperBg === 'checker'
+                    ? 'bg-[#e8472f]/12 text-[#e8472f]'
+                    : 'bg-slate-100/80 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <span className="w-4 h-4 rounded-sm border border-slate-400/70 canvas-checker block shrink-0" />
+                <span>Transparency Checker</span>
               </button>
               {snap.symmetryOn && (
                 <>
@@ -1201,8 +1235,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           <span className="hidden sm:inline">Guides</span>
         </button>
 
-        {/* Onion Skin + Settings Popover */}
-        <div ref={onionPopRef} className="relative flex items-center rounded-lg overflow-hidden shrink-0">
+        {/* Onion Skin + Settings Popover (hidden on < sm while selecting to keep tool controls usable) */}
+        <div ref={onionPopRef} className={`${hasDockedSelection ? 'hidden sm:flex' : 'flex'} relative items-center rounded-lg overflow-hidden shrink-0`}>
           <button
             type="button"
             onClick={() => engine.setOnion(!snap.onion)}
@@ -1345,51 +1379,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           <canvas ref={uiRef} className="absolute inset-0 w-full h-full pointer-events-none block z-[5]" />
         </div>
 
-        {/* Mobile selection action bar: always visible over the canvas when
-            an object is selected, no horizontal scrolling required. */}
-        {hasDockedSelection && (
-          <div className="sm:hidden absolute bottom-12 left-1/2 -translate-x-1/2 z-20 flex items-stretch gap-1 p-1 w-[calc(100%-0.75rem)] max-w-[22.75rem] rounded-2xl bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-white/10 shadow-2xl backdrop-blur-md select-none">
-            <button type="button" onClick={() => engine.deleteSelection()} aria-label="Delete selected object" className="flex flex-col items-center gap-0.5 flex-1 min-w-0 py-1.5 rounded-xl text-rose-600 dark:text-rose-400 active:bg-rose-50 dark:active:bg-rose-950/40 cursor-pointer">
-              <Trash2 className="w-5 h-5" /><span className="text-[10px] font-semibold">Delete</span>
-            </button>
-            <button type="button" onClick={() => engine.duplicateSelection()} aria-label="Duplicate selected object" className="flex flex-col items-center gap-0.5 flex-1 min-w-0 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
-              <Copy className="w-5 h-5" /><span className="text-[10px] font-semibold">Copy</span>
-            </button>
-            <button type="button" onClick={() => engine.flipSelection('h')} aria-label="Flip horizontally" className="flex flex-col items-center gap-0.5 flex-1 min-w-0 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
-              <FlipHorizontal2 className="w-5 h-5" /><span className="text-[10px] font-semibold">Flip</span>
-            </button>
-            <button type="button" onClick={() => engine.rotateSelectionBy(90)} aria-label="Rotate 90 degrees" className="flex flex-col items-center gap-0.5 flex-1 min-w-0 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
-              <RotateCw className="w-5 h-5" /><span className="text-[10px] font-semibold">Rotate</span>
-            </button>
-            {onOpenInspectorProps && (
-              <button type="button" onClick={onOpenInspectorProps} aria-label="Object properties" className="flex flex-col items-center gap-0.5 flex-1 min-w-0 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer">
-                <SlidersHorizontal className="w-5 h-5" /><span className="text-[10px] font-semibold">Props</span>
-              </button>
-            )}
-            <button type="button" onClick={() => engine.commitFloat()} aria-label="Place object" className="flex flex-col items-center gap-0.5 flex-1 min-w-0 py-1.5 rounded-xl bg-[#e8472f] text-white active:bg-[#d13b24] cursor-pointer">
-              <Check className="w-5 h-5" /><span className="text-[10px] font-semibold">Place</span>
-            </button>
-          </div>
-        )}
-
         {/* Bottom-left Stage Status & Zoom HUD */}
-        <div className="absolute bottom-2.5 left-2.5 z-10 h-8 flex items-center gap-0.5 sm:gap-1 px-2 sm:px-2.5 rounded-xl bg-white/92 dark:bg-[#191b22]/92 border border-slate-200/70 dark:border-white/10 shadow-lg backdrop-blur-md text-xs select-none max-w-[calc(100%-6.75rem)] sm:max-w-none">
+        <div className="absolute bottom-2.5 left-2 sm:left-2.5 z-10 h-8 flex items-center gap-0.5 sm:gap-1 px-1 sm:px-2.5 rounded-xl bg-white/92 dark:bg-[#191b22]/92 border border-slate-200/70 dark:border-white/10 shadow-lg backdrop-blur-md text-xs select-none max-w-[calc(100%-5.25rem)] sm:max-w-none overflow-hidden">
           <button
             type="button"
             onClick={() => engine.zoomStep(0.8)}
             title="Zoom out (Ctrl+-)"
-            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-slate-600 dark:text-slate-300 cursor-pointer"
+            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-slate-600 dark:text-slate-300 cursor-pointer shrink-0"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <span ref={zoomHudRef} className="font-mono-num text-[11px] font-semibold px-1 text-slate-700 dark:text-slate-200">
+          <span ref={zoomHudRef} className={`${snap.soloLayerIndex != null ? 'hidden sm:inline' : 'inline'} font-mono-num text-[11px] font-semibold px-0.5 sm:px-1 text-slate-700 dark:text-slate-200 shrink-0`}>
             {Math.round(snap.zoom * 100)}%
           </span>
           <button
             type="button"
             onClick={() => engine.zoomStep(1.25)}
             title="Zoom in (Ctrl+=)"
-            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-slate-600 dark:text-slate-300 cursor-pointer"
+            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-slate-600 dark:text-slate-300 cursor-pointer shrink-0"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
@@ -1397,14 +1404,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             type="button"
             onClick={() => engine.fitZoom(true)}
             title="Fit stage to viewport (Ctrl+0)"
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+            className="inline-flex items-center gap-1 px-1 sm:px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
           >
             <Maximize className="w-3 h-3" />
-            <span className="hidden xs:inline sm:inline">Fit</span>
+            <span className="hidden sm:inline">Fit</span>
           </button>
-          <div className="h-3.5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" />
-          <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            F {snap.frameIndex + 1}/{snap.frameCount}
+          <div className="h-3.5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" />
+          <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+            F{snap.frameIndex + 1}/{snap.frameCount}
             <span className="hidden sm:inline"> · {snap.memMb.toFixed(1)} MB</span>
           </span>
           {snap.soloLayerIndex != null && (
@@ -1412,7 +1419,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               type="button"
               onClick={() => engine.toggleLayerSolo(snap.soloLayerIndex!)}
               title="Layer Solo active — click to exit"
-              className="ml-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+              className="ml-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold cursor-pointer whitespace-nowrap shrink-0"
             >
               Solo
             </button>

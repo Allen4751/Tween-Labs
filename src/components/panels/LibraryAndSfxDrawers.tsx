@@ -101,7 +101,7 @@ export const AssetsDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) =
                   <button
                     type="button"
                     onClick={() => void engine.insertSavedAsset(a)}
-                    className="flex-1 h-7 px-2 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                    className="flex-1 h-8 px-2 rounded-md bg-[#e8472f] hover:bg-[#d13b24] text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>Insert</span>
@@ -110,7 +110,7 @@ export const AssetsDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) =
                     type="button"
                     onClick={() => void deleteSavedAsset(a.id).then(refresh)}
                     title="Delete asset"
-                    className="h-7 w-7 rounded-md border border-slate-200 dark:border-slate-700 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center justify-center cursor-pointer"
+                    className="h-8 w-8 rounded-md border border-slate-200 dark:border-slate-700 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center justify-center cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -159,7 +159,7 @@ export const SfxDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) => {
           {visible.map((sfx) => (
             <div
               key={sfx.id}
-              className="flex items-center justify-between gap-2 p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#141519]"
+              className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#141519]"
             >
               <div className="flex items-center gap-2 min-w-0">
                 <span className="w-8 h-8 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0">

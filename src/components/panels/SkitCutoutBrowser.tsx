@@ -178,11 +178,11 @@ export const SkitCutoutBrowser: React.FC<SkitCutoutBrowserProps> = ({ engine, sn
         )
       ) : (
         <div className="space-y-3">
-          <div className="flex items-center justify-between px-0.5 text-[11px] text-slate-500">
+          <div className="flex flex-wrap items-center justify-between gap-1 px-0.5 text-[11px] text-slate-500">
             <span>
               <strong className="text-slate-800 dark:text-slate-100">{activePack.name}</strong> · {activePack.role}
             </span>
-            <span>Click any cutout to drop on Frame {snap.frameIndex + 1}</span>
+            <span>Tap any cutout to drop on Frame {snap.frameIndex + 1}</span>
           </div>
 
           {SECTION_ORDER.map((kind) => {
@@ -193,7 +193,7 @@ export const SkitCutoutBrowser: React.FC<SkitCutoutBrowserProps> = ({ engine, sn
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-0.5">
                   {SECTION_TITLES[kind]} ({list.length})
                 </div>
-                <div className={`grid gap-2 ${kind === 'pose' ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-3'}`}>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {list.map((item) => renderCard(activePack.name, item))}
                 </div>
               </div>

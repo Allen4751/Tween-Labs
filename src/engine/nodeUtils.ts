@@ -534,25 +534,31 @@ function getNodeVisibleWorldPoints(n: SceneNode): {
     };
   };
 
-  for (let ly = 0; ly < rb.h; ly += step) {
-    let rowFirstX = -1;
-    let rowLastX = -1;
-    for (let lx = 0; lx < rb.w; lx += step) {
-      if (data[(ly * rb.w + lx) * 4 + 3] <= 20) continue;
-      if (rowFirstX === -1) rowFirstX = lx;
-      rowLastX = lx;
-      const wp = toWorld(lx, ly);
-      if (wp.x < minX) minX = wp.x;
-      if (wp.y < minY) minY = wp.y;
-      if (wp.x > maxX) maxX = wp.x;
-      if (wp.y > maxY) maxY = wp.y;
-      found = true;
+  const scan = (stride: number): void => {
+    for (let ly = 0; ly < rb.h; ly += stride) {
+      let rowFirstX = -1;
+      let rowLastX = -1;
+      for (let lx = 0; lx < rb.w; lx += stride) {
+        if (data[(ly * rb.w + lx) * 4 + 3] <= 20) continue;
+        if (rowFirstX === -1) rowFirstX = lx;
+        rowLastX = lx;
+        const wp = toWorld(lx, ly);
+        if (wp.x < minX) minX = wp.x;
+        if (wp.y < minY) minY = wp.y;
+        if (wp.x > maxX) maxX = wp.x;
+        if (wp.y > maxY) maxY = wp.y;
+        found = true;
+      }
+      if (rowFirstX !== -1) {
+        samplePts.push(toWorld(rowFirstX, ly));
+        if (rowLastX !== rowFirstX) samplePts.push(toWorld(rowLastX, ly));
+      }
     }
-    if (rowFirstX !== -1) {
-      samplePts.push(toWorld(rowFirstX, ly));
-      if (rowLastX !== rowFirstX) samplePts.push(toWorld(rowLastX, ly));
-    }
-  }
+  };
+
+  scan(step);
+  // Guarantee thin 1-2px strokes on large bitmaps aren't skipped by strided sampling
+  if (!found && step > 1) scan(1);
 
   if (!found) return null;
   return { minX, minY, maxX, maxY, samplePts };

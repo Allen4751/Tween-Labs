@@ -232,7 +232,7 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({ onClose 
       onClick={onClose}
     >
       <div
-        className="w-full max-w-4xl h-[92dvh] sm:h-[86vh] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden text-xs"
+        className="w-full max-w-4xl h-[92dvh] sm:h-[86dvh] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden text-xs"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header + Download Documentation Actions */}

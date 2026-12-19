@@ -51,11 +51,11 @@ export const DrawerFrame: React.FC<DrawerFrameProps> = ({
       <div
         ref={boxRef}
         data-wheel-scope="true"
-        className={`fixed inset-x-2 sm:inset-x-auto sm:right-3 md:right-[16.75rem] lg:right-[18.75rem] xl:right-[20.75rem] ${
+        className={`fixed inset-x-2 sm:inset-x-auto sm:right-3 group-data-[inspector=open]/app:md:right-[16.75rem] group-data-[inspector=open]/app:lg:right-[18.75rem] group-data-[inspector=open]/app:xl:right-[20.75rem] ${
           useSheet
-            ? 'top-[52px] sm:top-auto bottom-2 sm:bottom-[170px] md:bottom-[174px] max-h-[calc(100dvh-60px)] sm:max-h-[calc(100dvh-228px)]'
-            : 'bottom-[156px] sm:bottom-[170px] md:bottom-[174px] max-h-[calc(100dvh-168px)] sm:max-h-[calc(100dvh-228px)]'
-        } z-40 w-auto ${widthClass} max-w-[calc(100vw-1rem)] sm:max-w-[calc(100vw-4rem)] md:max-w-[calc(100vw-22.5rem)] lg:max-w-[calc(100vw-24.5rem)] xl:max-w-[calc(100vw-26.5rem)] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700/90 shadow-2xl overflow-hidden`}
+            ? 'top-[52px] sm:top-auto bottom-2 sm:bottom-[calc(var(--timeline-h,140px)+8px)] max-h-[calc(100dvh-60px)] sm:max-h-[calc(100dvh-var(--timeline-h,140px)-62px)]'
+            : 'bottom-[calc(var(--timeline-h,140px)+8px)] max-h-[calc(100dvh-var(--timeline-h,140px)-62px)]'
+        } z-40 w-auto ${widthClass} max-w-[calc(100vw-1rem)] sm:max-w-[calc(100vw-5.75rem)] group-data-[inspector=open]/app:md:max-w-[calc(100vw-22.5rem)] group-data-[inspector=open]/app:lg:max-w-[calc(100vw-24.5rem)] group-data-[inspector=open]/app:xl:max-w-[calc(100vw-26.5rem)] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700/90 shadow-2xl overflow-hidden`}
       >
         <div className="px-3.5 sm:px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0 gap-2 bg-slate-50/70 dark:bg-[#141519]/50">
           <div className="min-w-0">

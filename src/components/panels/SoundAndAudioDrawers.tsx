@@ -44,7 +44,7 @@ export const SoundDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) =>
           e.target.value = '';
         }}
       />
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
@@ -131,7 +131,7 @@ export const SoundDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose }) =>
         </label>
       </div>
 
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <button
           type="button"
           onClick={() => engine.toggleAudioScrub()}
@@ -241,7 +241,7 @@ export const MultiAudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose 
                       type="button"
                       onClick={() => engine.togglePreviewExtraAudio(tr.id)}
                       title={isPreviewing ? 'Stop preview' : 'Preview track'}
-                      className={`w-6 h-6 rounded-md inline-flex items-center justify-center shrink-0 cursor-pointer transition ${
+                      className={`w-8 h-8 rounded-md inline-flex items-center justify-center shrink-0 cursor-pointer transition ${
                         isPreviewing
                           ? 'bg-sky-500 text-white'
                           : 'bg-white dark:bg-[#22252d] border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
@@ -259,7 +259,7 @@ export const MultiAudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose 
                       type="button"
                       onClick={() => engine.toggleExtraAudioMute(tr.id)}
                       title={isMuted ? 'Unmute track' : 'Mute track'}
-                      className={`p-1 rounded cursor-pointer ${
+                      className={`p-1.5 rounded-md cursor-pointer ${
                         isMuted ? 'text-rose-500 bg-rose-500/10' : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/[0.08]'
                       }`}
                     >
@@ -269,7 +269,7 @@ export const MultiAudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose 
                       type="button"
                       onClick={() => engine.removeExtraAudio(tr.id)}
                       title="Remove track"
-                      className="p-1 text-rose-500 hover:bg-rose-500/10 rounded cursor-pointer"
+                      className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-md cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

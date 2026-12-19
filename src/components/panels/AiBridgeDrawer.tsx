@@ -66,9 +66,9 @@ const QUICK_GOALS: { label: string; scope: AiPromptScope; text: string }[] = [
     text: 'Design an animated bold title card with geometric accent bars and a smooth camera zoom-in',
   },
   {
-    label: 'Character Wave',
+    label: 'Stick Wave',
     scope: 'scene',
-    text: 'Place Maya on stage waving with an animated speech bubble saying "Welcome to Tween Studio!"',
+    text: 'Animate a stick figure waving hello with a speech bubble saying "Welcome to Tween Studio!"',
   },
   {
     label: 'Animate Current Frame',
@@ -555,7 +555,7 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
       <button
         type="button"
         onClick={() => setTab(id)}
-        className={`flex-1 h-8 px-2 rounded-lg text-[11px] sm:text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+        className={`flex-1 shrink-0 h-8 px-2.5 rounded-lg text-[11px] sm:text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
           active
             ? 'bg-[#e8472f] text-white shadow-sm'
             : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#2a2e38]'
@@ -609,7 +609,7 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
         aria-modal="true"
         aria-label="AI Studio Bridge"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl lg:max-w-3xl h-[min(780px,92dvh)] sm:h-[min(780px,88vh)] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden text-xs"
+        className="w-full max-w-2xl lg:max-w-3xl h-[min(780px,92dvh)] sm:h-[min(780px,88dvh)] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden text-xs"
       >
         {/* Modal Header */}
         <div className="px-3.5 sm:px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0 bg-slate-50/70 dark:bg-[#141519]/60">
@@ -636,7 +636,7 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
 
         {/* Slim Tab Switcher */}
         <div className="px-3.5 sm:px-5 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-[#141519]/40 shrink-0">
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#141519] border border-slate-200 dark:border-slate-800">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 overflow-x-auto studio-scroll">
             {tabBtn('animate', '1-Click Animate', 'Animate')}
             {tabBtn('skit', 'Audio Skit Sync', 'Skit Sync')}
             {tabBtn('critic', 'Critic & Colors', 'Critic')}
@@ -1211,7 +1211,7 @@ export const AiBridgeDrawer: React.FC<AiBridgeDrawerProps> = ({ engine, snap, on
                   rows={3}
                   placeholder={
                     multiSpeaker
-                      ? 'Maya: Ready for adventure?\nAlex: Always! Let us roll.'
+                      ? 'Sam: Ready for adventure?\nAlex: Always! Let us roll.'
                       : 'Enter character dialogue or narration…'
                   }
                   className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1c1e24] text-xs outline-none focus:border-[#e8472f]"

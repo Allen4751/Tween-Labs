@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -61,7 +61,6 @@ export type ActiveDrawer =
   | 'camera'
   | 'loop'
   | 'templates'
-  | 'character'
   | 'rig'
   | 'script'
   | 'ai'
@@ -90,6 +89,18 @@ type TimelineRenderItem =
   | { kind: 'frame'; frameIdx: number; slotX: number; slotW: number; group: FrameGroup | null; isGroupStart: boolean; isGroupEnd: boolean }
   | { kind: 'collapsed-group'; group: FrameGroup; frameIndices: number[]; slotX: number; slotW: number };
 
+let thumbScratchCanvas: HTMLCanvasElement | null = null;
+function getThumbScratchCanvas(width: number, height: number): HTMLCanvasElement {
+  if (!thumbScratchCanvas) {
+    thumbScratchCanvas = document.createElement('canvas');
+  }
+  if (thumbScratchCanvas.width !== width || thumbScratchCanvas.height !== height) {
+    thumbScratchCanvas.width = width;
+    thumbScratchCanvas.height = height;
+  }
+  return thumbScratchCanvas;
+}
+
 const FrameThumb: React.FC<{
   engine: StudioEngine;
   frame: FrameData;
@@ -117,9 +128,7 @@ const FrameThumb: React.FC<{
       g.fillStyle = engine.paperBg === 'slate' ? '#1e2430' : engine.paperBg === 'cream' ? '#faf3e3' : '#ffffff';
       g.fillRect(0, 0, cv.width, cv.height);
     }
-    const tmp = document.createElement('canvas');
-    tmp.width = width;
-    tmp.height = height;
+    const tmp = getThumbScratchCanvas(width, height);
     engine.drawFrame(frame, index, tmp, false);
     g.drawImage(tmp, 0, 0, cv.width, cv.height);
   }, [engine, frame, index, width, height, tickKey]);
@@ -165,10 +174,34 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   } | null>(null);
 
   const [frameMenuOpen, setFrameMenuOpen] = useState(false);
+  const [frameMenuPos, setFrameMenuPos] = useState<{ bottom: number; right: number }>({ bottom: 180, right: 8 });
   const [row3Menu, setRow3Menu] = useState<'audio' | 'fx' | 'cast' | null>(null);
+  const [row3MenuPos, setRow3MenuPos] = useState<{ bottom: number; left: number }>({ bottom: 48, left: 8 });
+  const [framePopupCoords, setFramePopupCoords] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
+  const [groupPopupCoords, setGroupPopupCoords] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
   const [bulkHold, setBulkHold] = useState(2);
   const [showXSheet, setShowXSheet] = useState(false);
-  const [colWidthIdx, setColWidthIdx] = useState(2); // 96px default
+  const [classicView, setClassicView] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('tw-timeline-classic') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleClassicView = () => {
+    setClassicView((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('tw-timeline-classic', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+  const [colWidthIdx, setColWidthIdx] = useState(() =>
+    typeof window !== 'undefined' && window.innerWidth < 640 ? 1 : 2
+  ); // 80px on phones, 96px on larger screens
   const [dragHandle, setDragHandle] = useState<'start' | 'end' | null>(null);
   const waveScrubbingRef = useRef(false);
 
@@ -478,6 +511,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     snap.playbackRange,
     snap.fps,
     snap.memMb,
+    classicView,
   ]);
 
   // Outside click / Escape dismissal for Frame Popup & Group Popup
@@ -521,13 +555,46 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         setRow3Menu(null);
       }
     };
+    const onResize = () => {
+      setFrameMenuOpen(false);
+      setRow3Menu(null);
+    };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onResize);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
     };
   }, [frameMenuOpen, row3Menu]);
+
+  // Measure actual Frame / Group popup dimensions so they stay cleanly inside short & narrow viewports
+  useLayoutEffect(() => {
+    if (!framePopup || !framePopupRef.current) return;
+    const rect = framePopupRef.current.getBoundingClientRect();
+    const pad = 8;
+    const left = Math.min(Math.max(pad, framePopup.x), Math.max(pad, window.innerWidth - rect.width - pad));
+    const aboveTop = framePopup.y - rect.height - 8;
+    const top = Math.min(
+      Math.max(pad, aboveTop),
+      Math.max(pad, window.innerHeight - rect.height - pad),
+    );
+    setFramePopupCoords({ left, top });
+  }, [framePopup, frameDurSubOpen]);
+
+  useLayoutEffect(() => {
+    if (!groupPopup || !groupPopupRef.current) return;
+    const rect = groupPopupRef.current.getBoundingClientRect();
+    const pad = 8;
+    const left = Math.min(Math.max(pad, groupPopup.x), Math.max(pad, window.innerWidth - rect.width - pad));
+    const aboveTop = groupPopup.y - rect.height - 8;
+    const top = Math.min(
+      Math.max(pad, aboveTop),
+      Math.max(pad, window.innerHeight - rect.height - pad),
+    );
+    setGroupPopupCoords({ left, top });
+  }, [groupPopup, groupSubView]);
 
   // Real-time window dragging for Start / End playback range lines
   useEffect(() => {
@@ -642,6 +709,26 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     onToggleDrawer(next);
   };
 
+  const openRow3Popover = (id: 'audio' | 'fx' | 'cast', el: HTMLElement, estWidth: number) => {
+    setFrameMenuOpen(false);
+    if (row3Menu === id) {
+      setRow3Menu(null);
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    const pad = 8;
+    const clampedW = Math.min(estWidth, window.innerWidth - pad * 2);
+    const left =
+      id === 'cast'
+        ? Math.max(pad, Math.min(window.innerWidth - clampedW - pad, r.right - clampedW))
+        : Math.max(pad, Math.min(window.innerWidth - clampedW - pad, r.left));
+    setRow3MenuPos({
+      bottom: Math.max(pad, window.innerHeight - r.top + 8),
+      left,
+    });
+    setRow3Menu(id);
+  };
+
   const openFramePopupAt = (index: number, x: number, y: number) => {
     const f = engine.frames[index];
     const hold = f?.hold || 1;
@@ -649,6 +736,10 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     setFrameDurSubOpen(false);
     setFrameDurUnit('frames');
     setFrameDurDraft(String(hold));
+    setFramePopupCoords({
+      left: Math.min(Math.max(8, x), Math.max(8, window.innerWidth - 276)),
+      top: Math.max(8, y - 300),
+    });
     setFramePopup({ index, x, y });
   };
 
@@ -660,6 +751,10 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     setGroupRenameDraft(group.name);
     setGroupDurUnit('frames');
     setGroupDurDraft(String(totalTicks));
+    setGroupPopupCoords({
+      left: Math.min(Math.max(8, x), Math.max(8, window.innerWidth - 292)),
+      top: Math.max(8, y - 340),
+    });
     setGroupPopup({ groupId: group.id, x, y });
   };
 
@@ -718,11 +813,12 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
 
   const audioDrawerActive = activeDrawer === 'sound' || activeDrawer === 'sfx' || activeDrawer === 'multiaud' || activeDrawer === 'lipsync';
   const fxDrawerActive = activeDrawer === 'fx' || activeDrawer === 'camera' || activeDrawer === 'loop' || activeDrawer === 'templates' || activeDrawer === 'assets';
-  const castDrawerActive = activeDrawer === 'character' || activeDrawer === 'rig' || activeDrawer === 'script';
+  const castDrawerActive = activeDrawer === 'rig' || activeDrawer === 'script';
 
   const atFirst = snap.frameIndex <= 0;
   const atLast = snap.frameIndex >= snap.frameCount - 1;
   const hasAnyAudio = snap.hasAudio || snap.extraTracks.length > 0;
+  const showWaveformTrack = hasAnyAudio || classicView;
   const anySelectedGrouped = snap.selectedFrameIndices.some((idx) => !!engine.frames[idx]?.groupId);
 
   const activeGroupPopupData = groupPopup ? snap.frameGroups.find((g) => g.id === groupPopup.groupId) || null : null;
@@ -733,13 +829,14 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   return (
     <footer className="bg-white/95 dark:bg-[#191b22]/95 border-t border-slate-200/70 dark:border-white/[0.06] shrink-0 select-none safe-bottom">
       {/* Row 1: Transport & Frame Controls */}
-      <div className="px-2 sm:px-2.5 py-1.5 flex flex-wrap items-center gap-1.5 border-b border-slate-200/60 dark:border-white/[0.05] text-xs">
+      <div className="px-2 sm:px-2.5 py-1.5 flex items-center gap-1 sm:gap-1.5 border-b border-slate-200/60 dark:border-white/[0.05] text-xs">
+        <div className="flex-1 min-w-0 flex items-center gap-1 sm:gap-1.5 overflow-x-auto sm:overflow-visible sm:flex-wrap studio-scroll">
         <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100/85 dark:bg-white/[0.06] shrink-0">
           <button
             type="button"
             disabled={atFirst}
             onClick={() => engine.jumpToFirstFrame()}
-            className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors ${
+            className={`hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors ${
               atFirst
                 ? 'text-slate-400 dark:text-slate-500 opacity-35 pointer-events-none cursor-default'
                 : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/10 active:scale-95 cursor-pointer'
@@ -776,7 +873,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             }`}
           >
             {snap.playing ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 fill-current" />}
-            <span>{snap.playing ? 'Stop' : 'Play'}</span>
+            <span className="hidden sm:inline">{snap.playing ? 'Stop' : 'Play'}</span>
           </button>
 
           <button
@@ -798,7 +895,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             type="button"
             disabled={atLast}
             onClick={() => engine.jumpToLastFrame()}
-            className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors ${
+            className={`hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors ${
               atLast
                 ? 'text-slate-400 dark:text-slate-500 opacity-35 pointer-events-none cursor-default'
                 : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/10 active:scale-95 cursor-pointer'
@@ -864,23 +961,25 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           )}
         </div>
 
-        {/* Waveform Style Switcher */}
-        <div className="hidden sm:flex items-center gap-1 bg-slate-100/85 dark:bg-white/[0.06] p-0.5 rounded-lg shrink-0" title="Timeline waveform display style">
-          {WAVE_STYLES.map((ws) => (
-            <button
-              key={ws.id}
-              type="button"
-              onClick={() => engine.setWaveformStyle(ws.id)}
-              className={`px-1.5 h-6 rounded-md text-[10px] font-semibold cursor-pointer transition ${
-                snap.waveformStyle === ws.id
-                  ? 'bg-white dark:bg-[#252832] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
-            >
-              {ws.label}
-            </button>
-          ))}
-        </div>
+        {/* Waveform Style Switcher (shown only when audio is loaded or Classic View is active) */}
+        {showWaveformTrack && (
+          <div className="hidden sm:flex items-center gap-1 bg-slate-100/85 dark:bg-white/[0.06] p-0.5 rounded-lg shrink-0" title="Timeline waveform display style">
+            {WAVE_STYLES.map((ws) => (
+              <button
+                key={ws.id}
+                type="button"
+                onClick={() => engine.setWaveformStyle(ws.id)}
+                className={`px-1.5 h-6 rounded-md text-[10px] font-semibold cursor-pointer transition ${
+                  snap.waveformStyle === ws.id
+                    ? 'bg-white dark:bg-[#252832] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                {ws.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Timeline Zoom */}
         <div className="hidden md:flex items-center gap-0.5 bg-slate-100/85 dark:bg-white/[0.06] px-1 h-7 rounded-lg shrink-0" title="Zoom timeline columns">
@@ -922,12 +1021,108 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           <span className="hidden sm:inline">Frame</span>
         </button>
 
-        {/* Mobile/Tablet (< lg): Compact Timing & Frame Actions Popover */}
-        <div ref={frameMenuRef} className="relative lg:hidden ml-auto">
+        {/* Desktop (lg+): Inline Controls */}
+        <div className="hidden lg:flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => engine.togglePauseSession()}
+            title="Pause / Resume at current frame"
+            className={`${btnCls} ${snap.sessionPaused ? 'ring-2 ring-amber-500 text-amber-600 dark:text-amber-300' : ''}`}
+          >
+            <Pause className="w-3.5 h-3.5" />
+            <span>{snap.sessionPaused ? 'Resume' : 'Pause'}</span>
+          </button>
+
+          <div
+            className="flex items-center gap-1 bg-slate-100/85 dark:bg-white/[0.06] px-2 h-7 rounded-lg"
+            title="Frame hold duration (ticks)"
+          >
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">Hold</span>
+            <button type="button" onClick={() => engine.setFrameHold(snap.frameHold - 1)} className="px-1 font-bold hover:text-[#e8472f] cursor-pointer">
+              -
+            </button>
+            <span className="font-mono-num font-semibold w-5 text-center text-slate-900 dark:text-white">×{snap.frameHold}</span>
+            <button type="button" onClick={() => engine.setFrameHold(snap.frameHold + 1)} className="px-1 font-bold hover:text-[#e8472f] cursor-pointer">
+              +
+            </button>
+          </div>
+
+          <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400 px-1">
+            {snap.totalDurationSec.toFixed(1)}s
+          </span>
+
+          <div className="h-4 w-px bg-slate-200/80 dark:bg-white/[0.08] mx-0.5" />
+
+          <button type="button" onClick={() => engine.dupFrame()} className={btnCls} title="Duplicate current frame">
+            <CopyPlus className="w-3.5 h-3.5" />
+            <span>Dup</span>
+          </button>
+          <button
+            type="button"
+            disabled={snap.frameIndex <= 0}
+            onClick={() => engine.moveFrame(-1)}
+            className={btnCls}
+            title="Reorder: swap current frame one slot left"
+            aria-label="Move frame left"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={snap.frameIndex >= snap.frameCount - 1}
+            onClick={() => engine.moveFrame(1)}
+            className={btnCls}
+            title="Reorder: swap current frame one slot right"
+            aria-label="Move frame right"
+          >
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+          <button type="button" onClick={() => engine.deleteFrame()} className={btnCls} title="Delete current frame">
+            <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+          </button>
+          <button
+            type="button"
+            onClick={() => engine.setFrameSelectMode(!snap.frameSelectMode)}
+            className={`${btnCls} ${snap.frameSelectMode ? 'ring-2 ring-[#e8472f] text-[#e8472f]' : ''}`}
+            title="Multi-select frames for bulk actions"
+          >
+            <CheckSquare className="w-3.5 h-3.5" />
+            <span>Select</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowXSheet((v) => !v)}
+            className={`${btnCls} ${showXSheet ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300' : ''}`}
+            title="Toggle Multi-Track Layer Exposure Matrix"
+          >
+            <Table2 className="w-3.5 h-3.5" />
+            <span>Tracks View</span>
+          </button>
+          <button
+            type="button"
+            onClick={toggleClassicView}
+            className={`${btnCls} ${showWaveformTrack ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300' : ''}`}
+            title="Classic View — always show audio waveform lane under frames (FlipaClip-style)"
+          >
+            <AudioWaveform className="w-3.5 h-3.5" />
+            <span>Classic</span>
+          </button>
+        </div>
+        </div>
+
+        {/* Mobile/Tablet (< lg): Stationary Timing & Frame Actions Popover */}
+        <div ref={frameMenuRef} className="relative lg:hidden shrink-0">
           <button
             type="button"
             onClick={() => {
               setRow3Menu(null);
+              if (!frameMenuOpen && frameMenuRef.current) {
+                const r = frameMenuRef.current.getBoundingClientRect();
+                setFrameMenuPos({
+                  bottom: Math.max(8, window.innerHeight - r.top + 8),
+                  right: Math.max(8, window.innerWidth - r.right),
+                });
+              }
               setFrameMenuOpen((v) => !v);
             }}
             className={`${btnCls} ${
@@ -935,7 +1130,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                 ? 'bg-[#e8472f]/12 text-[#e8472f] dark:text-[#ff7863]'
                 : ''
             }`}
-            title="Timing, waveform style & frame actions"
+            title="Timing, zoom, waveform style & frame actions"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
             <span className="text-[11px] font-semibold">Frames</span>
@@ -945,10 +1140,11 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           {frameMenuOpen && (
             <div
               data-wheel-scope="true"
-              className="absolute right-0 bottom-full mb-2 w-72 max-w-[calc(100vw-16px)] max-h-[65dvh] overflow-y-auto studio-scroll p-2.5 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl z-50 space-y-2.5"
+              style={{ bottom: frameMenuPos.bottom, right: frameMenuPos.right }}
+              className="fixed w-72 max-w-[calc(100vw-16px)] max-h-[65dvh] overflow-y-auto studio-scroll p-2.5 rounded-2xl bg-white/98 dark:bg-[#1c1e24]/98 backdrop-blur-md border border-slate-200 dark:border-white/10 shadow-2xl z-50 space-y-2.5"
             >
               <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                <span>Playback & Timing</span>
+                <span>Playback &amp; Timing</span>
                 <span className="font-mono-num text-slate-600 dark:text-slate-300">
                   {snap.totalDurationSec.toFixed(1)}s · {snap.frameCount}f
                 </span>
@@ -985,21 +1181,65 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                   </button>
                 </div>
 
-                <div className="flex items-center gap-1 bg-slate-100/85 dark:bg-white/[0.06] p-0.5 rounded-lg">
-                  {WAVE_STYLES.map((ws) => (
-                    <button
-                      key={ws.id}
-                      type="button"
-                      onClick={() => engine.setWaveformStyle(ws.id)}
-                      className={`px-1.5 h-7 rounded-md text-[10px] font-semibold cursor-pointer ${
-                        snap.waveformStyle === ws.id ? 'bg-white dark:bg-[#252832] text-slate-900 dark:text-white shadow-xs' : 'text-slate-500'
-                      }`}
-                    >
-                      {ws.label}
-                    </button>
-                  ))}
+                <div className="flex items-center gap-0.5 bg-slate-100/85 dark:bg-white/[0.06] px-1 h-8 rounded-lg shrink-0" title="Zoom timeline frames">
+                  <button
+                    type="button"
+                    disabled={colWidthIdx <= 0}
+                    onClick={() => setColWidthIdx((idx) => Math.max(0, idx - 1))}
+                    aria-label="Zoom out timeline"
+                    className="p-1.5 rounded hover:text-[#e8472f] disabled:opacity-35 cursor-pointer"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-[10px] font-mono-num text-slate-500 w-7 text-center">{colW}px</span>
+                  <button
+                    type="button"
+                    disabled={colWidthIdx >= COL_WIDTHS.length - 1}
+                    onClick={() => setColWidthIdx((idx) => Math.min(COL_WIDTHS.length - 1, idx + 1))}
+                    aria-label="Zoom in timeline"
+                    className="p-1.5 rounded hover:text-[#e8472f] disabled:opacity-35 cursor-pointer"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
+
+              {showWaveformTrack && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500">Waveform</span>
+                  <div className="flex items-center gap-1 bg-slate-100/85 dark:bg-white/[0.06] p-0.5 rounded-lg">
+                    {WAVE_STYLES.map((ws) => (
+                      <button
+                        key={ws.id}
+                        type="button"
+                        onClick={() => engine.setWaveformStyle(ws.id)}
+                        className={`px-2 h-7 rounded-md text-[10px] font-semibold cursor-pointer ${
+                          snap.waveformStyle === ws.id ? 'bg-white dark:bg-[#252832] text-slate-900 dark:text-white shadow-xs' : 'text-slate-500'
+                        }`}
+                      >
+                        {ws.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  toggleClassicView();
+                  setFrameMenuOpen(false);
+                }}
+                className={`${btnCls} w-full justify-between h-9 ${
+                  classicView ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300' : ''
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <AudioWaveform className="w-3.5 h-3.5" />
+                  <span>Classic View (Audio Track)</span>
+                </span>
+                <span className="text-[10px] font-semibold">{classicView || hasAnyAudio ? 'On' : 'Off'}</span>
+              </button>
 
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 pt-1">
                 Frame Actions
@@ -1083,168 +1323,89 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             </div>
           )}
         </div>
+      </div>
 
-        {/* Desktop (lg+): Inline Controls */}
-        <div className="hidden lg:flex items-center gap-1.5 flex-wrap">
-          <button
-            type="button"
-            onClick={() => engine.togglePauseSession()}
-            title="Pause / Resume at current frame"
-            className={`${btnCls} ${snap.sessionPaused ? 'ring-2 ring-amber-500 text-amber-600 dark:text-amber-300' : ''}`}
-          >
-            <Pause className="w-3.5 h-3.5" />
-            <span>{snap.sessionPaused ? 'Resume' : 'Pause'}</span>
-          </button>
-
-          <div
-            className="flex items-center gap-1 bg-slate-100/85 dark:bg-white/[0.06] px-2 h-7 rounded-lg"
-            title="Frame hold duration (ticks)"
-          >
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">Hold</span>
-            <button type="button" onClick={() => engine.setFrameHold(snap.frameHold - 1)} className="px-1 font-bold hover:text-[#e8472f] cursor-pointer">
-              -
-            </button>
-            <span className="font-mono-num font-semibold w-5 text-center text-slate-900 dark:text-white">×{snap.frameHold}</span>
-            <button type="button" onClick={() => engine.setFrameHold(snap.frameHold + 1)} className="px-1 font-bold hover:text-[#e8472f] cursor-pointer">
-              +
-            </button>
-          </div>
-
-          <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400 px-1">
-            {snap.totalDurationSec.toFixed(1)}s
+      {/* Bulk Bar (dedicated row so it never disrupts Row 1 scrolling) */}
+      {(snap.frameSelectMode || snap.selectedFramesCount > 0) && (
+        <div className="px-2 sm:px-2.5 py-1 border-b border-amber-500/20 bg-amber-500/[0.08] flex flex-wrap items-center gap-1 text-xs">
+          <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 whitespace-nowrap shrink-0 mr-0.5">
+            {snap.selectedFramesCount} selected
           </span>
-
-          <div className="h-4 w-px bg-slate-200/80 dark:bg-white/[0.08] mx-0.5" />
-
-          <button type="button" onClick={() => engine.dupFrame()} className={btnCls} title="Duplicate current frame">
-            <CopyPlus className="w-3.5 h-3.5" />
-            <span>Dup</span>
+          <button type="button" onClick={() => engine.selectAllFrames()} className="text-[11px] underline px-1 cursor-pointer whitespace-nowrap shrink-0">
+            All
+          </button>
+          <input
+            type="number"
+            min={1}
+            max={24}
+            value={bulkHold}
+            onChange={(e) => setBulkHold(Math.max(1, Number(e.target.value)))}
+            aria-label="Bulk hold duration"
+            className="w-10 h-6 px-1 rounded border border-amber-400/50 bg-white dark:bg-[#141519] text-[11px] font-mono-num text-center"
+          />
+          <button
+            type="button"
+            onClick={() => engine.setSelectedFramesHold(bulkHold)}
+            className="px-2 h-6 rounded bg-amber-600 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Hold
           </button>
           <button
             type="button"
-            disabled={snap.frameIndex <= 0}
-            onClick={() => engine.moveFrame(-1)}
-            className={btnCls}
-            title="Reorder: swap current frame one slot left"
-            aria-label="Move frame left"
+            disabled={snap.selectedFramesCount < 2}
+            onClick={() => engine.groupSelectedFrames()}
+            title="Group selected frames into a loop bracket"
+            className="inline-flex items-center gap-1 px-2 h-6 rounded bg-cyan-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
+            <Repeat2 className="w-3 h-3" />
+            <span>Group</span>
+          </button>
+          {anySelectedGrouped && (
+            <button
+              type="button"
+              onClick={() => engine.ungroupSelectedFrames()}
+              title="Ungroup selected frames"
+              className="inline-flex items-center gap-1 px-2 h-6 rounded bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Ungroup className="w-3 h-3" />
+              <span>Ungroup</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={snap.selectedFramesCount < 1}
+            onClick={() => engine.duplicateSelectedFrames()}
+            title="Duplicate selected frames in sequence"
+            className="px-2 h-6 rounded bg-blue-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Dup
           </button>
           <button
             type="button"
-            disabled={snap.frameIndex >= snap.frameCount - 1}
-            onClick={() => engine.moveFrame(1)}
-            className={btnCls}
-            title="Reorder: swap current frame one slot right"
-            aria-label="Move frame right"
+            disabled={snap.selectedFramesCount < 2}
+            onClick={() => engine.reverseSelectedFrames()}
+            title="Reverse order of selected frames"
+            className="px-2 h-6 rounded bg-indigo-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
           >
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" onClick={() => engine.deleteFrame()} className={btnCls} title="Delete current frame">
-            <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+            Reverse
           </button>
           <button
             type="button"
-            onClick={() => engine.setFrameSelectMode(!snap.frameSelectMode)}
-            className={`${btnCls} ${snap.frameSelectMode ? 'ring-2 ring-[#e8472f] text-[#e8472f]' : ''}`}
-            title="Multi-select frames for bulk actions"
+            disabled={snap.selectedFramesCount < 1}
+            onClick={() => engine.deleteSelectedFrames()}
+            className="px-2 h-6 rounded bg-rose-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
           >
-            <CheckSquare className="w-3.5 h-3.5" />
-            <span>Select</span>
+            Delete
           </button>
           <button
             type="button"
-            onClick={() => setShowXSheet((v) => !v)}
-            className={`${btnCls} ${showXSheet ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300' : ''}`}
-            title="Toggle Multi-Track Layer Exposure Matrix"
+            onClick={() => engine.setFrameSelectMode(false)}
+            className="px-2 h-6 rounded bg-white/80 dark:bg-white/10 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Table2 className="w-3.5 h-3.5" />
-            <span>Tracks View</span>
+            Done
           </button>
         </div>
-
-        {/* Bulk Bar */}
-        {(snap.frameSelectMode || snap.selectedFramesCount > 0) && (
-          <div className="flex flex-wrap items-center gap-1 ml-1 px-2 py-0.5 rounded-lg bg-amber-500/10 border border-amber-500/25 max-w-full">
-            <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 whitespace-nowrap shrink-0">
-              {snap.selectedFramesCount} selected
-            </span>
-            <button type="button" onClick={() => engine.selectAllFrames()} className="text-[11px] underline px-1 cursor-pointer whitespace-nowrap shrink-0">
-              All
-            </button>
-            <input
-              type="number"
-              min={1}
-              max={24}
-              value={bulkHold}
-              onChange={(e) => setBulkHold(Math.max(1, Number(e.target.value)))}
-              aria-label="Bulk hold duration"
-              className="w-10 h-5 px-1 rounded border border-amber-400/50 bg-white dark:bg-[#141519] text-[11px] font-mono-num text-center"
-            />
-            <button
-              type="button"
-              onClick={() => engine.setSelectedFramesHold(bulkHold)}
-              className="px-1.5 py-0.5 rounded bg-amber-600 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Hold
-            </button>
-            <button
-              type="button"
-              disabled={snap.selectedFramesCount < 2}
-              onClick={() => engine.groupSelectedFrames()}
-              title="Group selected frames into a loop bracket"
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Repeat2 className="w-3 h-3" />
-              <span>Group</span>
-            </button>
-            {anySelectedGrouped && (
-              <button
-                type="button"
-                onClick={() => engine.ungroupSelectedFrames()}
-                title="Ungroup selected frames"
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Ungroup className="w-3 h-3" />
-                <span>Ungroup</span>
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={snap.selectedFramesCount < 1}
-              onClick={() => engine.duplicateSelectedFrames()}
-              title="Duplicate selected frames in sequence"
-              className="px-1.5 py-0.5 rounded bg-blue-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Dup
-            </button>
-            <button
-              type="button"
-              disabled={snap.selectedFramesCount < 2}
-              onClick={() => engine.reverseSelectedFrames()}
-              title="Reverse order of selected frames"
-              className="px-1.5 py-0.5 rounded bg-indigo-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Reverse
-            </button>
-            <button
-              type="button"
-              disabled={snap.selectedFramesCount < 1}
-              onClick={() => engine.deleteSelectedFrames()}
-              className="px-1.5 py-0.5 rounded bg-rose-600 disabled:opacity-40 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Delete
-            </button>
-            <button
-              type="button"
-              onClick={() => engine.setFrameSelectMode(false)}
-              className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-white/10 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Done
-            </button>
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Add-Frame Drag Mode Banner (shown cleanly after clicking "Add frame") */}
       {snap.addFrameDragMode && (
@@ -1339,7 +1500,9 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           <div
             ref={trackWrapRef}
             style={{ width: trackW }}
-            className={`relative shrink-0 pb-1 ${timelineLayout.groupRects.length > 0 ? 'pt-6' : 'pt-2.5'}`}
+            className={`relative shrink-0 pb-1 ${
+              timelineLayout.groupRects.length > 0 ? (range ? 'pt-9' : 'pt-6') : range ? 'pt-5' : 'pt-2.5'
+            }`}
           >
             {/* Group Indicator Brackets & Clickable Loop Headers */}
             {timelineLayout.groupRects.map((gr) => {
@@ -1348,7 +1511,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                 <div
                   key={g.id}
                   style={{ left: Math.max(0, gr.x - 2), width: gr.w + 4 }}
-                  className={`pointer-events-none absolute top-0.5 h-[78px] rounded-xl border-2 transition ${
+                  className={`pointer-events-none absolute ${range ? 'top-3.5' : 'top-0.5'} h-[80px] rounded-xl border-2 transition ${
                     g.hidden
                       ? 'border-slate-400/60 bg-slate-400/10 opacity-75'
                       : 'border-cyan-500/80 bg-cyan-500/[0.07]'
@@ -1561,43 +1724,45 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
               })}
             </div>
 
-            {/* Frame-Aligned Audio Waveform Track */}
-            <div
-              className="mt-1.5 relative z-10 rounded-lg overflow-hidden bg-slate-100/90 dark:bg-[#101217] border border-slate-200/70 dark:border-white/[0.06]"
-              style={{ width: trackW, height: WAVE_ROW_HEIGHT }}
-            >
-              <canvas
-                ref={timelineWaveRef}
+            {/* Frame-Aligned Audio Waveform Track (shown only when audio exists or Classic View is enabled) */}
+            {showWaveformTrack && (
+              <div
+                className="mt-1.5 relative z-10 rounded-lg overflow-hidden bg-slate-100/90 dark:bg-[#101217] border border-slate-200/70 dark:border-white/[0.06]"
                 style={{ width: trackW, height: WAVE_ROW_HEIGHT }}
-                onPointerDown={(e) => {
-                  if (e.button !== 0) return;
-                  waveScrubbingRef.current = true;
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  scrubTimelineAtPointer(e.clientX);
-                }}
-                onPointerMove={(e) => {
-                  if (!waveScrubbingRef.current) return;
-                  scrubTimelineAtPointer(e.clientX);
-                }}
-                onPointerUp={() => {
-                  waveScrubbingRef.current = false;
-                }}
-                onPointerCancel={() => {
-                  waveScrubbingRef.current = false;
-                }}
-                title={hasAnyAudio ? 'Frame-aligned audio waveform (click or drag to scrub)' : 'Load audio to display frame-aligned waveform'}
-                className="block cursor-pointer touch-none"
-              />
-              {!hasAnyAudio && (
-                <button
-                  type="button"
-                  onClick={() => audInputRef.current?.click()}
-                  className="absolute inset-0 flex items-center justify-center text-[10px] font-medium text-slate-400 dark:text-slate-500 hover:text-[#e8472f] cursor-pointer"
-                >
-                  Load audio to view frame-aligned waveforms
-                </button>
-              )}
-            </div>
+              >
+                <canvas
+                  ref={timelineWaveRef}
+                  style={{ width: trackW, height: WAVE_ROW_HEIGHT }}
+                  onPointerDown={(e) => {
+                    if (e.button !== 0) return;
+                    waveScrubbingRef.current = true;
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    scrubTimelineAtPointer(e.clientX);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!waveScrubbingRef.current) return;
+                    scrubTimelineAtPointer(e.clientX);
+                  }}
+                  onPointerUp={() => {
+                    waveScrubbingRef.current = false;
+                  }}
+                  onPointerCancel={() => {
+                    waveScrubbingRef.current = false;
+                  }}
+                  title={hasAnyAudio ? 'Frame-aligned audio waveform (click or drag to scrub)' : 'Load audio to display frame-aligned waveform'}
+                  className="block cursor-pointer touch-none"
+                />
+                {!hasAnyAudio && (
+                  <button
+                    type="button"
+                    onClick={() => audInputRef.current?.click()}
+                    className="absolute inset-0 flex items-center justify-center text-[10px] font-medium text-slate-400 dark:text-slate-500 hover:text-[#e8472f] cursor-pointer"
+                  >
+                    Tap to load audio
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Two Draggable Playback Range Lines Overlay */}
             {range && (
@@ -1632,13 +1797,13 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                   }}
                   style={{ left: startLineX }}
                   title={`Range Start: Frame ${range.startFrame + 1} (drag left/right)`}
-                  className="pointer-events-auto absolute top-0 bottom-0 -translate-x-1/2 w-4 flex flex-col items-center justify-between cursor-ew-resize touch-none group"
+                  className="pointer-events-auto absolute top-0 bottom-0 -translate-x-1/2 w-8 flex flex-col items-center justify-between cursor-ew-resize touch-none group"
                 >
-                  <span className="px-1.5 h-4 rounded-sm bg-emerald-600 text-white font-mono-num text-[9px] font-bold flex items-center shadow-md group-hover:scale-105 transition">
+                  <span className="px-1.5 h-4 rounded-sm bg-emerald-600 text-white font-mono-num text-[9px] font-bold flex items-center whitespace-nowrap shadow-md group-hover:scale-105 transition">
                     IN {range.startFrame + 1}
                   </span>
                   <span className="w-[2.5px] flex-1 bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)]" />
-                  <span className="w-3 h-2 rounded-sm bg-emerald-600 border border-white/80 shadow-sm" />
+                  <span className="w-3.5 h-2.5 rounded-sm bg-emerald-600 border border-white/80 shadow-sm" />
                 </div>
 
                 <div
@@ -1654,13 +1819,13 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                   }}
                   style={{ left: endLineX }}
                   title={`Range End: Frame ${range.endFrame + 1} (drag left/right)`}
-                  className="pointer-events-auto absolute top-0 bottom-0 -translate-x-1/2 w-4 flex flex-col items-center justify-between cursor-ew-resize touch-none group"
+                  className="pointer-events-auto absolute top-0 bottom-0 -translate-x-1/2 w-8 flex flex-col items-center justify-between cursor-ew-resize touch-none group"
                 >
-                  <span className="px-1.5 h-4 rounded-sm bg-amber-500 text-slate-950 font-mono-num text-[9px] font-bold flex items-center shadow-md group-hover:scale-105 transition">
+                  <span className="px-1.5 h-4 rounded-sm bg-amber-500 text-slate-950 font-mono-num text-[9px] font-bold flex items-center whitespace-nowrap shadow-md group-hover:scale-105 transition">
                     OUT {range.endFrame + 1}
                   </span>
                   <span className="w-[2.5px] flex-1 bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.65)]" />
-                  <span className="w-3 h-2 rounded-sm bg-amber-500 border border-white/80 shadow-sm" />
+                  <span className="w-3.5 h-2.5 rounded-sm bg-amber-500 border border-white/80 shadow-sm" />
                 </div>
               </div>
             )}
@@ -1672,7 +1837,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             onClick={() => engine.addBlankFrame(engine.frames.length)}
             title="Add blank frame at end"
             aria-label="Add blank frame at end"
-            className={`${timelineLayout.groupRects.length > 0 ? 'mt-6' : 'mt-2.5'} ml-2 w-12 h-[54px] rounded-xl border-2 border-dashed border-slate-300/90 dark:border-white/15 hover:border-[#e8472f] hover:text-[#e8472f] hover:bg-[#e8472f]/5 flex items-center justify-center text-slate-400 dark:text-slate-500 shrink-0 cursor-pointer transition`}
+            className={`${timelineLayout.groupRects.length > 0 ? (range ? 'mt-9' : 'mt-6') : range ? 'mt-5' : 'mt-2.5'} ml-2 w-12 h-[54px] rounded-xl border-2 border-dashed border-slate-300/90 dark:border-white/15 hover:border-[#e8472f] hover:text-[#e8472f] hover:bg-[#e8472f]/5 flex items-center justify-center text-slate-400 dark:text-slate-500 shrink-0 cursor-pointer transition`}
           >
             <Plus className="w-5 h-5" />
           </button>
@@ -1684,8 +1849,8 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         <div
           ref={framePopupRef}
           style={{
-            left: Math.min(window.innerWidth - 280, Math.max(8, framePopup.x)),
-            top: Math.max(8, Math.min(window.innerHeight - 360, framePopup.y - 310)),
+            left: framePopupCoords.left,
+            top: framePopupCoords.top,
           }}
           className="fixed z-50 w-[268px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto studio-scroll p-2.5 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl space-y-2 text-xs"
         >
@@ -1974,8 +2139,8 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         <div
           ref={groupPopupRef}
           style={{
-            left: Math.min(window.innerWidth - 296, Math.max(8, groupPopup.x)),
-            top: Math.max(8, Math.min(window.innerHeight - 400, groupPopup.y - 340)),
+            left: groupPopupCoords.left,
+            top: groupPopupCoords.top,
           }}
           className="fixed z-50 w-[284px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto studio-scroll p-3 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl space-y-2.5 text-xs"
         >
@@ -2307,85 +2472,59 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
       />
 
       {/* Mobile (< md): Clean 4-button Launcher Row */}
-      <div ref={row3MenuRef} className="md:hidden relative px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto overflow-y-visible no-scrollbar">
-        <div className="flex items-center gap-1.5">
+      <div ref={row3MenuRef} className="md:hidden relative px-2 py-1.5 flex items-center justify-between gap-1">
+        <div className="flex items-center gap-1 min-w-0">
           <button
             type="button"
-            onClick={() => {
-              setFrameMenuOpen(false);
-              setRow3Menu((v) => (v === 'audio' ? null : 'audio'));
-            }}
-            className={`${btnCls} ${
+            onClick={(e) => openRow3Popover('audio', e.currentTarget, 288)}
+            className={`${btnCls} whitespace-nowrap shrink-0 ${
               row3Menu === 'audio' || audioDrawerActive || snap.recording
                 ? 'bg-[#e8472f] text-white hover:bg-[#d13b24]'
                 : ''
             }`}
           >
-            <Music className={`w-3.5 h-3.5 ${row3Menu === 'audio' || audioDrawerActive ? 'text-white' : 'text-blue-500'}`} />
+            <Music className={`w-3.5 h-3.5 shrink-0 ${row3Menu === 'audio' || audioDrawerActive ? 'text-white' : 'text-blue-500'}`} />
             <span>Audio</span>
-            <ChevronDown className="w-3 h-3 opacity-70" />
+            <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
           </button>
 
           <button
             type="button"
-            onClick={() => {
-              setFrameMenuOpen(false);
-              setRow3Menu((v) => (v === 'fx' ? null : 'fx'));
-            }}
-            className={`${btnCls} ${
+            onClick={(e) => openRow3Popover('fx', e.currentTarget, 240)}
+            className={`${btnCls} whitespace-nowrap shrink-0 ${
               row3Menu === 'fx' || fxDrawerActive
                 ? 'bg-[#e8472f] text-white hover:bg-[#d13b24]'
                 : ''
             }`}
           >
-            <Wand2 className={`w-3.5 h-3.5 ${row3Menu === 'fx' || fxDrawerActive ? 'text-white' : 'text-purple-500'}`} />
+            <Wand2 className={`w-3.5 h-3.5 shrink-0 ${row3Menu === 'fx' || fxDrawerActive ? 'text-white' : 'text-purple-500'}`} />
             <span>FX</span>
-            <ChevronDown className="w-3 h-3 opacity-70" />
+            <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
           </button>
 
           <button
             type="button"
-            data-drawer-btn="character"
-            onClick={() => {
-              setFrameMenuOpen(false);
-              setRow3Menu(null);
-              handleToggleDrawer(activeDrawer === 'character' ? null : 'character');
-            }}
-            className={`${btnCls} ${
-              activeDrawer === 'character'
-                ? 'bg-[#e8472f] text-white hover:bg-[#d13b24]'
-                : ''
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>Characters</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setFrameMenuOpen(false);
-              setRow3Menu((v) => (v === 'cast' ? null : 'cast'));
-            }}
-            className={`${btnCls} ${
+            onClick={(e) => openRow3Popover('cast', e.currentTarget, 224)}
+            className={`${btnCls} whitespace-nowrap shrink-0 ${
               row3Menu === 'cast' || castDrawerActive
                 ? 'bg-[#e8472f] text-white hover:bg-[#d13b24]'
                 : ''
             }`}
           >
-            <Users className="w-3.5 h-3.5" />
+            <Users className="w-3.5 h-3.5 shrink-0" />
             <span>Rig</span>
-            <ChevronDown className="w-3 h-3 opacity-70" />
+            <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
           </button>
         </div>
 
         {studioBtn('ai', 'AI', <Bot className={`w-3.5 h-3.5 ${activeDrawer === 'ai' ? 'text-white' : 'text-[#e8472f]'}`} />)}
 
-        {/* Mobile Row 3 Popover */}
+        {/* Mobile Row 3 Popovers (fixed & viewport-clamped so they never clip on 320px or landscape phones) */}
         {row3Menu === 'audio' && (
           <div
             data-wheel-scope="true"
-            className="absolute left-2 bottom-full mb-2 w-72 max-w-[calc(100vw-16px)] max-h-[60dvh] overflow-y-auto studio-scroll p-2.5 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl z-50 space-y-2"
+            style={{ bottom: row3MenuPos.bottom, left: row3MenuPos.left }}
+            className="fixed w-72 max-w-[calc(100vw-16px)] max-h-[calc(100dvh-110px)] overflow-y-auto studio-scroll p-2.5 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl z-50 space-y-2"
           >
             <div className="flex items-center justify-between gap-1.5">
               <button
@@ -2465,13 +2604,28 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
               {snap.recording ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5 text-rose-500" />}
               <span>{snap.recording ? 'Stop Voice Recording' : 'Mic Record Voiceover'}</span>
             </button>
+
+            <button
+              type="button"
+              onClick={toggleClassicView}
+              className={`${btnCls} w-full justify-between h-8 ${
+                classicView ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300' : ''
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <AudioWaveform className="w-3.5 h-3.5" />
+                <span>Classic Waveform View</span>
+              </span>
+              <span className="text-[10px] font-semibold">{showWaveformTrack ? 'On' : 'Off'}</span>
+            </button>
           </div>
         )}
 
         {row3Menu === 'fx' && (
           <div
             data-wheel-scope="true"
-            className="absolute left-12 bottom-full mb-2 w-60 max-w-[calc(100vw-16px)] p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl z-50 grid grid-cols-1 gap-1.5"
+            style={{ bottom: row3MenuPos.bottom, left: row3MenuPos.left }}
+            className="fixed w-60 max-w-[calc(100vw-16px)] max-h-[calc(100dvh-110px)] overflow-y-auto studio-scroll p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl z-50 grid grid-cols-1 gap-1.5"
           >
             {studioBtn('assets', 'My Assets', <Bookmark className="w-3.5 h-3.5 text-blue-500" />, true)}
             {studioBtn('fx', 'Effects', <Wand2 className={`w-3.5 h-3.5 ${activeDrawer === 'fx' ? 'text-white' : 'text-purple-500'}`} />, true)}
@@ -2484,9 +2638,9 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         {row3Menu === 'cast' && (
           <div
             data-wheel-scope="true"
-            className="absolute right-2 bottom-full mb-2 w-56 max-w-[calc(100vw-16px)] p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl z-50 grid grid-cols-1 gap-1.5"
+            style={{ bottom: row3MenuPos.bottom, left: row3MenuPos.left }}
+            className="fixed w-56 max-w-[calc(100vw-16px)] max-h-[calc(100dvh-110px)] overflow-y-auto studio-scroll p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl z-50 grid grid-cols-1 gap-1.5"
           >
-            {studioBtn('character', 'Character Studio', <Users className="w-3.5 h-3.5" />, true)}
             {studioBtn('rig', 'Stick Rig', <Users className="w-3.5 h-3.5" />, true)}
             {studioBtn('script', 'Script Studio', <Video className="w-3.5 h-3.5" />, true)}
           </div>
@@ -2573,7 +2727,6 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         {studioBtn('camera', 'Camera', <Camera className="w-3.5 h-3.5" />)}
         {studioBtn('loop', 'Loop Tween', <RefreshCw className="w-3.5 h-3.5" />)}
         {studioBtn('templates', 'Templates', <Film className="w-3.5 h-3.5" />)}
-        {studioBtn('character', 'Characters', <Users className="w-3.5 h-3.5" />)}
         {studioBtn('rig', 'Stick Rig', <Users className="w-3.5 h-3.5" />)}
         {studioBtn('script', 'Script Studio', <Video className="w-3.5 h-3.5" />)}
         {studioBtn('ai', 'AI Bridge', <Bot className={`w-3.5 h-3.5 ${activeDrawer === 'ai' ? 'text-white' : 'text-[#e8472f]'}`} />)}
