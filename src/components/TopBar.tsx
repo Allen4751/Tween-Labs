@@ -23,6 +23,7 @@ import {
 import type { EngineSnapshot, ThemeMode } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ViewportPopover } from './ViewportPopover';
 
 interface TopBarProps {
   engine: StudioEngine;
@@ -35,6 +36,8 @@ interface TopBarProps {
   onOpenHelp: () => void;
   onOpenDesktopApp: () => void;
   onRequestClearAll: () => void;
+  onOpenExportSettings: () => void;
+  onOpenFullscreenPreview: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -48,12 +51,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenHelp,
   onOpenDesktopApp,
   onRequestClearAll,
+  onOpenExportSettings,
+  onOpenFullscreenPreview,
 }) => {
   const [nameDraft, setNameDraft] = useState(snap.projectName);
   const [exportOpen, setExportOpen] = useState(false);
-  const [exportPos, setExportPos] = useState<{ top: number; left: number }>({ top: 52, left: 8 });
   const [moreOpen, setMoreOpen] = useState(false);
-  const [morePos, setMorePos] = useState<{ top: number; left: number }>({ top: 52, left: 8 });
   const [newOpen, setNewOpen] = useState(false);
   const [newName, setNewName] = useState('Untitled');
 
@@ -347,17 +350,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div ref={moreRef} className="relative lg:hidden shrink-0">
           <button
             type="button"
-            onClick={() => {
-              if (!moreOpen && moreRef.current) {
-                const r = moreRef.current.getBoundingClientRect();
-                const menuW = 224;
-                setMorePos({
-                  top: r.bottom + 6,
-                  left: Math.min(window.innerWidth - menuW - 8, Math.max(8, r.right - menuW)),
-                });
-              }
-              setMoreOpen((v) => !v);
-            }}
+            onClick={() => setMoreOpen((v) => !v)}
             aria-label="Workspace menu"
             title="Projects, Import, Canvas Size & Settings"
             className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition"
@@ -366,10 +359,13 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
 
           {moreOpen && (
-            <div
-              ref={moreMenuRef}
-              style={{ top: morePos.top, left: morePos.left }}
-              className="fixed z-50 w-56 max-h-[calc(100dvh-64px)] overflow-y-auto studio-scroll rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl p-1.5 flex flex-col gap-0.5"
+            <ViewportPopover
+              anchorRef={moreRef}
+              innerRef={moreMenuRef}
+              placement="bottom"
+              align="end"
+              widthPx={224}
+              className="rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl p-1.5 flex flex-col gap-0.5"
             >
               <button
                 type="button"
@@ -429,6 +425,17 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <span className="flex-1">Canvas &amp; Paper</span>
                 <span className="font-mono-num text-[10px] text-slate-400">{snap.width}×{snap.height}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onOpenFullscreenPreview();
+                }}
+                className={menuItemCls}
+              >
+                <Video className="w-3.5 h-3.5 text-slate-500" />
+                <span className="flex-1">Full-screen Preview</span>
+              </button>
               <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
               <button
                 type="button"
@@ -479,7 +486,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Clear All Projects</span>
               </button>
-            </div>
+            </ViewportPopover>
           )}
         </div>
 
@@ -487,32 +494,48 @@ export const TopBar: React.FC<TopBarProps> = ({
           <PWAInstallButton compactMobile />
         </div>
 
+        <button
+          type="button"
+          onClick={onOpenFullscreenPreview}
+          title="Full-screen animation preview"
+          aria-label="Full-screen animation preview"
+          className="hidden sm:inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/[0.12] cursor-pointer transition shrink-0"
+        >
+          <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden lg:inline">Preview</span>
+        </button>
+
         {/* Export Dropdown */}
         <div ref={exportRef} className="relative shrink-0">
           <button
             type="button"
-            onClick={() => {
-              if (!exportOpen && exportRef.current) {
-                const r = exportRef.current.getBoundingClientRect();
-                const menuW = 224;
-                setExportPos({
-                  top: r.bottom + 6,
-                  left: Math.min(window.innerWidth - menuW - 8, Math.max(8, r.right - menuW)),
-                });
-              }
-              setExportOpen((v) => !v);
-            }}
+            onClick={() => setExportOpen((v) => !v)}
             className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white shadow-sm cursor-pointer transition whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden sm:inline">Export</span>
           </button>
           {exportOpen && (
-            <div
-              ref={exportMenuRef}
-              style={{ top: exportPos.top, left: exportPos.left }}
-              className="fixed z-50 w-56 max-h-[calc(100dvh-64px)] overflow-y-auto studio-scroll rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl p-1.5 flex flex-col gap-0.5"
+            <ViewportPopover
+              anchorRef={exportRef}
+              innerRef={exportMenuRef}
+              placement="bottom"
+              align="end"
+              widthPx={224}
+              className="rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl p-1.5 flex flex-col gap-0.5"
             >
+              <button
+                type="button"
+                onClick={() => {
+                  setExportOpen(false);
+                  onOpenExportSettings();
+                }}
+                className="flex items-center justify-between text-left px-3 py-2 rounded-lg text-xs font-semibold text-[#e8472f] hover:bg-[#e8472f]/10 cursor-pointer"
+              >
+                <span>Export Settings…</span>
+                <Maximize2 className="w-3 h-3 shrink-0" />
+              </button>
+              <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
               <button
                 type="button"
                 onClick={() => {
@@ -622,7 +645,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <Monitor className="w-3.5 h-3.5 text-slate-500" />
                 <span>Desktop, Mobile &amp; Live Updates</span>
               </button>
-            </div>
+            </ViewportPopover>
           )}
         </div>
       </div>

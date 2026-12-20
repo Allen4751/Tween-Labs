@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import type { BrushId, EngineSnapshot } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
+import { ViewportPopover } from './ViewportPopover';
 
 interface CanvasStageProps {
   engine: StudioEngine;
@@ -44,6 +45,8 @@ interface CanvasStageProps {
 const BRUSHES: { id: BrushId; label: string }[] = [
   { id: 'round', label: 'Round' },
   { id: 'pencil', label: 'Pencil' },
+  { id: 'marker', label: 'Marker' },
+  { id: 'highlighter', label: 'Highlighter' },
   { id: 'soft', label: 'Soft' },
   { id: 'chalk', label: 'Chalk' },
   { id: 'chisel', label: 'Chisel' },
@@ -65,11 +68,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const uiRef = useRef<HTMLCanvasElement>(null);
 
   const [onionPopOpen, setOnionPopOpen] = useState(false);
-  const [onionPos, setOnionPos] = useState<{ top: number; left: number }>({ top: 88, left: 8 });
   const [mirrorPopOpen, setMirrorPopOpen] = useState(false);
-  const [mirrorPos, setMirrorPos] = useState<{ top: number; left: number }>({ top: 88, left: 8 });
   const [viewPopOpen, setViewPopOpen] = useState(false);
-  const [viewPos, setViewPos] = useState<{ top: number; left: number }>({ top: 88, left: 8 });
   const onionPopRef = useRef<HTMLDivElement>(null);
   const onionMenuRef = useRef<HTMLDivElement>(null);
   const mirrorPopRef = useRef<HTMLDivElement>(null);
@@ -723,14 +723,22 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               </span>
             </label>
 
-            <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 shrink-0">
-              <span>Opacity</span>
+            <label
+              className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 shrink-0"
+              title={
+                snap.tool === 'eraser'
+                  ? '100% erases completely · lower opacity fades softly per stroke'
+                  : 'Stroke opacity'
+              }
+            >
+              <span>{snap.tool === 'eraser' ? 'Erase' : 'Opacity'}</span>
               <input
                 type="range"
                 min={5}
                 max={100}
                 value={snap.alphaPct}
                 onChange={(e) => engine.setToolProp({ alphaPct: Number(e.target.value) })}
+                aria-label={snap.tool === 'eraser' ? 'Eraser opacity' : 'Opacity'}
                 className="w-14 sm:w-16"
               />
               <span className="font-mono-num w-8 text-right">{snap.alphaPct}%</span>
@@ -806,6 +814,38 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                     )}
                   </div>
                 )}
+              </>
+            )}
+
+            {snap.tool === 'fill' && (
+              <>
+                <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 shrink-0">
+                  <span>Tol</span>
+                  <input
+                    type="range"
+                    min={8}
+                    max={160}
+                    value={snap.fillTol}
+                    onChange={(e) => engine.setFillOptions({ tolerance: Number(e.target.value) })}
+                    className="w-14 sm:w-16"
+                    aria-label="Fill tolerance"
+                  />
+                  <span className="font-mono-num w-6 text-right">{snap.fillTol}</span>
+                </label>
+                <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300 shrink-0">
+                  <span>Gap</span>
+                  <select
+                    value={snap.fillGapClose}
+                    onChange={(e) => engine.setFillOptions({ gapClose: Number(e.target.value) })}
+                    aria-label="Fill gap closing"
+                    className="h-7 px-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-800 dark:text-slate-100 text-xs shrink-0"
+                  >
+                    <option value={0}>Off</option>
+                    <option value={1}>1px</option>
+                    <option value={2}>2px</option>
+                    <option value={3}>3px</option>
+                  </select>
+                </label>
               </>
             )}
 
@@ -978,17 +1018,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         <div ref={viewPopRef} className={`${hasDockedSelection ? 'hidden' : 'relative md:hidden'} shrink-0`}>
           <button
             type="button"
-            onClick={() => {
-              if (!viewPopOpen && viewPopRef.current) {
-                const r = viewPopRef.current.getBoundingClientRect();
-                const menuW = 208;
-                setViewPos({
-                  top: Math.min(window.innerHeight - 230, Math.max(8, r.bottom + 6)),
-                  left: Math.min(window.innerWidth - menuW - 8, Math.max(8, r.right - menuW)),
-                });
-              }
-              setViewPopOpen((v) => !v);
-            }}
+            onClick={() => setViewPopOpen((v) => !v)}
             title="Mirror, Snap, Grid, Guides & Transparency"
             className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-xs font-medium border cursor-pointer shrink-0 ${
               snap.symmetryOn || snap.snapGuidesOn || snap.gridMode !== 'off' || snap.safeGuides || snap.paperBg === 'checker'
@@ -1000,11 +1030,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <span>View</span>
           </button>
           {viewPopOpen && (
-            <div
-              ref={viewMenuRef}
-              data-wheel-scope="true"
-              style={{ top: viewPos.top, left: viewPos.left }}
-              className="fixed z-50 w-52 max-h-[calc(100dvh-16px)] overflow-y-auto studio-scroll p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl grid grid-cols-2 gap-1.5 text-xs"
+            <ViewportPopover
+              anchorRef={viewPopRef}
+              innerRef={viewMenuRef}
+              placement="bottom"
+              align="end"
+              widthPx={216}
+              className="p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl grid grid-cols-2 gap-1.5 text-xs"
             >
               <button
                 type="button"
@@ -1088,7 +1120,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               </div>
                 </>
               )}
-            </div>
+            </ViewportPopover>
           )}
         </div>
 
@@ -1110,17 +1142,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           {snap.symmetryOn && (
             <button
               type="button"
-              onClick={() => {
-                if (!mirrorPopOpen && mirrorPopRef.current) {
-                  const r = mirrorPopRef.current.getBoundingClientRect();
-                  const menuW = Math.min(236, window.innerWidth - 16);
-                  setMirrorPos({
-                    top: Math.min(window.innerHeight - 210, Math.max(8, r.bottom + 6)),
-                    left: Math.min(window.innerWidth - menuW - 8, Math.max(8, r.right - menuW)),
-                  });
-                }
-                setMirrorPopOpen((v) => !v);
-              }}
+              onClick={() => setMirrorPopOpen((v) => !v)}
               title="Mirror line position & angle settings"
               aria-label="Mirror line settings"
               className="inline-flex items-center justify-center h-7 px-1.5 border-l border-violet-500/25 bg-violet-500/15 text-violet-700 dark:text-violet-300 hover:bg-violet-500/25 cursor-pointer"
@@ -1129,10 +1151,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             </button>
           )}
           {mirrorPopOpen && snap.symmetryOn && (
-            <div
-              ref={mirrorMenuRef}
-              style={{ top: mirrorPos.top, left: mirrorPos.left }}
-              className="fixed z-50 w-60 max-w-[calc(100vw-16px)] p-3 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2.5 text-xs"
+            <ViewportPopover
+              anchorRef={mirrorPopRef}
+              innerRef={mirrorMenuRef}
+              placement="bottom"
+              align="end"
+              widthPx={240}
+              className="p-3 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2.5 text-xs"
             >
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-slate-900 dark:text-white">Mirror Axis</span>
@@ -1187,7 +1212,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               <p className="text-[10px] leading-snug text-slate-400">
                 Drag the violet crosshair grip on canvas to move the mirror line anywhere, or drag the knob to tilt it.
               </p>
-            </div>
+            </ViewportPopover>
           )}
         </div>
 
@@ -1251,17 +1276,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => {
-              if (!onionPopOpen && onionPopRef.current) {
-                const r = onionPopRef.current.getBoundingClientRect();
-                const menuW = Math.min(224, window.innerWidth - 16);
-                setOnionPos({
-                  top: Math.min(window.innerHeight - 190, Math.max(8, r.bottom + 6)),
-                  left: Math.min(window.innerWidth - menuW - 8, Math.max(8, r.right - menuW)),
-                });
-              }
-              setOnionPopOpen((v) => !v);
-            }}
+            onClick={() => setOnionPopOpen((v) => !v)}
             title="Onion skin frames & opacity"
             aria-label="Onion skin settings"
             className="inline-flex items-center justify-center h-7 px-1.5 border-l border-slate-200/70 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer"
@@ -1269,10 +1284,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <SlidersHorizontal className="w-3 h-3" />
           </button>
           {onionPopOpen && (
-            <div
-              ref={onionMenuRef}
-              style={{ top: onionPos.top, left: onionPos.left }}
-              className="fixed z-50 w-56 max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto p-3 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2.5"
+            <ViewportPopover
+              anchorRef={onionPopRef}
+              innerRef={onionMenuRef}
+              placement="bottom"
+              align="end"
+              widthPx={256}
+              className="p-3 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2.5"
             >
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-slate-900 dark:text-white">Onion Skin</span>
@@ -1284,20 +1302,52 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                   {snap.onion ? 'Turn Off' : 'Turn On'}
                 </button>
               </div>
-              <label className="block space-y-1">
-                <div className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                  <span>Neighbor frames</span>
-                  <span className="font-mono-num">{snap.onionN}</span>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      value={snap.onionPrevColor}
+                      onChange={(e) => engine.setOnionAdvanced({ on: true, prevColor: e.target.value })}
+                      aria-label="Previous frame onion skin tint"
+                      className="w-4 h-4 rounded cursor-pointer border-0 bg-transparent p-0"
+                    />
+                    <span>Previous frames</span>
+                  </span>
+                  <span className="font-mono-num">{snap.onionPrevN}</span>
                 </div>
                 <input
                   type="range"
-                  min={1}
+                  min={0}
                   max={4}
-                  value={snap.onionN}
-                  onChange={(e) => engine.setOnion(true, Number(e.target.value), undefined)}
+                  value={snap.onionPrevN}
+                  onChange={(e) => engine.setOnionAdvanced({ on: true, prevN: Number(e.target.value) })}
                   className="w-full"
                 />
-              </label>
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      value={snap.onionNextColor}
+                      onChange={(e) => engine.setOnionAdvanced({ on: true, nextColor: e.target.value })}
+                      aria-label="Next frame onion skin tint"
+                      className="w-4 h-4 rounded cursor-pointer border-0 bg-transparent p-0"
+                    />
+                    <span>Next frames</span>
+                  </span>
+                  <span className="font-mono-num">{snap.onionNextN}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={4}
+                  value={snap.onionNextN}
+                  onChange={(e) => engine.setOnionAdvanced({ on: true, nextN: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </div>
               <label className="block space-y-1">
                 <div className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400">
                   <span>Opacity</span>
@@ -1308,11 +1358,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                   min={5}
                   max={80}
                   value={snap.onionOpacityPct}
-                  onChange={(e) => engine.setOnion(true, undefined, Number(e.target.value))}
+                  onChange={(e) => engine.setOnionAdvanced({ on: true, opacityPct: Number(e.target.value) })}
                   className="w-full"
                 />
               </label>
-            </div>
+            </ViewportPopover>
           )}
         </div>
         </div>

@@ -34,6 +34,7 @@ import {
   TextToolModal,
   VideoImportModal,
 } from './components/panels/WorkspaceModals';
+import { ExportSettingsModal, FullscreenPreviewModal } from './components/panels/ExportAndPreviewModals';
 
 export default function App() {
   const engineRef = useRef<StudioEngine | null>(null);
@@ -59,6 +60,8 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [desktopModalOpen, setDesktopModalOpen] = useState(false);
   const [clearAllOpen, setClearAllOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
@@ -294,6 +297,8 @@ export default function App() {
         onOpenHelp={() => setHelpOpen(true)}
         onOpenDesktopApp={() => setDesktopModalOpen(true)}
         onRequestClearAll={() => setClearAllOpen(true)}
+        onOpenExportSettings={() => setExportModalOpen(true)}
+        onOpenFullscreenPreview={() => setPreviewOpen(true)}
       />
 
       <main className="flex-1 min-h-0 flex relative overflow-hidden">
@@ -399,6 +404,8 @@ export default function App() {
         />
       )}
       {clearAllOpen && <ClearAllProjectsModal engine={engine} onClose={() => setClearAllOpen(false)} />}
+      {exportModalOpen && <ExportSettingsModal engine={engine} snap={snap} onClose={() => setExportModalOpen(false)} />}
+      {previewOpen && <FullscreenPreviewModal engine={engine} snap={snap} onClose={() => setPreviewOpen(false)} />}
       {textModalPos && (
         <TextToolModal
           engine={engine}

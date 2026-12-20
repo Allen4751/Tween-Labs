@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import type { EngineSnapshot, ToolId } from '../types/studio';
 import { BASE_SWATCHES, StudioEngine } from '../engine/studioEngine';
+import { hexRGB, normalizeHex, rgbToHex } from '../utils/color';
+import { ViewportPopover } from './ViewportPopover';
 
 interface ToolRailProps {
   engine: StudioEngine;
@@ -57,13 +59,64 @@ const TOOLS: { id: ToolId; label: string; key: string; primary?: boolean; icon: 
 
 export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
   const [moreOpen, setMoreOpen] = useState(false);
-  const [morePos, setMorePos] = useState<{ top: number; left: number }>({ top: 64, left: 54 });
   const [colorOpen, setColorOpen] = useState(false);
-  const [colorPos, setColorPos] = useState<{ top: number; left: number }>({ top: 120, left: 54 });
   const moreRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const colorRef = useRef<HTMLDivElement>(null);
+  const colorMenuRef = useRef<HTMLDivElement>(null);
   const pickerTimerRef = useRef<number | null>(null);
   const pendingPickerHexRef = useRef<string | null>(null);
+  const [hexInput, setHexInput] = useState(snap.color);
+  const [customPalette, setCustomPalette] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('tw-custom-palette');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 15) : [];
+    } catch {
+      return [];
+    }
+  });
+  const rgb = hexRGB(snap.color);
+
+  useEffect(() => {
+    setHexInput(snap.color);
+  }, [snap.color]);
+
+  const applyHexInput = () => {
+    const norm = normalizeHex(hexInput);
+    if (norm) {
+      engine.applyPaletteColor(norm, 'auto', true);
+      setHexInput(norm);
+    } else {
+      setHexInput(snap.color);
+    }
+  };
+
+  const addCustomSwatch = () => {
+    const norm = snap.color.toLowerCase();
+    setCustomPalette((prev) => {
+      if (prev.includes(norm)) return prev;
+      const next = [norm, ...prev].slice(0, 15);
+      try {
+        localStorage.setItem('tw-custom-palette', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  const removeCustomSwatch = (hex: string) => {
+    setCustomPalette((prev) => {
+      const next = prev.filter((c) => c !== hex);
+      try {
+        localStorage.setItem('tw-custom-palette', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     return () => {
@@ -102,8 +155,22 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
     if (!moreOpen && !colorOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const t = e.target as Node;
-      if (moreOpen && moreRef.current && !moreRef.current.contains(t)) setMoreOpen(false);
-      if (colorOpen && colorRef.current && !colorRef.current.contains(t)) setColorOpen(false);
+      if (
+        moreOpen &&
+        moreRef.current &&
+        !moreRef.current.contains(t) &&
+        !moreMenuRef.current?.contains(t)
+      ) {
+        setMoreOpen(false);
+      }
+      if (
+        colorOpen &&
+        colorRef.current &&
+        !colorRef.current.contains(t) &&
+        !colorMenuRef.current?.contains(t)
+      ) {
+        setColorOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -158,17 +225,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
         <div ref={moreRef} className="relative">
           <button
             type="button"
-            onClick={() => {
-              if (!moreOpen && moreRef.current) {
-                const r = moreRef.current.getBoundingClientRect();
-                const estH = 260;
-                setMorePos({
-                  top: Math.max(12, Math.min(window.innerHeight - estH - 12, r.top - 12)),
-                  left: Math.max(8, Math.min(window.innerWidth - 248, r.right + 10)),
-                });
-              }
-              setMoreOpen((v) => !v);
-            }}
+            onClick={() => setMoreOpen((v) => !v)}
             title="More drawing tools, shapes, ruler & symmetry"
             aria-label="More tools"
             className={`w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer shrink-0 ${
@@ -181,10 +238,13 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
           </button>
 
           {moreOpen && (
-            <div
-              data-wheel-scope="true"
-              style={{ top: morePos.top, left: morePos.left }}
-              className="fixed z-50 w-60 max-h-[calc(100dvh-24px)] overflow-y-auto studio-scroll p-2.5 rounded-2xl bg-white/98 dark:bg-[#1c1e24]/98 backdrop-blur-md border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2"
+            <ViewportPopover
+              anchorRef={moreRef}
+              innerRef={moreMenuRef}
+              placement="side-right"
+              widthPx={240}
+              gap={8}
+              className="p-2.5 rounded-2xl bg-white/98 dark:bg-[#1c1e24]/98 backdrop-blur-md border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2"
             >
               <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1">
                 More Tools &amp; Guides
@@ -242,7 +302,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
                   <span>Mirror</span>
                 </button>
               </div>
-            </div>
+            </ViewportPopover>
           )}
         </div>
 
@@ -252,27 +312,20 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
         <div ref={colorRef} className="relative">
           <button
             type="button"
-            onClick={() => {
-              if (!colorOpen && colorRef.current) {
-                const r = colorRef.current.getBoundingClientRect();
-                const estH = 260;
-                setColorPos({
-                  top: Math.max(12, Math.min(window.innerHeight - estH - 12, r.top - 120)),
-                  left: Math.max(8, Math.min(window.innerWidth - 232, r.right + 10)),
-                });
-              }
-              setColorOpen((v) => !v);
-            }}
+            onClick={() => setColorOpen((v) => !v)}
             title={`Color & Swatches (${snap.color})`}
             aria-label="Color & swatches"
             className="w-8 h-8 rounded-full border-2 border-white dark:border-slate-700 ring-2 ring-slate-300 dark:ring-slate-600 cursor-pointer shadow-sm transition active:scale-95"
             style={{ backgroundColor: snap.color }}
           />
           {colorOpen && (
-            <div
-              data-wheel-scope="true"
-              style={{ top: colorPos.top, left: colorPos.left }}
-              className="fixed z-50 w-56 max-h-[calc(100dvh-24px)] overflow-y-auto studio-scroll p-3 rounded-2xl bg-white/98 dark:bg-[#1c1e24]/98 backdrop-blur-md border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2.5"
+            <ViewportPopover
+              anchorRef={colorRef}
+              innerRef={colorMenuRef}
+              placement="side-right"
+              widthPx={236}
+              gap={8}
+              className="p-3 rounded-2xl bg-white/98 dark:bg-[#1c1e24]/98 backdrop-blur-md border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">Color</span>
@@ -290,6 +343,46 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
                     className="sr-only"
                   />
                 </label>
+              </div>
+              <div className="space-y-1.5 pb-2 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] font-semibold uppercase text-slate-400 w-7">HEX</span>
+                  <input
+                    type="text"
+                    value={hexInput}
+                    onChange={(e) => setHexInput(e.target.value)}
+                    onBlur={applyHexInput}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') applyHexInput();
+                    }}
+                    maxLength={7}
+                    aria-label="HEX color code"
+                    className="flex-1 min-w-0 h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] font-mono-num text-[11px] text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(['R', 'G', 'B'] as const).map((ch, idx) => (
+                    <label
+                      key={ch}
+                      className="flex items-center gap-1 bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-700 rounded-md px-1.5 h-6"
+                    >
+                      <span className="text-[9px] font-bold text-slate-400">{ch}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={255}
+                        value={rgb[idx]}
+                        onChange={(e) => {
+                          const next: [number, number, number] = [...rgb] as [number, number, number];
+                          next[idx] = Math.max(0, Math.min(255, Number(e.target.value) || 0));
+                          engine.applyPaletteColor(rgbToHex(next[0], next[1], next[2]), 'auto', true);
+                        }}
+                        aria-label={`${ch} channel`}
+                        className="w-full min-w-0 bg-transparent font-mono-num text-[10px] text-slate-800 dark:text-slate-100 focus:outline-none"
+                      />
+                    </label>
+                  ))}
+                </div>
               </div>
               <div className="grid grid-cols-5 gap-2 place-items-center">
                 <button
@@ -340,6 +433,44 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
                   />
                 ))}
               </div>
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase text-slate-400">Custom Palette</span>
+                  <button
+                    type="button"
+                    onClick={addCustomSwatch}
+                    title="Save current color to custom palette"
+                    className="text-[10px] font-semibold text-[#e8472f] hover:underline cursor-pointer"
+                  >
+                    + Save Color
+                  </button>
+                </div>
+                {customPalette.length === 0 ? (
+                  <p className="text-[10px] text-slate-400">Save favorite colors here (right-click to remove).</p>
+                ) : (
+                  <div className="grid grid-cols-5 gap-2 place-items-center">
+                    {customPalette.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => {
+                          engine.applyPaletteColor(hex, 'auto', true);
+                          setColorOpen(false);
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          removeCustomSwatch(hex);
+                        }}
+                        title={`${hex} · Click to use · Right-click to remove`}
+                        className={`w-7 h-7 rounded-full border cursor-pointer ${
+                          snap.color === hex ? 'ring-2 ring-[#e8472f]' : 'border-slate-300 dark:border-slate-700'
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
               {snap.recentColors.length > 0 && (
                 <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
                   <div className="text-[10px] font-semibold uppercase text-slate-400">Recent</div>
@@ -367,7 +498,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap }) => {
                   </div>
                 </div>
               )}
-            </div>
+            </ViewportPopover>
           )}
         </div>
       </div>

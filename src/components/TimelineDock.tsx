@@ -51,6 +51,7 @@ import {
 } from 'lucide-react';
 import type { EngineSnapshot, FrameData, FrameGroup, WaveformStyle } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
+import { ViewportPopover } from './ViewportPopover';
 
 export type ActiveDrawer =
   | null
@@ -61,6 +62,7 @@ export type ActiveDrawer =
   | 'camera'
   | 'loop'
   | 'templates'
+  | 'character'
   | 'rig'
   | 'script'
   | 'ai'
@@ -149,7 +151,9 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   const stripRef = useRef<HTMLDivElement>(null);
   const audInputRef = useRef<HTMLInputElement>(null);
   const frameMenuRef = useRef<HTMLDivElement>(null);
+  const frameMenuPopRef = useRef<HTMLDivElement>(null);
   const row3MenuRef = useRef<HTMLDivElement>(null);
+  const row3MenuPopRef = useRef<HTMLDivElement>(null);
   const framePopupRef = useRef<HTMLDivElement>(null);
   const groupPopupRef = useRef<HTMLDivElement>(null);
 
@@ -174,9 +178,8 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   } | null>(null);
 
   const [frameMenuOpen, setFrameMenuOpen] = useState(false);
-  const [frameMenuPos, setFrameMenuPos] = useState<{ bottom: number; right: number }>({ bottom: 180, right: 8 });
   const [row3Menu, setRow3Menu] = useState<'audio' | 'fx' | 'cast' | null>(null);
-  const [row3MenuPos, setRow3MenuPos] = useState<{ bottom: number; left: number }>({ bottom: 48, left: 8 });
+  const [row3AnchorRect, setRow3AnchorRect] = useState<{ left: number; right: number; top: number; bottom: number } | null>(null);
   const [framePopupCoords, setFramePopupCoords] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
   const [groupPopupCoords, setGroupPopupCoords] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
   const [bulkHold, setBulkHold] = useState(2);
@@ -543,8 +546,8 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (target) {
-        if (frameMenuRef.current?.contains(target)) return;
-        if (row3MenuRef.current?.contains(target)) return;
+        if (frameMenuRef.current?.contains(target) || frameMenuPopRef.current?.contains(target)) return;
+        if (row3MenuRef.current?.contains(target) || row3MenuPopRef.current?.contains(target)) return;
       }
       setFrameMenuOpen(false);
       setRow3Menu(null);
@@ -709,23 +712,14 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     onToggleDrawer(next);
   };
 
-  const openRow3Popover = (id: 'audio' | 'fx' | 'cast', el: HTMLElement, estWidth: number) => {
+  const openRow3Popover = (id: 'audio' | 'fx' | 'cast', el: HTMLElement, _estWidth: number) => {
     setFrameMenuOpen(false);
     if (row3Menu === id) {
       setRow3Menu(null);
       return;
     }
     const r = el.getBoundingClientRect();
-    const pad = 8;
-    const clampedW = Math.min(estWidth, window.innerWidth - pad * 2);
-    const left =
-      id === 'cast'
-        ? Math.max(pad, Math.min(window.innerWidth - clampedW - pad, r.right - clampedW))
-        : Math.max(pad, Math.min(window.innerWidth - clampedW - pad, r.left));
-    setRow3MenuPos({
-      bottom: Math.max(pad, window.innerHeight - r.top + 8),
-      left,
-    });
+    setRow3AnchorRect({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
     setRow3Menu(id);
   };
 
@@ -813,7 +807,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
 
   const audioDrawerActive = activeDrawer === 'sound' || activeDrawer === 'sfx' || activeDrawer === 'multiaud' || activeDrawer === 'lipsync';
   const fxDrawerActive = activeDrawer === 'fx' || activeDrawer === 'camera' || activeDrawer === 'loop' || activeDrawer === 'templates' || activeDrawer === 'assets';
-  const castDrawerActive = activeDrawer === 'rig' || activeDrawer === 'script';
+  const castDrawerActive = activeDrawer === 'character' || activeDrawer === 'rig' || activeDrawer === 'script';
 
   const atFirst = snap.frameIndex <= 0;
   const atLast = snap.frameIndex >= snap.frameCount - 1;
@@ -1116,13 +1110,6 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             type="button"
             onClick={() => {
               setRow3Menu(null);
-              if (!frameMenuOpen && frameMenuRef.current) {
-                const r = frameMenuRef.current.getBoundingClientRect();
-                setFrameMenuPos({
-                  bottom: Math.max(8, window.innerHeight - r.top + 8),
-                  right: Math.max(8, window.innerWidth - r.right),
-                });
-              }
               setFrameMenuOpen((v) => !v);
             }}
             className={`${btnCls} ${
@@ -1138,10 +1125,14 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           </button>
 
           {frameMenuOpen && (
-            <div
-              data-wheel-scope="true"
-              style={{ bottom: frameMenuPos.bottom, right: frameMenuPos.right }}
-              className="fixed w-72 max-w-[calc(100vw-16px)] max-h-[65dvh] overflow-y-auto studio-scroll p-2.5 rounded-2xl bg-white/98 dark:bg-[#1c1e24]/98 backdrop-blur-md border border-slate-200 dark:border-white/10 shadow-2xl z-50 space-y-2.5"
+            <ViewportPopover
+              anchorRef={frameMenuRef}
+              innerRef={frameMenuPopRef}
+              placement="top"
+              align="end"
+              widthPx={288}
+              gap={8}
+              className="p-2.5 rounded-2xl bg-white/98 dark:bg-[#1c1e24]/98 backdrop-blur-md border border-slate-200 dark:border-white/10 shadow-2xl space-y-2.5"
             >
               <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 <span>Playback &amp; Timing</span>
@@ -1320,7 +1311,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                   <span>Tracks View</span>
                 </button>
               </div>
-            </div>
+            </ViewportPopover>
           )}
         </div>
       </div>
@@ -1852,7 +1843,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             left: framePopupCoords.left,
             top: framePopupCoords.top,
           }}
-          className="fixed z-50 w-[268px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto studio-scroll p-2.5 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl space-y-2 text-xs"
+          className="fixed z-50 w-[268px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto overflow-x-hidden studio-scroll p-2.5 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl space-y-2 text-xs"
         >
           <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/80 dark:border-white/[0.08]">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -2091,6 +2082,27 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    engine.copyFrame(framePopup.index);
+                    setFramePopup(null);
+                  }}
+                  className="h-8 px-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 text-left font-medium cursor-pointer"
+                >
+                  Copy frame
+                </button>
+                <button
+                  type="button"
+                  disabled={!snap.hasFrameClipboard}
+                  onClick={() => {
+                    engine.pasteFrame(framePopup.index);
+                    setFramePopup(null);
+                  }}
+                  className="h-8 px-2 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-40 text-left font-medium cursor-pointer"
+                >
+                  Paste frame
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     engine.setLoopRange(framePopup.index, range?.endFrame ?? null);
                     setFramePopup(null);
                   }}
@@ -2142,7 +2154,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             left: groupPopupCoords.left,
             top: groupPopupCoords.top,
           }}
-          className="fixed z-50 w-[284px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto studio-scroll p-3 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl space-y-2.5 text-xs"
+          className="fixed z-50 w-[284px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto overflow-x-hidden studio-scroll p-3 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl space-y-2.5 text-xs"
         >
           <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/80 dark:border-white/[0.08]">
             <div className="min-w-0">
@@ -2521,10 +2533,14 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
 
         {/* Mobile Row 3 Popovers (fixed & viewport-clamped so they never clip on 320px or landscape phones) */}
         {row3Menu === 'audio' && (
-          <div
-            data-wheel-scope="true"
-            style={{ bottom: row3MenuPos.bottom, left: row3MenuPos.left }}
-            className="fixed w-72 max-w-[calc(100vw-16px)] max-h-[calc(100dvh-110px)] overflow-y-auto studio-scroll p-2.5 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl z-50 space-y-2"
+          <ViewportPopover
+            anchorRect={row3AnchorRect}
+            innerRef={row3MenuPopRef}
+            placement="top"
+            align="start"
+            widthPx={288}
+            gap={8}
+            className="p-2.5 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl space-y-2"
           >
             <div className="flex items-center justify-between gap-1.5">
               <button
@@ -2618,32 +2634,41 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
               </span>
               <span className="text-[10px] font-semibold">{showWaveformTrack ? 'On' : 'Off'}</span>
             </button>
-          </div>
+          </ViewportPopover>
         )}
 
         {row3Menu === 'fx' && (
-          <div
-            data-wheel-scope="true"
-            style={{ bottom: row3MenuPos.bottom, left: row3MenuPos.left }}
-            className="fixed w-60 max-w-[calc(100vw-16px)] max-h-[calc(100dvh-110px)] overflow-y-auto studio-scroll p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl z-50 grid grid-cols-1 gap-1.5"
+          <ViewportPopover
+            anchorRect={row3AnchorRect}
+            innerRef={row3MenuPopRef}
+            placement="top"
+            align="start"
+            widthPx={240}
+            gap={8}
+            className="p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl grid grid-cols-1 gap-1.5"
           >
             {studioBtn('assets', 'My Assets', <Bookmark className="w-3.5 h-3.5 text-blue-500" />, true)}
             {studioBtn('fx', 'Effects', <Wand2 className={`w-3.5 h-3.5 ${activeDrawer === 'fx' ? 'text-white' : 'text-purple-500'}`} />, true)}
             {studioBtn('camera', 'Camera', <Camera className="w-3.5 h-3.5" />, true)}
             {studioBtn('loop', 'Loop Tween', <RefreshCw className="w-3.5 h-3.5" />, true)}
             {studioBtn('templates', 'Templates', <Film className="w-3.5 h-3.5" />, true)}
-          </div>
+          </ViewportPopover>
         )}
 
         {row3Menu === 'cast' && (
-          <div
-            data-wheel-scope="true"
-            style={{ bottom: row3MenuPos.bottom, left: row3MenuPos.left }}
-            className="fixed w-56 max-w-[calc(100vw-16px)] max-h-[calc(100dvh-110px)] overflow-y-auto studio-scroll p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl z-50 grid grid-cols-1 gap-1.5"
+          <ViewportPopover
+            anchorRect={row3AnchorRect}
+            innerRef={row3MenuPopRef}
+            placement="top"
+            align="end"
+            widthPx={224}
+            gap={8}
+            className="p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl grid grid-cols-1 gap-1.5"
           >
+            {studioBtn('character', 'Character', <Sparkles className={`w-3.5 h-3.5 ${activeDrawer === 'character' ? 'text-white' : 'text-[#e8472f]'}`} />, true)}
             {studioBtn('rig', 'Stick Rig', <Users className="w-3.5 h-3.5" />, true)}
             {studioBtn('script', 'Script Studio', <Video className="w-3.5 h-3.5" />, true)}
-          </div>
+          </ViewportPopover>
         )}
       </div>
 
@@ -2727,6 +2752,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         {studioBtn('camera', 'Camera', <Camera className="w-3.5 h-3.5" />)}
         {studioBtn('loop', 'Loop Tween', <RefreshCw className="w-3.5 h-3.5" />)}
         {studioBtn('templates', 'Templates', <Film className="w-3.5 h-3.5" />)}
+        {studioBtn('character', 'Character', <Sparkles className={`w-3.5 h-3.5 ${activeDrawer === 'character' ? 'text-white' : 'text-[#e8472f]'}`} />)}
         {studioBtn('rig', 'Stick Rig', <Users className="w-3.5 h-3.5" />)}
         {studioBtn('script', 'Script Studio', <Video className="w-3.5 h-3.5" />)}
         {studioBtn('ai', 'AI Bridge', <Bot className={`w-3.5 h-3.5 ${activeDrawer === 'ai' ? 'text-white' : 'text-[#e8472f]'}`} />)}

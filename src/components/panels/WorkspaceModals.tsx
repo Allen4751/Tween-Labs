@@ -254,11 +254,12 @@ export const ProjectsModal: React.FC<{ engine: StudioEngine; snap: EngineSnapsho
 };
 
 const CANVAS_PRESETS = [
-  { label: '720p HD (1280×720)', w: 1280, h: 720 },
+  { label: 'YouTube 16:9 (1280×720)', w: 1280, h: 720 },
+  { label: 'YouTube 1080p (1920×1080)', w: 1920, h: 1080 },
+  { label: 'TikTok / Reels 9:16 (1080×1920)', w: 1080, h: 1920 },
+  { label: 'Instagram 1:1 (1080×1080)', w: 1080, h: 1080 },
+  { label: 'Instagram 4:5 (1080×1350)', w: 1080, h: 1350 },
   { label: 'Classic Stage (960×540)', w: 960, h: 540 },
-  { label: '1080p Full HD (1920×1080)', w: 1920, h: 1080 },
-  { label: 'Reels / Shorts 9:16 (1080×1920)', w: 1080, h: 1920 },
-  { label: 'Square 1:1 (1080×1080)', w: 1080, h: 1080 },
   { label: 'Compact 360p (640×360)', w: 640, h: 360 },
 ];
 
@@ -269,14 +270,32 @@ export const CanvasSizeModal: React.FC<{ engine: StudioEngine; snap: EngineSnaps
 }) => {
   const [w, setW] = useState(snap.width);
   const [h, setH] = useState(snap.height);
+  const [fps, setFps] = useState(snap.fps);
   const [mode, setMode] = useState<'scale' | 'center'>('scale');
   const [bg, setBg] = useState<PaperBgMode>(snap.paperBg);
 
+  const setOrientation = (dir: 'landscape' | 'portrait' | 'square') => {
+    const big = Math.max(w, h);
+    const small = Math.min(w, h);
+    if (dir === 'landscape') {
+      setW(big);
+      setH(small);
+    } else if (dir === 'portrait') {
+      setW(small);
+      setH(big);
+    } else {
+      setW(small);
+      setH(small);
+    }
+  };
+
+  const orient = w > h ? 'landscape' : w < h ? 'portrait' : 'square';
+
   return (
-    <ModalShell title="Canvas Size & Paper Background" onClose={onClose} widthClass="max-w-md">
+    <ModalShell title="Project Canvas & Settings" onClose={onClose} widthClass="max-w-md">
       <div className="space-y-2">
         <div className="font-semibold text-slate-700 dark:text-slate-200">Quick Presets</div>
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
           {CANVAS_PRESETS.map((p) => (
             <button
               key={p.label}
@@ -297,7 +316,27 @@ export const CanvasSizeModal: React.FC<{ engine: StudioEngine; snap: EngineSnaps
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2">
+      <div className="space-y-1">
+        <span className="text-slate-500">Orientation</span>
+        <div className="grid grid-cols-3 gap-1.5">
+          {(['landscape', 'portrait', 'square'] as const).map((o) => (
+            <button
+              key={o}
+              type="button"
+              onClick={() => setOrientation(o)}
+              className={`h-8 rounded-lg border capitalize font-medium cursor-pointer ${
+                orient === o
+                  ? 'border-[#e8472f] bg-[#e8472f]/10 text-[#e8472f]'
+                  : 'border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              {o}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-3 gap-2">
         <label className="block space-y-1">
           <span className="text-slate-500">Width (px)</span>
           <input type="number" min={160} max={3840} value={w} onChange={(e) => setW(Number(e.target.value))} className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] font-mono-num" />
@@ -305,6 +344,10 @@ export const CanvasSizeModal: React.FC<{ engine: StudioEngine; snap: EngineSnaps
         <label className="block space-y-1">
           <span className="text-slate-500">Height (px)</span>
           <input type="number" min={160} max={2160} value={h} onChange={(e) => setH(Number(e.target.value))} className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] font-mono-num" />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-slate-500">FPS</span>
+          <input type="number" min={1} max={60} value={fps} onChange={(e) => setFps(Number(e.target.value))} className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] font-mono-num" />
         </label>
       </div>
 
@@ -365,6 +408,7 @@ export const CanvasSizeModal: React.FC<{ engine: StudioEngine; snap: EngineSnaps
           type="button"
           onClick={() => {
             engine.setCanvasSizeAndBg(w, h, mode, bg);
+            if (fps !== snap.fps) engine.setFps(fps);
             onClose();
           }}
           className="h-8 px-4 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"

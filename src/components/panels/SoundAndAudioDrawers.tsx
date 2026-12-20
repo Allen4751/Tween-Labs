@@ -257,6 +257,18 @@ export const MultiAudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose 
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
+                      onClick={() => engine.toggleExtraAudioSolo(tr.id)}
+                      title={tr.solo ? 'Unsolo track' : 'Solo track'}
+                      className={`h-7 px-1.5 rounded-md text-[10px] font-bold cursor-pointer transition ${
+                        tr.solo
+                          ? 'bg-amber-500 text-white'
+                          : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      S
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => engine.toggleExtraAudioMute(tr.id)}
                       title={isMuted ? 'Unmute track' : 'Mute track'}
                       className={`p-1.5 rounded-md cursor-pointer ${
@@ -320,6 +332,32 @@ export const MultiAudioDrawer: React.FC<DrawerProps> = ({ engine, snap, onClose 
                       step={0.1}
                       value={tr.trimEnd}
                       onChange={(e) => engine.updateExtraAudio(tr.id, { trimEnd: Number(e.target.value) })}
+                      className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num"
+                    />
+                  </label>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="block">
+                    <span className="text-[10px] text-slate-500">Fade In (s)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      step={0.1}
+                      value={tr.fadeIn || 0}
+                      onChange={(e) => engine.setExtraAudioFade(tr.id, { fadeIn: Number(e.target.value) })}
+                      className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[10px] text-slate-500">Fade Out (s)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      step={0.1}
+                      value={tr.fadeOut || 0}
+                      onChange={(e) => engine.setExtraAudioFade(tr.id, { fadeOut: Number(e.target.value) })}
                       className="w-full h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] font-mono-num"
                     />
                   </label>

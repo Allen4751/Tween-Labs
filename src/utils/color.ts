@@ -23,3 +23,27 @@ export function clamp(v: number, a: number, b: number): number {
 export function isValidHex(c: string): boolean {
   return /^#[0-9a-f]{6}$/i.test(c);
 }
+
+export function rgbToHex(r: number, g: number, b: number): string {
+  const cr = clamp(Math.round(r), 0, 255);
+  const cg = clamp(Math.round(g), 0, 255);
+  const cb = clamp(Math.round(b), 0, 255);
+  return (
+    '#' +
+    ((1 << 24) + (cr << 16) + (cg << 8) + cb)
+      .toString(16)
+      .slice(1)
+  );
+}
+
+export function normalizeHex(raw: string): string | null {
+  const s = raw.trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(s)) {
+    return `#${s[0]}${s[0]}${s[1]}${s[1]}${s[2]}${s[2]}`.toLowerCase();
+  }
+  if (/^[0-9a-f]{6}$/i.test(s)) {
+    return `#${s}`.toLowerCase();
+  }
+  return null;
+}
+

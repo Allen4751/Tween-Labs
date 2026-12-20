@@ -37,6 +37,36 @@ export function brushSeg(
     paintSeg(g, a, b, w);
     return;
   }
+  if (brush === 'marker') {
+    const baseAlpha = g.globalAlpha;
+    g.save();
+    g.globalAlpha = baseAlpha * 0.78;
+    g.strokeStyle = color;
+    g.lineWidth = w * 1.15;
+    g.lineCap = 'square';
+    g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(a.x, a.y);
+    g.lineTo(b.x, b.y);
+    g.stroke();
+    g.restore();
+    return;
+  }
+  if (brush === 'highlighter') {
+    const baseAlpha = g.globalAlpha;
+    g.save();
+    g.globalAlpha = Math.min(0.32, baseAlpha * 0.34);
+    g.strokeStyle = color;
+    g.lineWidth = Math.max(8, w * 1.8);
+    g.lineCap = 'butt';
+    g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(a.x, a.y);
+    g.lineTo(b.x, b.y);
+    g.stroke();
+    g.restore();
+    return;
+  }
   const len = Math.hypot(b.x - a.x, b.y - a.y);
   const sp = Math.max(0.8, w * (brush === 'soft' ? 0.1 : brush === 'pencil' ? 0.35 : 0.12));
   const n = Math.max(1, Math.ceil(len / sp));
@@ -344,6 +374,8 @@ export function floodFillCanvas(
   H: number,
   color: string,
   alpha: number,
+  tolerance = 44,
+  gapClose = 0,
 ): void {
   sx = Math.floor(sx);
   sy = Math.floor(sy);
@@ -360,14 +392,49 @@ export function floodFillCanvas(
   const ta = d[i0 + 3];
   if (ta === a && tr === r && tg === gr && tb === b) return;
   const transparentSeed = ta < 16;
+  const tolSum = clamp(Math.round(tolerance), 4, 240);
+  const tolA = clamp(Math.round(tolSum * 0.8), 12, 180);
+
+  // Optional gap-closing barrier mask: dilate non-matching edge pixels by `gapClose` px
+  // so small openings in ink lines do not leak fill across the whole canvas.
+  const gRad = clamp(Math.round(gapClose), 0, 4);
+  let barrier: Uint8Array | null = null;
+  if (gRad > 0 && transparentSeed) {
+    const raw = new Uint8Array(W * H);
+    for (let p = 0; p < W * H; p++) {
+      if (d[p * 4 + 3] > 24) raw[p] = 1;
+    }
+    const dil = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) {
+      const y0 = Math.max(0, y - gRad);
+      const y1 = Math.min(H - 1, y + gRad);
+      for (let x = 0; x < W; x++) {
+        if (!raw[y * W + x]) continue;
+        const x0 = Math.max(0, x - gRad);
+        const x1 = Math.min(W - 1, x + gRad);
+        for (let yy = y0; yy <= y1; yy++) {
+          const row = yy * W;
+          for (let xx = x0; xx <= x1; xx++) dil[row + xx] = 1;
+        }
+      }
+    }
+    barrier = dil;
+  }
+
   const match = (i: number) => {
+    const p = i >> 2;
+    if (barrier && barrier[p]) return false;
     if (transparentSeed) return d[i + 3] <= 24;
     return (
-      Math.abs(d[i + 3] - ta) <= 36 &&
-      Math.abs(d[i] - tr) + Math.abs(d[i + 1] - tg) + Math.abs(d[i + 2] - tb) <= 44
+      Math.abs(d[i + 3] - ta) <= tolA &&
+      Math.abs(d[i] - tr) + Math.abs(d[i + 1] - tg) + Math.abs(d[i + 2] - tb) <= tolSum
     );
   };
   const seen = new Uint8Array(W * H);
+  // If the seed itself falls inside the dilated barrier margin, still fill directly when open
+  if (barrier && barrier[sy * W + sx] && d[i0 + 3] <= 24) {
+    barrier = null;
+  }
   const st: number[] = [sx, sy];
   while (st.length) {
     const y = st.pop()!;
@@ -393,6 +460,23 @@ export function floodFillCanvas(
         } else if (!m) dn = false;
       }
       x++;
+    }
+  }
+  // If gap closing was active, expand the filled mask back up to the true ink edge
+  if (gRad > 0 && transparentSeed && barrier) {
+    for (let step = 0; step < gRad; step++) {
+      const next = seen.slice();
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const p = y * W + x;
+          if (seen[p] !== 1) continue;
+          if (x > 0 && next[p - 1] === 0 && d[(p - 1) * 4 + 3] <= 24) next[p - 1] = 1;
+          if (x < W - 1 && next[p + 1] === 0 && d[(p + 1) * 4 + 3] <= 24) next[p + 1] = 1;
+          if (y > 0 && next[p - W] === 0 && d[(p - W) * 4 + 3] <= 24) next[p - W] = 1;
+          if (y < H - 1 && next[p + W] === 0 && d[(p + W) * 4 + 3] <= 24) next[p + W] = 1;
+        }
+      }
+      seen.set(next);
     }
   }
   for (let y = 0; y < H; y++) {

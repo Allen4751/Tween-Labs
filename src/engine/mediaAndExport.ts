@@ -511,6 +511,31 @@ export function buildAdaptiveGifPalette(hist: Uint32Array): {
   return { pal, palCount, mapRgb555 };
 }
 
+export function computeExportDimensions(w: number, h: number, scale = 1): { width: number; height: number } {
+  const s = Math.max(0.25, Math.min(2, Number.isFinite(scale) ? scale : 1));
+  const width = Math.max(2, (Math.round(w * s) + 1) & ~1);
+  const height = Math.max(2, (Math.round(h * s) + 1) & ~1);
+  return { width, height };
+}
+
+export function computeAudioFadeGain(
+  elapsedSec: number,
+  clipDurSec: number,
+  fadeInSec = 0,
+  fadeOutSec = 0,
+): number {
+  if (clipDurSec <= 0) return 0;
+  const t = Math.max(0, Math.min(clipDurSec, elapsedSec));
+  let gain = 1;
+  if (fadeInSec > 0 && t < fadeInSec) {
+    gain = Math.min(gain, t / fadeInSec);
+  }
+  if (fadeOutSec > 0 && t > clipDurSec - fadeOutSec) {
+    gain = Math.min(gain, (clipDurSec - t) / fadeOutSec);
+  }
+  return Math.max(0, Math.min(1, gain));
+}
+
 export async function exportGifFromFrames(
   frames: FrameData[],
   renderFn: (f: FrameData, i: number, cv: HTMLCanvasElement, edit: boolean) => void,
@@ -521,11 +546,14 @@ export async function exportGifFromFrames(
   onProgress?: (cur: number, total: number, detail?: string) => void,
   shouldCancel?: () => boolean,
   saveFn?: (filename: string, blob: Blob) => Promise<'saved' | 'cancelled'>,
+  scale = 1,
 ): Promise<boolean> {
   if (!frames.length || w <= 0 || h <= 0) return false;
-  const s = Math.min(1, 560 / Math.max(w, h));
-  const W2 = Math.max(2, (Math.round(w * s) + 1) & ~1);
-  const H2 = Math.max(2, (Math.round(h * s) + 1) & ~1);
+  const targetDims = computeExportDimensions(w, h, scale);
+  const maxGifSide = Math.max(560, Math.min(960, Math.max(targetDims.width, targetDims.height)));
+  const s = Math.min(1, maxGifSide / Math.max(targetDims.width, targetDims.height));
+  const W2 = Math.max(2, (Math.round(targetDims.width * s) + 1) & ~1);
+  const H2 = Math.max(2, (Math.round(targetDims.height * s) + 1) & ~1);
   const c = document.createElement('canvas');
   c.width = W2;
   c.height = H2;
@@ -613,15 +641,27 @@ export async function exportPngZipFromFrames(
   onProgress?: (cur: number, total: number) => void,
   shouldCancel?: () => boolean,
   saveFn?: (filename: string, blob: Blob) => Promise<'saved' | 'cancelled'>,
+  scale = 1,
 ): Promise<boolean> {
   if (!frames.length || w <= 0 || h <= 0) return false;
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
+  const dims = computeExportDimensions(w, h, scale);
+  const src = document.createElement('canvas');
+  src.width = w;
+  src.height = h;
+  const c = dims.width === w && dims.height === h ? src : document.createElement('canvas');
+  if (c !== src) {
+    c.width = dims.width;
+    c.height = dims.height;
+  }
+  const cg = c !== src ? c.getContext('2d')! : null;
   const files: { name: string; data: Uint8Array }[] = [];
   for (let i = 0; i < frames.length; i++) {
     if (shouldCancel?.()) return false;
-    renderFn(frames[i], i, c, false);
+    renderFn(frames[i], i, src, false);
+    if (cg) {
+      cg.clearRect(0, 0, c.width, c.height);
+      cg.drawImage(src, 0, 0, c.width, c.height);
+    }
     const blob = await new Promise<Blob | null>((res) => c.toBlob(res, 'image/png'));
     if (blob) {
       files.push({
@@ -710,6 +750,9 @@ export async function exportVideoFromFrames(opts: {
   audStartFrame: number;
   audTrim: number;
   extraTracks: AudioTrackClip[];
+  scale?: number;
+  quality?: 'draft' | 'standard' | 'high';
+  includeAudio?: boolean;
   onProgress?: (cur: number, total: number) => void;
   shouldCancel?: () => boolean;
   saveVideoFn?: (
@@ -718,7 +761,27 @@ export async function exportVideoFromFrames(opts: {
     recordedExt: 'mp4' | 'webm',
   ) => Promise<{ status: 'saved' | 'cancelled'; ext: 'mp4' | 'webm' }>;
 }): Promise<VideoExportResult> {
-  const { fmt, frames, renderFn, w, h, fps, name, audBlob, audVol, audMuted, audStartFrame, audTrim, extraTracks, onProgress, shouldCancel, saveVideoFn } = opts;
+  const {
+    fmt,
+    frames,
+    renderFn,
+    w,
+    h,
+    fps,
+    name,
+    audBlob,
+    audVol,
+    audMuted,
+    audStartFrame,
+    audTrim,
+    extraTracks,
+    scale = 1,
+    quality = 'standard',
+    includeAudio = true,
+    onProgress,
+    shouldCancel,
+    saveVideoFn,
+  } = opts;
   if (!frames.length || w <= 0 || h <= 0) return null;
   const mp4 = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/mp4'];
   const webm = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
@@ -726,9 +789,16 @@ export async function exportVideoFromFrames(opts: {
   const mime = list.find((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m));
   if (!mime) return null;
 
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
+  const dims = computeExportDimensions(w, h, scale);
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = w;
+  srcCanvas.height = h;
+  const c = dims.width === w && dims.height === h ? srcCanvas : document.createElement('canvas');
+  if (c !== srcCanvas) {
+    c.width = dims.width;
+    c.height = dims.height;
+  }
+  const cg = c !== srcCanvas ? c.getContext('2d')! : null;
   let stream = c.captureStream(0);
   let track = stream.getVideoTracks()[0] as MediaStreamTrack & { requestFrame?: () => void };
   if (!track || typeof track.requestFrame !== 'function') {
@@ -739,7 +809,8 @@ export async function exportVideoFromFrames(opts: {
 
   let ac: AudioContext | null = null;
   const cleanups: (() => void)[] = [];
-  if (audBlob || extraTracks.length) {
+  const hasAnySolo = extraTracks.some((tr) => tr.solo);
+  if (includeAudio && (audBlob || extraTracks.length)) {
     try {
       const AC =
         window.AudioContext ||
@@ -747,17 +818,37 @@ export async function exportVideoFromFrames(opts: {
       ac = new AC();
       if (ac.state === 'suspended') await ac.resume().catch(() => {});
       const dst = ac.createMediaStreamDestination();
-      const addClip = async (blob: Blob, off: number, trim: number, trimEnd: number, vol: number) => {
+      const addClip = async (
+        blob: Blob,
+        off: number,
+        trim: number,
+        trimEnd: number,
+        vol: number,
+        fadeIn = 0,
+        fadeOut = 0,
+      ) => {
         if (!ac) return;
         const buf = await ac.decodeAudioData(await blob.arrayBuffer());
         const src = ac.createBufferSource();
         src.buffer = buf;
         const gn = ac.createGain();
-        gn.gain.value = vol;
-        src.connect(gn).connect(dst);
         const start = ac.currentTime + Math.max(0, off);
         const skip = Math.max(0, trim - Math.min(0, off));
         const dur = Math.max(0.05, buf.duration - skip - (trimEnd || 0));
+        const fi = Math.min(Math.max(0, fadeIn), dur * 0.5);
+        const fo = Math.min(Math.max(0, fadeOut), dur * 0.5);
+        if (fi > 0) {
+          gn.gain.setValueAtTime(0.0001, start);
+          gn.gain.linearRampToValueAtTime(vol, start + fi);
+        } else {
+          gn.gain.setValueAtTime(vol, start);
+        }
+        if (fo > 0) {
+          const fadeOutAt = Math.max(start + fi, start + dur - fo);
+          gn.gain.setValueAtTime(vol, fadeOutAt);
+          gn.gain.linearRampToValueAtTime(0.0001, start + dur);
+        }
+        src.connect(gn).connect(dst);
         if (skip < buf.duration) src.start(start, skip, dur);
         cleanups.push(() => {
           try {
@@ -767,9 +858,14 @@ export async function exportVideoFromFrames(opts: {
           }
         });
       };
-      if (audBlob && !audMuted && audVol > 0) await addClip(audBlob, (audStartFrame - 1) / Math.max(1, fps), audTrim, 0, audVol);
+      if (!hasAnySolo && audBlob && !audMuted && audVol > 0) {
+        await addClip(audBlob, (audStartFrame - 1) / Math.max(1, fps), audTrim, 0, audVol);
+      }
       for (const tr of extraTracks) {
-        if (!tr.muted && tr.vol > 0) await addClip(tr.blob, tr.offset, tr.trim || 0, tr.trimEnd || 0, tr.vol);
+        const active = hasAnySolo ? !!tr.solo : !tr.muted;
+        if (active && tr.vol > 0) {
+          await addClip(tr.blob, tr.offset, tr.trim || 0, tr.trimEnd || 0, tr.vol, tr.fadeIn || 0, tr.fadeOut || 0);
+        }
       }
       dst.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
     } catch {
@@ -777,8 +873,9 @@ export async function exportVideoFromFrames(opts: {
     }
   }
 
+  const videoBitsPerSecond = quality === 'high' ? 10_000_000 : quality === 'draft' ? 2_500_000 : 6_000_000;
   const chunks: BlobPart[] = [];
-  const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6_000_000 });
+  const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond });
   rec.ondataavailable = (e) => {
     if (e.data.size) chunks.push(e.data);
   };
@@ -795,7 +892,11 @@ export async function exportVideoFromFrames(opts: {
       cancelled = true;
       break;
     }
-    renderFn(frames[i], i, c, false);
+    renderFn(frames[i], i, srcCanvas, false);
+    if (cg) {
+      cg.clearRect(0, 0, c.width, c.height);
+      cg.drawImage(srcCanvas, 0, 0, c.width, c.height);
+    }
     if (track?.requestFrame) track.requestFrame();
     if (onProgress) onProgress(i + 1, frames.length);
     targetMs += ((frames[i].hold || 1) * 1000) / Math.max(1, fps);

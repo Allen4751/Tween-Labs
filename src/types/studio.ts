@@ -15,7 +15,7 @@ export type ToolId =
   | 'marq'
   | 'hand';
 
-export type BrushId = 'round' | 'pencil' | 'soft' | 'chalk' | 'chisel' | 'calli';
+export type BrushId = 'round' | 'pencil' | 'soft' | 'chalk' | 'chisel' | 'calli' | 'marker' | 'highlighter';
 
 export type EasingId =
   | 'linear'
@@ -238,6 +238,9 @@ export interface AudioTrackClip {
   el: HTMLAudioElement;
   vol: number;
   muted?: boolean;
+  solo?: boolean;
+  fadeIn?: number;
+  fadeOut?: number;
   offset: number;
   trim: number;
   trimEnd: number;
@@ -411,9 +414,16 @@ export interface EngineSnapshot {
   safeGuides: boolean;
   onion: boolean;
   onionN: number;
+  onionPrevN: number;
+  onionNextN: number;
+  onionPrevColor: string;
+  onionNextColor: string;
   onionOpacityPct: number;
+  fillTol: number;
+  fillGapClose: number;
   loop: boolean;
   fps: number;
+  playbackSpeed: number;
   playing: boolean;
   sessionPaused: boolean;
   recording: boolean;
@@ -446,6 +456,9 @@ export interface EngineSnapshot {
     name: string;
     vol: number;
     muted?: boolean;
+    solo?: boolean;
+    fadeIn?: number;
+    fadeOut?: number;
     offset: number;
     trim: number;
     trimEnd: number;
@@ -455,6 +468,7 @@ export interface EngineSnapshot {
   hasSelection: boolean;
   selection: SelectionPropsSnapshot | null;
   hasClipboard: boolean;
+  hasFrameClipboard: boolean;
   memMb: number;
   camKeysFrames: number[];
   currentFrameCam: CameraKey | null;

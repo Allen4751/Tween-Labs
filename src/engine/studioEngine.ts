@@ -265,6 +265,9 @@ export class StudioEngine {
   private bsplineDragMoved = false;
   private bsplineHoverIdx: number | null = null;
   private touchedEraseIds = new Set<string>();
+  private eraserMaskC: HTMLCanvasElement | null = null;
+  private eraserBaseL: HTMLCanvasElement | null = null;
+  private eraserBaseObjs: Map<string, HTMLCanvasElement> | null = null;
   rigOverlay:
     | null
     | { kind: 'stick'; rig: RigState; autoStamp: boolean; onSync?: (rig: RigState) => void }
@@ -282,7 +285,15 @@ export class StudioEngine {
 
   onion = false;
   onionN = 2;
+  onionPrevN = 2;
+  onionNextN = 2;
+  onionPrevColor = '#e8472f';
+  onionNextColor = '#2563eb';
   onionOp = 0.28;
+  fillTol = 44;
+  fillGapClose = 0;
+  playbackSpeed = 1;
+  private frameClip: FrameData | null = null;
 
   ruler: RulerState = { on: false, x1: 0, y1: 270, x2: 960, y2: 270 };
   private rulerInitialized = false;
@@ -567,9 +578,16 @@ export class StudioEngine {
       safeGuides: this.safeGuides,
       onion: this.onion,
       onionN: this.onionN,
+      onionPrevN: this.onionPrevN,
+      onionNextN: this.onionNextN,
+      onionPrevColor: this.onionPrevColor,
+      onionNextColor: this.onionNextColor,
       onionOpacityPct: Math.round(this.onionOp * 100),
+      fillTol: this.fillTol,
+      fillGapClose: this.fillGapClose,
       loop: this.loop,
       fps: this.fps,
+      playbackSpeed: this.playbackSpeed,
       playing: this.playing,
       sessionPaused: this.pausedSession,
       recording: this.recording,
@@ -602,6 +620,9 @@ export class StudioEngine {
         name: t.name,
         vol: t.vol,
         muted: !!t.muted,
+        solo: !!t.solo,
+        fadeIn: t.fadeIn || 0,
+        fadeOut: t.fadeOut || 0,
         offset: t.offset,
         trim: t.trim,
         trimEnd: t.trimEnd,
@@ -611,6 +632,7 @@ export class StudioEngine {
       hasSelection: !!this.floatSel,
       selection: selSnap,
       hasClipboard: !!this.selClip,
+      hasFrameClipboard: !!this.frameClip,
       memMb: projectMemMB(this.frames, this.W, this.H, this.totalUndoBytes()),
       camKeysFrames: camKeys,
       currentFrameCam: f && f.cam ? Object.assign({}, f.cam) : null,
@@ -1347,11 +1369,16 @@ export class StudioEngine {
         this.drawLayerOn(b, fr, j);
       });
     };
-    // Smooth perceptual falloff keeps 2–4 neighbor frames readable; draw furthest first
-    for (let k = this.onionN; k >= 1; k--) {
+    // Smooth perceptual falloff keeps 1–4 neighbor frames readable; draw furthest first
+    const maxK = Math.max(this.onionPrevN, this.onionNextN);
+    for (let k = maxK; k >= 1; k--) {
       const alpha = this.onionOp * Math.pow(0.68, k - 1);
-      if (this.fi - k >= 0) tint(drawAll(this.frames[this.fi - k]), '#e8472f', alpha);
-      if (this.fi + k < this.frames.length) tint(drawAll(this.frames[this.fi + k]), '#2563eb', alpha);
+      if (k <= this.onionPrevN && this.fi - k >= 0) {
+        tint(drawAll(this.frames[this.fi - k]), this.onionPrevColor, alpha);
+      }
+      if (k <= this.onionNextN && this.fi + k < this.frames.length) {
+        tint(drawAll(this.frames[this.fi + k]), this.onionNextColor, alpha);
+      }
     }
   }
 
@@ -2575,12 +2602,13 @@ export class StudioEngine {
     }
 
     const m = this.curF().meta[this.li];
-    if (m.locked) {
-      this.toast('Layer is locked');
-      return;
-    }
+    // Eyedropper is read-only, so a locked layer must not block it.
     if (this.tool === 'pick') {
       this.pickAt(p);
+      return;
+    }
+    if (m.locked) {
+      this.toast('Layer is locked');
       return;
     }
     if (!m.visible) {
@@ -2770,11 +2798,11 @@ export class StudioEngine {
           b: snapObjs(L),
         });
         if (L._objs && L._objs.length) this.flattenObjs(L);
-        floodFillCanvas(L, p.x, p.y, this.W, this.H, this.color, this.penState.alpha);
+        floodFillCanvas(L, p.x, p.y, this.W, this.H, this.color, this.penState.alpha, this.fillTol, this.fillGapClose);
         if (this.symmetryOn) {
           const mp = this.mirrorPoint(p);
           if (Math.hypot(mp.x - p.x, mp.y - p.y) > 4) {
-            floodFillCanvas(L, mp.x, mp.y, this.W, this.H, this.color, this.penState.alpha);
+            floodFillCanvas(L, mp.x, mp.y, this.W, this.H, this.color, this.penState.alpha, this.fillTol, this.fillGapClose);
           }
         }
         L._d = 1;
@@ -2831,10 +2859,20 @@ export class StudioEngine {
           d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
           b: snapObjsDeep(L),
         });
-        this.eraseStrokeSegmentOnLayer(L, sp, sp, w, st.alpha);
-        if (this.symmetryOn) {
-          const mp = this.mirrorPoint(sp);
-          this.eraseStrokeSegmentOnLayer(L, mp, mp, w, st.alpha);
+        if (st.alpha < 0.995) {
+          this.beginPartialErase(L);
+          this.applyPartialEraseSegment(L, sp, sp, w, st.alpha);
+          if (this.symmetryOn) {
+            const mp = this.mirrorPoint(sp);
+            this.applyPartialEraseSegment(L, mp, mp, w, st.alpha);
+          }
+        } else {
+          this.disposePartialErase();
+          this.eraseStrokeSegmentOnLayer(L, sp, sp, w, 1);
+          if (this.symmetryOn) {
+            const mp = this.mirrorPoint(sp);
+            this.eraseStrokeSegmentOnLayer(L, mp, mp, w, 1);
+          }
         }
         this.render();
         return;
@@ -3385,9 +3423,16 @@ export class StudioEngine {
       const w = st.size * this.pressScale(e.pressure);
       if (this.drag.mode === 'eraser') {
         const L = this.curL();
-        this.eraseStrokeSegmentOnLayer(L, this.drag.last, n, w, st.alpha);
-        if (this.symmetryOn) {
-          this.eraseStrokeSegmentOnLayer(L, this.mirrorPoint(this.drag.last), this.mirrorPoint(n), w, st.alpha);
+        if (this.eraserMaskC) {
+          this.applyPartialEraseSegment(L, this.drag.last, n, w, st.alpha);
+          if (this.symmetryOn) {
+            this.applyPartialEraseSegment(L, this.mirrorPoint(this.drag.last), this.mirrorPoint(n), w, st.alpha);
+          }
+        } else {
+          this.eraseStrokeSegmentOnLayer(L, this.drag.last, n, w, st.alpha);
+          if (this.symmetryOn) {
+            this.eraseStrokeSegmentOnLayer(L, this.mirrorPoint(this.drag.last), this.mirrorPoint(n), w, st.alpha);
+          }
         }
         this.drag.last = n;
         this.render();
@@ -3839,15 +3884,28 @@ export class StudioEngine {
         const wTail = st.size * this.pressScale(e.pressure);
         if (d.mode === 'eraser') {
           const L = this.curL();
-          this.eraseStrokeSegmentOnLayer(L, d.last, d.rawLast, wTail, st.alpha);
-          if (this.symmetryOn) {
-            this.eraseStrokeSegmentOnLayer(
-              L,
-              this.mirrorPoint(d.last),
-              this.mirrorPoint(d.rawLast),
-              wTail,
-              st.alpha,
-            );
+          if (this.eraserMaskC) {
+            this.applyPartialEraseSegment(L, d.last, d.rawLast, wTail, st.alpha);
+            if (this.symmetryOn) {
+              this.applyPartialEraseSegment(
+                L,
+                this.mirrorPoint(d.last),
+                this.mirrorPoint(d.rawLast),
+                wTail,
+                st.alpha,
+              );
+            }
+          } else {
+            this.eraseStrokeSegmentOnLayer(L, d.last, d.rawLast, wTail, st.alpha);
+            if (this.symmetryOn) {
+              this.eraseStrokeSegmentOnLayer(
+                L,
+                this.mirrorPoint(d.last),
+                this.mirrorPoint(d.rawLast),
+                wTail,
+                st.alpha,
+              );
+            }
           }
         } else {
           const tg = this.liveC!.getContext('2d')!;
@@ -3903,6 +3961,7 @@ export class StudioEngine {
         this.render();
         this.emit();
       } else {
+        this.disposePartialErase();
         this.trimErasedObjects(this.curL());
         this.dirty();
         this.render();
@@ -4236,7 +4295,7 @@ export class StudioEngine {
     objsOf(L).forEach((n) => paintNode(tg, n, 1));
     const before = tg.getImageData(0, 0, this.W, this.H);
     const beforeAlphaAtSeed = before.data[(y * this.W + x) * 4 + 3];
-    floodFillCanvas(T, x, y, this.W, this.H, this.color, this.penState.alpha);
+    floodFillCanvas(T, x, y, this.W, this.H, this.color, this.penState.alpha, this.fillTol, this.fillGapClose);
     const after = tg.getImageData(0, 0, this.W, this.H);
     const a = after.data;
     const b = before.data;
@@ -4311,6 +4370,112 @@ export class StudioEngine {
   }
 
   // ---------- Object helpers ----------
+  private beginPartialErase(L: LayerCanvas): void {
+    this.disposePartialErase();
+    this.eraserMaskC = makeCanvas(this.W, this.H);
+    this.eraserBaseL = cloneCanvas(L);
+    this.eraserBaseObjs = new Map();
+  }
+
+  private disposePartialErase(): void {
+    if (this.eraserMaskC) {
+      disposeCanvas(this.eraserMaskC);
+      this.eraserMaskC = null;
+    }
+    if (this.eraserBaseL) {
+      disposeCanvas(this.eraserBaseL);
+      this.eraserBaseL = null;
+    }
+    if (this.eraserBaseObjs) {
+      this.eraserBaseObjs.forEach((bmp) => disposeCanvas(bmp));
+      this.eraserBaseObjs.clear();
+      this.eraserBaseObjs = null;
+    }
+  }
+
+  private applyPartialEraseSegment(
+    L: LayerCanvas,
+    pA: Point,
+    pB: Point,
+    w: number,
+    alpha: number,
+  ): void {
+    if (!this.eraserMaskC || !this.eraserBaseL) {
+      this.eraseStrokeSegmentOnLayer(L, pA, pB, w, alpha);
+      return;
+    }
+    const mg = this.eraserMaskC.getContext('2d')!;
+    mg.save();
+    mg.globalAlpha = 1;
+    mg.fillStyle = '#000';
+    mg.strokeStyle = '#000';
+    paintSeg(mg, pA, pB, w);
+    mg.restore();
+
+    const g = L.getContext('2d')!;
+    g.save();
+    g.globalCompositeOperation = 'copy';
+    g.globalAlpha = 1;
+    g.drawImage(this.eraserBaseL, 0, 0);
+    g.restore();
+    g.save();
+    g.globalCompositeOperation = 'destination-out';
+    g.globalAlpha = alpha;
+    g.drawImage(this.eraserMaskC, 0, 0);
+    g.restore();
+
+    const objs = L._objs;
+    if (objs && objs.length && this.eraserBaseObjs) {
+      const pad = w / 2 + 6;
+      const sx0 = Math.min(pA.x, pB.x) - pad;
+      const sy0 = Math.min(pA.y, pB.y) - pad;
+      const sx1 = Math.max(pA.x, pB.x) + pad;
+      const sy1 = Math.max(pA.y, pB.y) + pad;
+
+      for (const o of objs) {
+        if (!this.eraserBaseObjs.has(o.id)) {
+          const b = nodeBounds(o);
+          if (b.x1 < sx0 || b.x0 > sx1 || b.y1 < sy0 || b.y0 > sy1) continue;
+          if (o.outline && o.outline.width > 0) {
+            const rb = getNodeRenderBitmap(o);
+            o.bmp = cloneCanvas(rb.bmp);
+            o.w = rb.w;
+            o.h = rb.h;
+            o.outline = null;
+            o._outCache = null;
+          } else {
+            o.bmp = cloneCanvas(o.bmp);
+          }
+          delete o.bmp._url;
+          this.eraserBaseObjs.set(o.id, cloneCanvas(o.bmp));
+          o.shape = null;
+          o.textSpec = null;
+          o._outCache = null;
+          o.kids = null;
+          this.touchedEraseIds.add(o.id);
+        }
+        const base = this.eraserBaseObjs.get(o.id);
+        if (!base) continue;
+        const bg = o.bmp.getContext('2d')!;
+        bg.save();
+        bg.globalCompositeOperation = 'copy';
+        bg.globalAlpha = 1;
+        bg.drawImage(base, 0, 0);
+        bg.restore();
+        bg.save();
+        bg.globalCompositeOperation = 'destination-out';
+        bg.globalAlpha = alpha;
+        bg.translate(o.w / 2, o.h / 2);
+        bg.scale(1 / (o.sx || 1), 1 / (o.sy || 1));
+        bg.rotate(-(o.rot || 0));
+        bg.translate(-o.cx, -o.cy);
+        bg.drawImage(this.eraserMaskC, 0, 0);
+        bg.restore();
+      }
+    }
+    L._d = 1;
+  }
+
   private eraseStrokeSegmentOnLayer(
     L: LayerCanvas,
     pA: Point,
@@ -4770,13 +4935,10 @@ export class StudioEngine {
     if (t !== 'sel' && t !== 'pick' && t !== 'hand') {
       this.lastDrawTool = t;
     }
-    const switchingNewTool = t !== this.tool;
     this.tool = t;
-    if (switchingNewTool && !opts?.preserveColor && t !== 'sel') {
-      // Every newly picked drawing/shape tool starts with pure black by default
-      this.color = '#000000';
-      if (t !== 'pick') this.lastDrawColor = '#000000';
-    }
+    // Keep the user's chosen color across tool switches. Resetting to black
+    // here made every tool change feel like the color picker was broken.
+    void opts;
     this.emit();
     this.drawUI();
   }
@@ -4999,9 +5161,51 @@ export class StudioEngine {
 
   setOnion(on?: boolean, frames?: number, opacityPct?: number): void {
     if (on != null) this.onion = on;
-    if (frames != null) this.onionN = clamp(frames, 1, 4);
+    if (frames != null) {
+      const n = clamp(frames, 1, 4);
+      this.onionN = n;
+      this.onionPrevN = n;
+      this.onionNextN = n;
+    }
     if (opacityPct != null) this.onionOp = clamp(opacityPct, 5, 80) / 100;
     this.drawOnion();
+    this.emit();
+  }
+
+  setOnionAdvanced(patch: {
+    prevN?: number;
+    nextN?: number;
+    prevColor?: string;
+    nextColor?: string;
+    opacityPct?: number;
+    on?: boolean;
+  }): void {
+    if (patch.on != null) this.onion = patch.on;
+    if (patch.prevN != null) this.onionPrevN = clamp(Math.round(patch.prevN), 0, 4);
+    if (patch.nextN != null) this.onionNextN = clamp(Math.round(patch.nextN), 0, 4);
+    if (patch.prevColor && isValidHex(patch.prevColor)) this.onionPrevColor = patch.prevColor.toLowerCase();
+    if (patch.nextColor && isValidHex(patch.nextColor)) this.onionNextColor = patch.nextColor.toLowerCase();
+    if (patch.opacityPct != null) this.onionOp = clamp(patch.opacityPct, 5, 80) / 100;
+    this.onionN = Math.max(1, Math.max(this.onionPrevN, this.onionNextN));
+    this.drawOnion();
+    this.emit();
+  }
+
+  setFillOptions(patch: { tolerance?: number; gapClose?: number }): void {
+    if (patch.tolerance != null) this.fillTol = clamp(Math.round(patch.tolerance), 8, 160);
+    if (patch.gapClose != null) this.fillGapClose = clamp(Math.round(patch.gapClose), 0, 3);
+    this.emit();
+  }
+
+  setPlaybackSpeed(speed: number): void {
+    this.playbackSpeed = clamp(Number.isFinite(speed) ? speed : 1, 0.25, 4);
+    if (this.audEl) this.audEl.playbackRate = this.playbackSpeed;
+    this.extraTracks.forEach((tr) => {
+      tr.el.playbackRate = this.playbackSpeed;
+    });
+    if (this.playing) {
+      this.playStartTime = performance.now() - (this.tickHold * 1000) / Math.max(0.25, this.fps * this.playbackSpeed);
+    }
     this.emit();
   }
 
@@ -6698,6 +6902,31 @@ export class StudioEngine {
     this.emit();
   }
 
+  copyFrame(at?: number): void {
+    this.commitFloat();
+    const src = clamp(at == null ? this.fi : at, 0, this.frames.length - 1);
+    if (this.frameClip) disposeFrame(this.frameClip);
+    this.frameClip = cloneFrame(this.frames[src], this.W, this.H);
+    this.emit();
+    this.toast(`Copied Frame ${src + 1}`);
+  }
+
+  pasteFrame(after?: number): void {
+    if (!this.frameClip) {
+      this.toast('Copy a frame first');
+      return;
+    }
+    this.commitFloat();
+    this.saveStructUndo();
+    const idx = clamp(after == null ? this.fi : after, 0, this.frames.length - 1);
+    this.frames.splice(idx + 1, 0, cloneFrame(this.frameClip, this.W, this.H));
+    this.fi = idx + 1;
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(`Pasted frame at F${this.fi + 1}`);
+  }
+
   private invalidateWaveCache(bumpVersion = true): void {
     this.frameWaveCache = null;
     if (bumpVersion) this.audioAnalysisVersion++;
@@ -7226,7 +7455,7 @@ export class StudioEngine {
     this.emit();
     const step = (now: number) => {
       if (!this.playing) return;
-      const msPerTick = 1000 / this.fps;
+      const msPerTick = 1000 / Math.max(0.25, this.fps * this.playbackSpeed);
       const elapsedTicks = Math.floor((now - this.playStartTime) / msPerTick);
       if (elapsedTicks > this.tickHold) {
         this.tickHold = elapsedTicks;
@@ -7524,6 +7753,7 @@ export class StudioEngine {
     }
     this.invalidateWaveCache();
     this.drawWave();
+    this.dirty();
     this.emit();
   }
 
@@ -7635,6 +7865,7 @@ export class StudioEngine {
     }
     this.invalidateWaveCache();
     this.drawWave();
+    this.dirty();
     this.emit();
   }
 
@@ -7647,6 +7878,25 @@ export class StudioEngine {
       this.previewAudioEl.volume = tr.muted ? 0 : tr.vol;
     }
     this.invalidateWaveCache();
+    this.dirty();
+    this.emit();
+  }
+
+  toggleExtraAudioSolo(id: string): void {
+    const tr = this.extraTracks.find((x) => x.id === id);
+    if (!tr) return;
+    tr.solo = !tr.solo;
+    if (tr.solo) tr.muted = false;
+    this.invalidateWaveCache();
+    this.dirty();
+    this.emit();
+  }
+
+  setExtraAudioFade(id: string, patch: { fadeIn?: number; fadeOut?: number }): void {
+    const tr = this.extraTracks.find((x) => x.id === id);
+    if (!tr) return;
+    if (patch.fadeIn != null) tr.fadeIn = clamp(Number.isFinite(patch.fadeIn) ? patch.fadeIn : 0, 0, 10);
+    if (patch.fadeOut != null) tr.fadeOut = clamp(Number.isFinite(patch.fadeOut) ? patch.fadeOut : 0, 0, 10);
     this.dirty();
     this.emit();
   }
@@ -7865,13 +8115,12 @@ export class StudioEngine {
     await this.addExtraAudioBlob(blob, name, false, false);
   }
 
-  updateExtraAudio(id: string, patch: Partial<Pick<AudioTrackClip, 'vol' | 'offset' | 'trim' | 'trimEnd'>>): void {
+  updateExtraAudio(id: string, patch: Partial<Pick<AudioTrackClip, 'vol' | 'muted' | 'offset' | 'trim' | 'trimEnd'>>): void {
     const tr = this.extraTracks.find((x) => x.id === id);
     if (!tr) return;
-    if (patch.vol != null) {
-      tr.vol = clamp(patch.vol, 0, 1);
-      tr.el.volume = tr.vol;
-    }
+    if (patch.vol != null) tr.vol = clamp(patch.vol, 0, 1);
+    if (patch.muted != null) tr.muted = !!patch.muted;
+    tr.el.volume = tr.muted ? 0 : tr.vol;
     if (patch.offset != null) tr.offset = Math.max(-30, patch.offset);
     if (patch.trim != null) tr.trim = Math.max(0, patch.trim);
     if (patch.trimEnd != null) tr.trimEnd = Math.max(0, patch.trimEnd);
@@ -7906,9 +8155,11 @@ export class StudioEngine {
       : null;
     const remainingRangeSec = rangeEndAnimT != null ? Math.max(0.02, rangeEndAnimT - playT) : null;
 
-    if (this.audEl && !this.audMuted && this.audVol > 0) {
+    const hasAnySolo = this.extraTracks.some((tr) => tr.solo);
+    if (this.audEl && !hasAnySolo && !this.audMuted && this.audVol > 0) {
       const startSec = (this.audStartFrame - 1) / safeFps;
       const t = playT - startSec + this.audTrim;
+      this.audEl.playbackRate = this.playbackSpeed;
       if (t >= 0) {
         if (t < (this.audDuration || this.audBuf?.duration || 9999)) {
           this.audEl.currentTime = t;
@@ -7921,7 +8172,7 @@ export class StudioEngine {
           this.audEl.currentTime = this.audTrim;
           this.audEl.volume = this.audVol;
           this.audEl.play().catch(() => {});
-        }, -t * 1000);
+        }, (-t * 1000) / Math.max(0.25, this.playbackSpeed));
       }
       if (remainingRangeSec != null) {
         this.audEndTimer = setTimeout(() => {
@@ -7930,12 +8181,14 @@ export class StudioEngine {
           } catch {
             // ignore
           }
-        }, remainingRangeSec * 1000);
+        }, (remainingRangeSec * 1000) / Math.max(0.25, this.playbackSpeed));
       }
     }
     this.extraTracks.forEach((tr) => {
-      if (tr.muted || tr.vol <= 0) return;
+      const trackActive = hasAnySolo ? !!tr.solo : !tr.muted;
+      if (!trackActive || tr.vol <= 0) return;
       const t = playT - tr.offset + tr.trim;
+      tr.el.playbackRate = this.playbackSpeed;
       const dur = Number.isFinite(tr.el.duration) && tr.el.duration > 0 ? tr.el.duration : null;
       const maxEnd = dur != null ? Math.max(tr.trim, dur - (tr.trimEnd || 0)) : null;
       const scheduleStop = (remainingSec: number) => {
@@ -7946,7 +8199,7 @@ export class StudioEngine {
           } catch {
             // ignore
           }
-        }, remainingSec * 1000);
+        }, (remainingSec * 1000) / Math.max(0.25, this.playbackSpeed));
       };
 
       if (t >= 0) {
@@ -8617,18 +8870,35 @@ export class StudioEngine {
   // ---------- Import & Export ----------
   async importImages(files: File[]): Promise<void> {
     if (!files.length) return;
+    const sorted = [...files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const { cap } = sorted.length > 1
+      ? importCap(this.frames, this.W, this.H, this.totalUndoBytes())
+      : { cap: 1 };
+    const list = sorted.slice(0, Math.max(1, cap));
+
+    // Decode everything before touching the project or undo history, so a
+    // corrupt file cannot leave a half-imported sequence behind.
+    const decoded: HTMLImageElement[] = [];
+    for (const file of list) {
+      try {
+        decoded.push(await loadImg(await readURL(file)));
+      } catch {
+        this.toast(`Could not import "${file.name}" — the image could not be decoded`);
+        return;
+      }
+    }
+
     this.commitFloat();
     this.saveStructUndo();
-    const sorted = [...files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-    if (sorted.length === 1) {
-      const img = await loadImg(await readURL(sorted[0]));
+    if (list.length === 1) {
+      const img = decoded[0];
       const k = Math.min((this.W * 0.8) / img.width, (this.H * 0.8) / img.height, 1);
       const c = makeCanvas(Math.max(2, Math.round(img.width * k)), Math.max(2, Math.round(img.height * k)));
       c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height);
       c._blank = false;
       c._d = 1;
       if (this.objMode) {
-        this.makeFloat(c, this.W / 2, this.H / 2, { objectName: sorted[0].name.replace(/\.[^.]+$/, ''), _own: true });
+        this.makeFloat(c, this.W / 2, this.H / 2, { objectName: list[0].name.replace(/\.[^.]+$/, ''), _own: true });
         this.tool = 'sel';
       } else {
         const L = this.curL();
@@ -8645,11 +8915,9 @@ export class StudioEngine {
       return;
     }
 
-    const { cap } = importCap(this.frames, this.W, this.H, this.totalUndoBytes());
-    const list = sorted.slice(0, cap);
     const ref = this.curF();
-    for (let i = 0; i < list.length; i++) {
-      const img = await loadImg(await readURL(list[i]));
+    for (let i = 0; i < decoded.length; i++) {
+      const img = decoded[i];
       const f: FrameData = {
         layers: ref.meta.map(() => makeCanvas(this.W, this.H)),
         meta: cloneMetaList(ref.meta),
@@ -8669,7 +8937,11 @@ export class StudioEngine {
     this.render();
     this.dirty();
     this.emit();
-    this.toast(`Imported ${list.length} image frames`);
+    this.toast(
+      list.length < sorted.length
+        ? `Imported ${list.length} image frames (memory cap reached)`
+        : `Imported ${list.length} image frames`,
+    );
   }
 
   async importVideoFile(file: File): Promise<void> {
@@ -8680,8 +8952,9 @@ export class StudioEngine {
     v.playsInline = true;
     try {
       await new Promise<void>((res, rej) => {
-        v.onloadedmetadata = () => res();
-        v.onerror = () => rej(new Error('Could not read video'));
+        const timer = setTimeout(() => rej(new Error('Timed out reading video metadata')), 10000);
+        v.onloadedmetadata = () => { clearTimeout(timer); res(); };
+        v.onerror = () => { clearTimeout(timer); rej(new Error('Could not read video')); };
       });
       const ci = importCap(this.frames, this.W, this.H, this.totalUndoBytes());
       const choice = await this.onVideoDialog(
@@ -8705,9 +8978,11 @@ export class StudioEngine {
       const ref = this.curF();
       for (let i = 0; i < nF; i++) {
         const tm = choice.start + i / choice.fps;
-        v.currentTime = Math.min(v.duration - 0.01, tm);
-        await new Promise<void>((res) => {
-          v.onseeked = () => res();
+        v.currentTime = Math.min(Math.max(0, v.duration - 0.01), tm);
+        await new Promise<void>((res, rej) => {
+          const timer = setTimeout(() => rej(new Error('Timed out extracting a video frame')), 8000);
+          v.onseeked = () => { clearTimeout(timer); res(); };
+          v.onerror = () => { clearTimeout(timer); rej(new Error('Could not extract a video frame')); };
         });
         const f: FrameData = {
           layers: ref.meta.map(() => makeCanvas(this.W, this.H)),
@@ -8810,10 +9085,11 @@ export class StudioEngine {
     this.toast('Export cancelled');
   }
 
-  exportPng(): void {
+  exportPng(transparentBg?: boolean): void {
     this.commitFloat();
     const c = makeCanvas(this.W, this.H);
-    this.drawFrame(this.curF(), this.fi, c, false, this.paperExportHex(false));
+    const bgHex = transparentBg ? null : this.paperExportHex(false);
+    this.drawFrame(this.curF(), this.fi, c, false, bgHex);
     const fname = `${this.projName || 'frame'}_f${this.fi + 1}.png`;
     c.toBlob((b) => {
       disposeCanvas(c);
@@ -8847,7 +9123,7 @@ export class StudioEngine {
     }
   }
 
-  async exportGif(): Promise<void> {
+  async exportGif(opts?: { scale?: number; fps?: number }): Promise<void> {
     this.commitFloat();
     const { frames: expFrames, origIndices } = this.getExpandedFramesForExport();
     this.exportCancelled = false;
@@ -8859,7 +9135,7 @@ export class StudioEngine {
         this.makeExportRenderFn(true, origIndices),
         this.W,
         this.H,
-        this.fps,
+        opts?.fps || this.fps,
         this.projName,
         (cur, total, detail) => {
           if (this.exportCancelled) return;
@@ -8872,6 +9148,7 @@ export class StudioEngine {
         },
         () => this.exportCancelled,
         (filename, blob) => saveExportBlob(filename, blob, 'Animated GIF', 'gif'),
+        opts?.scale ?? 1,
       );
       if (ok) this.toast('GIF ready!');
     } finally {
@@ -8880,16 +9157,22 @@ export class StudioEngine {
     }
   }
 
-  async exportPngZip(): Promise<void> {
+  async exportPngZip(opts?: { scale?: number; transparentBg?: boolean }): Promise<void> {
     this.commitFloat();
     const { frames: expFrames, origIndices } = this.getExpandedFramesForExport();
     this.exportCancelled = false;
     this.exportState = { label: 'Packing PNG Sequence', pct: 0, detail: `Frame 1 / ${expFrames.length}` };
     this.emit();
     try {
+      const renderFn = opts?.transparentBg
+        ? (f: FrameData, i: number, cv: HTMLCanvasElement, edit: boolean) => {
+            const realIdx = origIndices ? (origIndices[i] ?? i) : i;
+            this.drawFrame(f, realIdx, cv, edit, null);
+          }
+        : this.makeExportRenderFn(false, origIndices);
       const ok = await exportPngZipFromFrames(
         expFrames,
-        this.makeExportRenderFn(false, origIndices),
+        renderFn,
         this.W,
         this.H,
         this.projName,
@@ -8904,6 +9187,7 @@ export class StudioEngine {
         },
         () => this.exportCancelled,
         (filename, blob) => saveExportBlob(filename, blob, 'ZIP Archive', 'zip'),
+        opts?.scale ?? 1,
       );
       if (ok) this.toast('PNG ZIP ready!');
     } finally {
@@ -8944,7 +9228,16 @@ export class StudioEngine {
     }
   }
 
-  async exportVideo(fmt: 'webm' | 'mp4'): Promise<void> {
+  async exportVideo(
+    fmt: 'webm' | 'mp4',
+    opts?: {
+      scale?: number;
+      fps?: number;
+      quality?: 'draft' | 'standard' | 'high';
+      includeAudio?: boolean;
+      transparentBg?: boolean;
+    },
+  ): Promise<void> {
     this.commitFloat();
     const { frames: expFrames, origIndices } = this.getExpandedFramesForExport();
     this.exportCancelled = false;
@@ -8957,19 +9250,30 @@ export class StudioEngine {
     };
     this.emit();
     try {
+      const allowAlpha = fmt === 'webm' && !!opts?.transparentBg;
+      const renderFn = allowAlpha
+        ? (f: FrameData, i: number, cv: HTMLCanvasElement, edit: boolean) => {
+            const realIdx = origIndices ? (origIndices[i] ?? i) : i;
+            this.drawFrame(f, realIdx, cv, edit, null);
+          }
+        : this.makeExportRenderFn(true, origIndices);
       const res = await exportVideoFromFrames({
         fmt: recordFmt,
         frames: expFrames,
-        renderFn: this.makeExportRenderFn(true, origIndices),
+        renderFn,
         w: this.W,
         h: this.H,
-        fps: this.fps,
+        fps: opts?.fps || this.fps,
         name: this.projName,
         audBlob: this.audBlob,
         audVol: this.audVol,
+        audMuted: this.audMuted,
         audStartFrame: this.audStartFrame,
         audTrim: this.audTrim,
         extraTracks: this.extraTracks,
+        scale: opts?.scale ?? 1,
+        quality: opts?.quality ?? 'standard',
+        includeAudio: opts?.includeAudio ?? true,
         onProgress: (cur, total) => {
           if (this.exportCancelled) return;
           this.exportState = {
@@ -9019,6 +9323,7 @@ export class StudioEngine {
       this.extraTracks.map(async (t) => ({
         name: t.name,
         vol: t.vol,
+        muted: !!t.muted,
         offset: t.offset,
         trim: t.trim,
         trimEnd: t.trimEnd,
@@ -9039,6 +9344,7 @@ export class StudioEngine {
         onionN: this.onionN,
         audStartFrame: this.audStartFrame,
         audVol: this.audVol,
+        audMuted: this.audMuted,
         audTrim: this.audTrim,
         audName: this.audName,
         paperBg: this.paperBg,
@@ -9117,7 +9423,7 @@ export class StudioEngine {
           const f = new File([b], ea.name);
           await this.addExtraAudio(f);
           const tr = this.extraTracks[this.extraTracks.length - 1];
-          if (tr) this.updateExtraAudio(tr.id, { vol: ea.vol, offset: ea.offset, trim: ea.trim, trimEnd: ea.trimEnd });
+          if (tr) this.updateExtraAudio(tr.id, { vol: ea.vol, muted: !!ea.muted, offset: ea.offset, trim: ea.trim, trimEnd: ea.trimEnd });
         }
       }
     }
@@ -9229,6 +9535,7 @@ export class StudioEngine {
       onionN: this.onionN,
       audStartFrame: this.audStartFrame,
       audVol: this.audVol,
+      audMuted: this.audMuted,
       audTrim: this.audTrim,
       audName: this.audName,
       paperBg: this.paperBg,
@@ -9301,6 +9608,7 @@ export class StudioEngine {
     this.onionN = d.onionN || 2;
     this.audStartFrame = d.audStartFrame || 1;
     this.audVol = d.audVol == null ? 1 : d.audVol;
+    this.audMuted = !!d.audMuted;
     this.audTrim = d.audTrim || 0;
     this.frameGroups = Array.isArray(d.frameGroups) ? d.frameGroups.map((g) => ({ ...g })) : [];
     this.frames = await deserializeFrames(d.frames, this.W, this.H, d.refs, (broken) => {
@@ -9322,11 +9630,11 @@ export class StudioEngine {
     await this.applySerialized(d);
     const au = await IDB.getK<{ blob: Blob; name: string }>('aud:' + id);
     if (au && au.blob) await this.loadAudioBlob(au.blob, au.name || 'audio');
-    const ma = await IDB.getK<{ name: string; blob: Blob; vol: number; offset: number; trim: number; trimEnd: number }[]>('multiAud:' + id);
+    const ma = await IDB.getK<{ name: string; blob: Blob; vol: number; muted?: boolean; offset: number; trim: number; trimEnd: number }[]>('multiAud:' + id);
     if (ma && ma.length) {
       for (const item of ma) {
         const clip = await this.addExtraAudioBlob(item.blob, item.name, false, true);
-        this.updateExtraAudio(clip.id, { vol: item.vol, offset: item.offset, trim: item.trim, trimEnd: item.trimEnd });
+        this.updateExtraAudio(clip.id, { vol: item.vol, muted: !!item.muted, offset: item.offset, trim: item.trim, trimEnd: item.trimEnd });
       }
       this.emit();
     }
@@ -9345,6 +9653,7 @@ export class StudioEngine {
     this.audBuf = null;
     this.audPeaks = null;
     this.audEnvelope = null;
+    this.audMuted = false;
     this.extraTracks.forEach((t) => {
       if (t.url) URL.revokeObjectURL(t.url);
     });
