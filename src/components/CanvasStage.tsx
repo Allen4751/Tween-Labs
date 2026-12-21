@@ -7,13 +7,11 @@ import {
   Copy,
   Crosshair,
   Eye,
-  FlipHorizontal,
   FlipHorizontal2,
   FlipVertical2,
   Frame,
   Grid3x3,
   Group,
-  Layers,
   Magnet,
   Maximize,
   MoveHorizontal,
@@ -38,6 +36,7 @@ import { ViewportPopover } from './ViewportPopover';
 interface CanvasStageProps {
   engine: StudioEngine;
   snap: EngineSnapshot;
+  uiMode?: 'minimal' | 'classic';
   inspectorOpen?: boolean;
   onOpenInspectorProps?: () => void;
 }
@@ -56,6 +55,7 @@ const BRUSHES: { id: BrushId; label: string }[] = [
 export const CanvasStage: React.FC<CanvasStageProps> = ({
   engine,
   snap,
+  uiMode = 'classic',
   inspectorOpen = true,
   onOpenInspectorProps,
 }) => {
@@ -68,12 +68,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const uiRef = useRef<HTMLCanvasElement>(null);
 
   const [onionPopOpen, setOnionPopOpen] = useState(false);
-  const [mirrorPopOpen, setMirrorPopOpen] = useState(false);
   const [viewPopOpen, setViewPopOpen] = useState(false);
   const onionPopRef = useRef<HTMLDivElement>(null);
   const onionMenuRef = useRef<HTMLDivElement>(null);
-  const mirrorPopRef = useRef<HTMLDivElement>(null);
-  const mirrorMenuRef = useRef<HTMLDivElement>(null);
   const viewPopRef = useRef<HTMLDivElement>(null);
   const viewMenuRef = useRef<HTMLDivElement>(null);
   const contextBarRef = useRef<HTMLDivElement>(null);
@@ -196,14 +193,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   }, [engine]);
 
   useEffect(() => {
-    if (!onionPopOpen && !mirrorPopOpen && !viewPopOpen) return;
+    if (!onionPopOpen && !viewPopOpen) return;
     const onDoc = (e: PointerEvent) => {
       const target = e.target as Node;
       if (onionPopOpen && !onionPopRef.current?.contains(target) && !onionMenuRef.current?.contains(target)) {
         setOnionPopOpen(false);
-      }
-      if (mirrorPopOpen && !mirrorPopRef.current?.contains(target) && !mirrorMenuRef.current?.contains(target)) {
-        setMirrorPopOpen(false);
       }
       if (viewPopOpen && !viewPopRef.current?.contains(target) && !viewMenuRef.current?.contains(target)) {
         setViewPopOpen(false);
@@ -212,13 +206,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOnionPopOpen(false);
-        setMirrorPopOpen(false);
         setViewPopOpen(false);
       }
     };
     const onClose = () => {
       setOnionPopOpen(false);
-      setMirrorPopOpen(false);
       setViewPopOpen(false);
     };
     const barEl = scrollBarRef.current;
@@ -232,7 +224,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       window.removeEventListener('resize', onClose);
       barEl?.removeEventListener('scroll', onClose);
     };
-  }, [onionPopOpen, mirrorPopOpen, viewPopOpen]);
+  }, [onionPopOpen, viewPopOpen]);
 
   const hasRigOverlay = !!snap.rigOverlayKind && !snap.playing;
   const hasCurveDraft = !hasRigOverlay && snap.tool === 'curve' && snap.curveAnchorCount > 0 && !snap.playing;
@@ -283,10 +275,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   return (
     <div className="flex-1 min-w-0 flex flex-col bg-slate-100 dark:bg-[#141519] relative overflow-hidden">
-      {/* Fixed-Height Single-Row Context & Object Property Bar — NEVER grows or shifts the canvas vertically */}
+      {/* Fixed-Height Single-Row Context & Object Property Bar — shown in Classic UI mode */}
+      {uiMode === 'classic' && (
       <div
         ref={contextBarRef}
-        className="h-10 px-2 sm:px-3 flex flex-nowrap items-center gap-1.5 bg-white/95 dark:bg-[#1c1e24]/95 border-b border-slate-200/80 dark:border-slate-800/80 text-xs shrink-0 select-none z-10 overflow-hidden"
+        className="flex h-10 px-2 sm:px-3 flex-nowrap items-center gap-1.5 bg-white/95 dark:bg-[#1c1e24]/95 border-b border-slate-200/80 dark:border-slate-800/80 text-xs shrink-0 select-none z-10 overflow-hidden"
       >
         <div
           ref={scrollBarRef}
@@ -981,47 +974,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             </button>
           </>
         )}
-        <button
-          type="button"
-          onClick={() => engine.toggleCheckerBg()}
-          title={
-            snap.paperBg === 'checker'
-              ? 'Transparent checkerboard preview ON (click for white paper)'
-              : 'Preview transparency with checkerboard (distinguishes white vs no fill)'
-          }
-          aria-label="Toggle transparency checkerboard preview"
-          className={`${hasDockedSelection ? 'hidden lg:inline-flex' : 'hidden sm:inline-flex'} items-center gap-1 h-7 px-1.5 rounded-lg border transition cursor-pointer shrink-0 ${
-            snap.paperBg === 'checker'
-              ? 'border-[#e8472f]/60 bg-[#e8472f]/10 text-[#e8472f]'
-              : 'border-transparent bg-slate-100/80 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-white/[0.11]'
-          }`}
-        >
-          <span className="w-4 h-4 rounded-sm border border-slate-400/70 canvas-checker block shrink-0" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => engine.setObjMode(!snap.objMode)}
-          title="Objects mode keeps every stroke/shape individually movable & tweenable"
-          className={`${hasDockedSelection ? 'hidden xl:inline-flex' : 'inline-flex'} items-center gap-1 h-7 px-2 sm:px-2.5 rounded-lg text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 ${
-            snap.objMode
-              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
-              : 'bg-slate-100/80 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 border-transparent hover:bg-slate-200/80'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          <span className="sm:hidden">{snap.objMode ? 'Obj' : 'Raster'}</span>
-          <span className="hidden sm:inline">{snap.objMode ? 'Objects: On' : 'Raster Mode'}</span>
-        </button>
-
-        {/* Mobile (< md): Calm Stage View Popover for Mirror, Snap, Grid, Guides */}
+        {/* Mobile (< md): Calm Stage View Popover for Snap, Grid & Guides */}
         <div ref={viewPopRef} className={`${hasDockedSelection ? 'hidden' : 'relative md:hidden'} shrink-0`}>
           <button
             type="button"
             onClick={() => setViewPopOpen((v) => !v)}
-            title="Mirror, Snap, Grid, Guides & Transparency"
+            title="Snap, Grid & Guides"
             className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-xs font-medium border cursor-pointer shrink-0 ${
-              snap.symmetryOn || snap.snapGuidesOn || snap.gridMode !== 'off' || snap.safeGuides || snap.paperBg === 'checker'
+              snap.snapGuidesOn || snap.gridMode !== 'off' || snap.safeGuides
                 ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-500/35'
                 : 'border-transparent bg-slate-100/80 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300'
             }`}
@@ -1035,21 +995,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               innerRef={viewMenuRef}
               placement="bottom"
               align="end"
-              widthPx={216}
-              className="p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl grid grid-cols-2 gap-1.5 text-xs"
+              widthPx={204}
+              className="p-2 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl grid grid-cols-1 gap-1.5 text-xs"
             >
-              <button
-                type="button"
-                onClick={() => engine.toggleSymmetry()}
-                className={`flex items-center gap-1.5 px-2.5 py-2 rounded-xl font-medium cursor-pointer ${
-                  snap.symmetryOn
-                    ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
-                    : 'bg-slate-100/80 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200'
-                }`}
-              >
-                <FlipHorizontal className="w-3.5 h-3.5" />
-                <span>Mirror</span>
-              </button>
               <button
                 type="button"
                 onClick={() => engine.toggleSnapGuides()}
@@ -1060,7 +1008,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 }`}
               >
                 <Magnet className="w-3.5 h-3.5" />
-                <span>Snap</span>
+                <span>Snap Guides</span>
               </button>
               <button
                 type="button"
@@ -1072,7 +1020,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 }`}
               >
                 <Grid3x3 className="w-3.5 h-3.5" />
-                <span>{snap.gridMode === 'thirds' ? '3rds' : snap.gridMode === 'grid' ? 'Grid On' : 'Grid'}</span>
+                <span>{snap.gridMode === 'thirds' ? 'Rule of Thirds' : snap.gridMode === 'grid' ? 'Grid On' : 'Grid Off'}</span>
               </button>
               <button
                 type="button"
@@ -1084,134 +1032,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 }`}
               >
                 <Frame className="w-3.5 h-3.5" />
-                <span>Guides</span>
+                <span>Safe Guides</span>
               </button>
-              <button
-                type="button"
-                onClick={() => engine.toggleCheckerBg()}
-                className={`col-span-2 flex items-center gap-2 px-2.5 py-2 rounded-xl font-medium cursor-pointer ${
-                  snap.paperBg === 'checker'
-                    ? 'bg-[#e8472f]/12 text-[#e8472f]'
-                    : 'bg-slate-100/80 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200'
-                }`}
-              >
-                <span className="w-4 h-4 rounded-sm border border-slate-400/70 canvas-checker block shrink-0" />
-                <span>Transparency Checker</span>
-              </button>
-              {snap.symmetryOn && (
-                <>
-              <div className="col-span-2 grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => engine.resetSymmetryAxis()}
-                  className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl font-medium cursor-pointer bg-violet-500/12 text-violet-700 dark:text-violet-300"
-                >
-                  <span>Center Line</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    engine.setSymmetryOrientation(Math.abs(snap.symmetryAngleDeg - 90) < 20 ? 'vertical' : 'horizontal')
-                  }
-                  className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl font-medium cursor-pointer bg-slate-100/80 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200"
-                >
-                  <span>{Math.abs(snap.symmetryAngleDeg - 90) < 20 ? 'Make Vert' : 'Make Horiz'}</span>
-                </button>
-              </div>
-                </>
-              )}
-            </ViewportPopover>
-          )}
-        </div>
-
-        {/* Desktop/Tablet (md+): Direct View Toggles */}
-        <div ref={mirrorPopRef} className="hidden md:flex relative items-center rounded-lg overflow-hidden shrink-0">
-          <button
-            type="button"
-            onClick={() => engine.toggleSymmetry()}
-            title="Mirror Symmetry (Y) — drag the violet handle on canvas to move or tilt"
-            className={`inline-flex items-center gap-1 h-7 px-2 text-xs font-medium border cursor-pointer shrink-0 ${
-              snap.symmetryOn
-                ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/35 rounded-l-lg'
-                : 'bg-slate-100/80 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 border-transparent hover:bg-slate-200/80 dark:hover:bg-white/[0.11] rounded-lg'
-            }`}
-          >
-            <FlipHorizontal className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">Mirror</span>
-          </button>
-          {snap.symmetryOn && (
-            <button
-              type="button"
-              onClick={() => setMirrorPopOpen((v) => !v)}
-              title="Mirror line position & angle settings"
-              aria-label="Mirror line settings"
-              className="inline-flex items-center justify-center h-7 px-1.5 border-l border-violet-500/25 bg-violet-500/15 text-violet-700 dark:text-violet-300 hover:bg-violet-500/25 cursor-pointer"
-            >
-              <SlidersHorizontal className="w-3 h-3" />
-            </button>
-          )}
-          {mirrorPopOpen && snap.symmetryOn && (
-            <ViewportPopover
-              anchorRef={mirrorPopRef}
-              innerRef={mirrorMenuRef}
-              placement="bottom"
-              align="end"
-              widthPx={240}
-              className="p-3 rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl space-y-2.5 text-xs"
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-900 dark:text-white">Mirror Axis</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    engine.toggleSymmetry();
-                    setMirrorPopOpen(false);
-                  }}
-                  className="text-[11px] font-semibold text-[#e8472f] cursor-pointer"
-                >
-                  Turn Off
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => engine.setSymmetryOrientation('vertical')}
-                  className={`h-7 rounded-lg font-medium cursor-pointer border ${
-                    snap.symmetryAngleDeg === 0
-                      ? 'bg-violet-500/15 border-violet-500/40 text-violet-700 dark:text-violet-300'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  Vertical (0°)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => engine.setSymmetryOrientation('horizontal')}
-                  className={`h-7 rounded-lg font-medium cursor-pointer border ${
-                    snap.symmetryAngleDeg === 90
-                      ? 'bg-violet-500/15 border-violet-500/40 text-violet-700 dark:text-violet-300'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  Horizontal (90°)
-                </button>
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-                <span>
-                  X {snap.symmetryX} · Y {snap.symmetryY}
-                </span>
-                <span>{snap.symmetryAngleDeg}°</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => engine.resetSymmetryAxis()}
-                className="w-full h-7 rounded-lg bg-slate-100 dark:bg-white/[0.06] hover:bg-slate-200 dark:hover:bg-white/[0.12] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
-              >
-                Reset to Canvas Center
-              </button>
-              <p className="text-[10px] leading-snug text-slate-400">
-                Drag the violet crosshair grip on canvas to move the mirror line anywhere, or drag the knob to tilt it.
-              </p>
             </ViewportPopover>
           )}
         </div>
@@ -1367,6 +1189,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         </div>
         </div>
       </div>
+      )}
 
       {/* Stage Viewport Wrapper */}
       <div className="relative flex-1 min-h-0 flex">
@@ -1395,8 +1218,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           onAuxClick={(e) => {
             if (e.button === 1 || e.button === 2) e.preventDefault();
           }}
-          onPointerDown={(e) => engine.onStagePointerDown(e.nativeEvent)}
-          onPointerMove={(e) => engine.onStagePointerMove(e.nativeEvent)}
+          onPointerDown={(e) => {
+            if (document.body.dataset.dockDragging === '1') return;
+            if ((e.target as Element | null)?.closest?.('[data-floating-dock="true"]')) return;
+            engine.onStagePointerDown(e.nativeEvent);
+          }}
+          onPointerMove={(e) => {
+            if (document.body.dataset.dockDragging === '1') return;
+            engine.onStagePointerMove(e.nativeEvent);
+          }}
           onPointerUp={(e) => engine.onStagePointerUp(e.nativeEvent)}
           onPointerCancel={(e) => engine.onStagePointerUp(e.nativeEvent)}
           onPointerLeave={() => engine.onStagePointerLeave()}
@@ -1429,8 +1259,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           <canvas ref={uiRef} className="absolute inset-0 w-full h-full pointer-events-none block z-[5]" />
         </div>
 
-        {/* Bottom-left Stage Status & Zoom HUD */}
-        <div className="absolute bottom-2.5 left-2 sm:left-2.5 z-10 h-8 flex items-center gap-0.5 sm:gap-1 px-1 sm:px-2.5 rounded-xl bg-white/92 dark:bg-[#191b22]/92 border border-slate-200/70 dark:border-white/10 shadow-lg backdrop-blur-md text-xs select-none max-w-[calc(100%-5.25rem)] sm:max-w-none overflow-hidden">
+        {/* Bottom-left Stage Status & Zoom HUD (Classic mode only; Minimal uses pinch + Guides popover) */}
+        {uiMode === 'classic' && (
+        <div className="flex absolute bottom-2.5 left-2 sm:left-2.5 z-10 h-8 max-w-[calc(100%-104px)] items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2.5 rounded-xl bg-white/92 dark:bg-[#191b22]/92 border border-slate-200/70 dark:border-white/10 shadow-lg backdrop-blur-md text-xs select-none overflow-hidden">
           <button
             type="button"
             onClick={() => engine.zoomStep(0.8)}
@@ -1459,8 +1290,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <Maximize className="w-3 h-3" />
             <span className="hidden sm:inline">Fit</span>
           </button>
-          <div className="h-3.5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" />
-          <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+          <div className="hidden min-[420px]:block h-3.5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" />
+          <span className="hidden min-[420px]:inline font-mono-num text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
             F{snap.frameIndex + 1}/{snap.frameCount}
             <span className="hidden sm:inline"> · {snap.memMb.toFixed(1)} MB</span>
           </span>
@@ -1475,6 +1306,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             </button>
           )}
         </div>
+        )}
       </div>
     </div>
   );

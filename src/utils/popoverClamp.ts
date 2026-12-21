@@ -15,7 +15,7 @@ export function computeClampedPopoverBox(opts: {
   popH: number;
   vw: number;
   vh: number;
-  placement: 'bottom' | 'top' | 'side-right';
+  placement: 'bottom' | 'top' | 'side-right' | 'side-left';
   align?: 'start' | 'end';
   gap?: number;
   pad?: number;
@@ -28,12 +28,21 @@ export function computeClampedPopoverBox(opts: {
   let top: number;
   let maxHeight = Math.max(80, vh - pad * 2);
 
-  if (placement === 'side-right') {
+  if (placement === 'side-right' || placement === 'side-left') {
     const rightSpace = vw - anchor.right - gap - pad;
-    if (rightSpace >= Math.min(w, 180)) {
-      left = anchor.right + gap;
+    const leftSpace = anchor.left - gap - pad;
+    if (placement === 'side-right') {
+      if (rightSpace >= Math.min(w, 180) || rightSpace >= leftSpace) {
+        left = anchor.right + gap;
+      } else {
+        left = anchor.left - gap - w;
+      }
     } else {
-      left = vw - w - pad;
+      if (leftSpace >= Math.min(w, 180) || leftSpace >= rightSpace) {
+        left = anchor.left - gap - w;
+      } else {
+        left = anchor.right + gap;
+      }
     }
     left = Math.max(pad, Math.min(left, vw - w - pad));
     const idealTop = anchor.top - 8;

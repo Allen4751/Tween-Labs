@@ -12,6 +12,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  ClipboardPaste,
+  Copy,
   CopyPlus,
   Eye,
   EyeOff,
@@ -27,6 +29,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Redo2,
   RefreshCw,
   Repeat,
   Repeat2,
@@ -39,6 +42,7 @@ import {
   Square,
   Table2,
   Trash2,
+  Undo2,
   Ungroup,
   Users,
   Video,
@@ -72,8 +76,13 @@ export type ActiveDrawer =
 interface TimelineDockProps {
   engine: StudioEngine;
   snap: EngineSnapshot;
+  uiMode?: 'minimal' | 'classic';
   activeDrawer: ActiveDrawer;
   onToggleDrawer: (d: ActiveDrawer) => void;
+  onOpenLayers?: () => void;
+  onImportImage?: () => void;
+  onImportVideo?: () => void;
+  onLongPressHint?: (msg: string) => void;
 }
 
 const COL_GAP = 6;
@@ -141,9 +150,15 @@ const FrameThumb: React.FC<{
 export const TimelineDock: React.FC<TimelineDockProps> = ({
   engine,
   snap,
+  uiMode = 'classic',
   activeDrawer,
   onToggleDrawer,
+  onOpenLayers,
+  onImportImage,
+  onImportVideo,
+  onLongPressHint,
 }) => {
+  const isMinimal = uiMode === 'minimal';
   const waveRef = useRef<HTMLCanvasElement>(null);
   const mobileWaveRef = useRef<HTMLCanvasElement>(null);
   const timelineWaveRef = useRef<HTMLCanvasElement>(null);
@@ -152,6 +167,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   const audInputRef = useRef<HTMLInputElement>(null);
   const frameMenuRef = useRef<HTMLDivElement>(null);
   const frameMenuPopRef = useRef<HTMLDivElement>(null);
+  const mobileTimingBtnRef = useRef<HTMLButtonElement>(null);
   const row3MenuRef = useRef<HTMLDivElement>(null);
   const row3MenuPopRef = useRef<HTMLDivElement>(null);
   const framePopupRef = useRef<HTMLDivElement>(null);
@@ -177,8 +193,24 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     addedCount: number;
   } | null>(null);
 
+  // Long-press drag-to-reorder frames state (works in both Minimal & Classic)
+  const [reorderDrag, setReorderDrag] = useState<{
+    fromIdx: number;
+    overIdx: number;
+    curX: number;
+    curY: number;
+  } | null>(null);
+  const reorderTimerRef = useRef<number | null>(null);
+  const reorderStartRef = useRef<{ idx: number; pointerId: number; x: number; y: number } | null>(null);
+  const reorderActiveRef = useRef<{ fromIdx: number; overIdx: number; pointerId: number } | null>(null);
+  const suppressFrameClickRef = useRef(false);
+  const reorderFrameRectsRef = useRef<{ x: number; w: number }[]>([]);
+  const onLongPressHintRef = useRef(onLongPressHint);
+  onLongPressHintRef.current = onLongPressHint;
+
   const [frameMenuOpen, setFrameMenuOpen] = useState(false);
-  const [row3Menu, setRow3Menu] = useState<'audio' | 'fx' | 'cast' | null>(null);
+  const [mobileTimingOpen, setMobileTimingOpen] = useState(false);
+  const [row3Menu, setRow3Menu] = useState<'audio' | 'fx' | 'cast' | 'media' | null>(null);
   const [row3AnchorRect, setRow3AnchorRect] = useState<{ left: number; right: number; top: number; bottom: number } | null>(null);
   const [framePopupCoords, setFramePopupCoords] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
   const [groupPopupCoords, setGroupPopupCoords] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
@@ -285,6 +317,115 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   }, [engine.frames, snap.frameCount, snap.frameGroups, snap.memMb, colW]);
 
   const trackW = timelineLayout.totalW;
+  reorderFrameRectsRef.current = timelineLayout.frameRects;
+
+  useEffect(() => {
+    const clearTimer = () => {
+      if (reorderTimerRef.current !== null) {
+        window.clearTimeout(reorderTimerRef.current);
+        reorderTimerRef.current = null;
+      }
+    };
+
+    const hitTestFrameIdx = (clientX: number): number | null => {
+      const wrap = trackWrapRef.current;
+      const rects = reorderFrameRectsRef.current;
+      if (!wrap || rects.length === 0) return null;
+      const localX = clientX - wrap.getBoundingClientRect().left;
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let idx = 0; idx < rects.length; idx++) {
+        const r = rects[idx];
+        if (!r) continue;
+        if (localX >= r.x && localX <= r.x + r.w) return idx;
+        const center = r.x + r.w / 2;
+        const dist = Math.abs(localX - center);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = idx;
+        }
+      }
+      return bestIdx;
+    };
+
+    const onMove = (e: PointerEvent) => {
+      const active = reorderActiveRef.current;
+      if (active && e.pointerId === active.pointerId) {
+        e.preventDefault();
+        e.stopPropagation();
+        const strip = stripRef.current;
+        if (strip) {
+          const sr = strip.getBoundingClientRect();
+          const edge = 44;
+          if (e.clientX < sr.left + edge) {
+            strip.scrollLeft -= Math.min(18, Math.max(4, (sr.left + edge - e.clientX) * 0.45));
+          } else if (e.clientX > sr.right - edge) {
+            strip.scrollLeft += Math.min(18, Math.max(4, (e.clientX - (sr.right - edge)) * 0.45));
+          }
+        }
+        const hit = hitTestFrameIdx(e.clientX);
+        const overIdx = hit !== null ? hit : active.overIdx;
+        active.overIdx = overIdx;
+        setReorderDrag({
+          fromIdx: active.fromIdx,
+          overIdx,
+          curX: e.clientX,
+          curY: e.clientY,
+        });
+        return;
+      }
+
+      const start = reorderStartRef.current;
+      if (start && e.pointerId === start.pointerId) {
+        if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) {
+          clearTimer();
+          reorderStartRef.current = null;
+        } else {
+          start.x = e.clientX;
+          start.y = e.clientY;
+        }
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (reorderActiveRef.current) {
+        e.preventDefault();
+      }
+    };
+
+    const onEnd = (e: PointerEvent) => {
+      const start = reorderStartRef.current;
+      if (start && e.pointerId === start.pointerId) {
+        clearTimer();
+        reorderStartRef.current = null;
+      }
+
+      const active = reorderActiveRef.current;
+      if (active && e.pointerId === active.pointerId) {
+        reorderActiveRef.current = null;
+        setReorderDrag(null);
+        if (e.type === 'pointerup' && active.overIdx !== active.fromIdx) {
+          engine.moveFrameTo(active.fromIdx, active.overIdx);
+          onLongPressHintRef.current?.(`Moved frame ${active.fromIdx + 1} → ${active.overIdx + 1}`);
+        }
+        window.setTimeout(() => {
+          suppressFrameClickRef.current = false;
+        }, 80);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove, { capture: true, passive: false });
+    window.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
+    window.addEventListener('pointerup', onEnd, { capture: true });
+    window.addEventListener('pointercancel', onEnd, { capture: true });
+    return () => {
+      clearTimer();
+      window.removeEventListener('pointermove', onMove, { capture: true });
+      window.removeEventListener('touchmove', onTouchMove, { capture: true });
+      window.removeEventListener('pointerup', onEnd, { capture: true });
+      window.removeEventListener('pointercancel', onEnd, { capture: true });
+    };
+  }, [engine]);
 
   useEffect(() => {
     const target =
@@ -542,24 +683,28 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   }, [framePopup, groupPopup]);
 
   useEffect(() => {
-    if (!frameMenuOpen && !row3Menu) return;
+    if (!frameMenuOpen && !mobileTimingOpen && !row3Menu) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (target) {
         if (frameMenuRef.current?.contains(target) || frameMenuPopRef.current?.contains(target)) return;
+        if (mobileTimingBtnRef.current?.contains(target)) return;
         if (row3MenuRef.current?.contains(target) || row3MenuPopRef.current?.contains(target)) return;
       }
       setFrameMenuOpen(false);
+      setMobileTimingOpen(false);
       setRow3Menu(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setFrameMenuOpen(false);
+        setMobileTimingOpen(false);
         setRow3Menu(null);
       }
     };
     const onResize = () => {
       setFrameMenuOpen(false);
+      setMobileTimingOpen(false);
       setRow3Menu(null);
     };
     document.addEventListener('pointerdown', onPointerDown, true);
@@ -570,7 +715,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
       document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onResize);
     };
-  }, [frameMenuOpen, row3Menu]);
+  }, [frameMenuOpen, mobileTimingOpen, row3Menu]);
 
   // Measure actual Frame / Group popup dimensions so they stay cleanly inside short & narrow viewports
   useLayoutEffect(() => {
@@ -708,12 +853,14 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
 
   const handleToggleDrawer = (next: ActiveDrawer) => {
     setFrameMenuOpen(false);
+    setMobileTimingOpen(false);
     setRow3Menu(null);
     onToggleDrawer(next);
   };
 
-  const openRow3Popover = (id: 'audio' | 'fx' | 'cast', el: HTMLElement, _estWidth: number) => {
+  const openRow3Popover = (id: 'audio' | 'fx' | 'cast' | 'media', el: HTMLElement, _estWidth: number) => {
     setFrameMenuOpen(false);
+    setMobileTimingOpen(false);
     if (row3Menu === id) {
       setRow3Menu(null);
       return;
@@ -820,10 +967,14 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   const popupFrameData = framePopup ? engine.frames[framePopup.index] : null;
   const popupFrameGroup = popupFrameData?.groupId ? snap.frameGroups.find((g) => g.id === popupFrameData.groupId) || null : null;
 
+  const activeLayerName = snap.layers[snap.layerIndex]?.name || 'Layer';
+  const canPasteAny = snap.hasClipboard || snap.hasFrameClipboard;
+
   return (
     <footer className="bg-white/95 dark:bg-[#191b22]/95 border-t border-slate-200/70 dark:border-white/[0.06] shrink-0 select-none safe-bottom">
-      {/* Row 1: Transport & Frame Controls */}
-      <div className="px-2 sm:px-2.5 py-1.5 flex items-center gap-1 sm:gap-1.5 border-b border-slate-200/60 dark:border-white/[0.05] text-xs">
+      {/* Row 1 (Classic mode: transport, zoom, FPS, +Frame, inline/popover actions) */}
+      {!isMinimal && (
+      <div className="flex px-2.5 py-1.5 items-center gap-1.5 border-b border-slate-200/60 dark:border-white/[0.05] text-xs">
         <div className="flex-1 min-w-0 flex items-center gap-1 sm:gap-1.5 overflow-x-auto sm:overflow-visible sm:flex-wrap studio-scroll">
         <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100/85 dark:bg-white/[0.06] shrink-0">
           <button
@@ -976,7 +1127,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         )}
 
         {/* Timeline Zoom */}
-        <div className="hidden md:flex items-center gap-0.5 bg-slate-100/85 dark:bg-white/[0.06] px-1 h-7 rounded-lg shrink-0" title="Zoom timeline columns">
+        <div className="hidden sm:flex items-center gap-0.5 bg-slate-100/85 dark:bg-white/[0.06] px-1 h-7 rounded-lg shrink-0" title="Zoom timeline columns">
           <button
             type="button"
             disabled={colWidthIdx <= 0}
@@ -1104,7 +1255,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         </div>
         </div>
 
-        {/* Mobile/Tablet (< lg): Stationary Timing & Frame Actions Popover */}
+        {/* Tablet/Desktop (md+): Timing & Frame Actions Popover */}
         <div ref={frameMenuRef} className="relative lg:hidden shrink-0">
           <button
             type="button"
@@ -1315,6 +1466,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* Bulk Bar (dedicated row so it never disrupts Row 1 scrolling) */}
       {(snap.frameSelectMode || snap.selectedFramesCount > 0) && (
@@ -1480,10 +1632,52 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         </div>
       )}
 
-      {/* Row 2: Unified Timeline (Group Loop Brackets + Frame Strip + Aligned Audio Waveform + Range Lines) */}
+      {/* Minimal Mode Subtle Grab Handle for Timing / FPS / Loop / Frame Actions */}
+      {isMinimal && (
+      <div className="relative flex items-center justify-center pt-1 bg-slate-50/70 dark:bg-[#141519]/70">
+        <button
+          ref={mobileTimingBtnRef}
+          type="button"
+          onClick={(e) => {
+            setRow3Menu(null);
+            setFrameMenuOpen(false);
+            const r = e.currentTarget.getBoundingClientRect();
+            setRow3AnchorRect({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+            setMobileTimingOpen((v) => !v);
+          }}
+          aria-label="Timeline timing & frame options"
+          title="FPS, Hold, Loop, Range & Frame Options"
+          className="flex flex-col items-center justify-center px-6 py-0.5 rounded-full cursor-pointer group"
+        >
+          <span
+            className={`w-9 h-1 rounded-full transition-colors ${
+              mobileTimingOpen ? 'bg-[#e8472f]' : 'bg-slate-300 dark:bg-white/25 group-hover:bg-[#e8472f]'
+            }`}
+          />
+        </button>
+      </div>
+      )}
+
+      {/* Row 2: Unified Timeline (Minimal: [Layer | Frames + + | Play], Classic: full width) */}
+      <div className={`${isMinimal ? 'flex items-center gap-1.5 px-2' : 'block'} bg-slate-50/70 dark:bg-[#141519]/70 border-b border-slate-200/60 dark:border-white/[0.05]`}>
+        {/* Minimal Layer Card Button */}
+        {isMinimal && onOpenLayers && (
+          <button
+            type="button"
+            onClick={onOpenLayers}
+            title={`Layers (${activeLayerName})`}
+            aria-label={`Open Layers (${activeLayerName})`}
+            className="shrink-0 h-[52px] min-w-[66px] max-w-[76px] px-2 rounded-2xl bg-white dark:bg-white text-slate-900 border border-slate-200/90 dark:border-transparent shadow-sm flex flex-col items-center justify-center cursor-pointer active:scale-95 transition"
+          >
+            <span className="text-[11px] font-semibold italic leading-tight truncate max-w-full">
+              {activeLayerName}
+            </span>
+          </button>
+        )}
+
       <div
         ref={stripRef}
-        className={`px-2 sm:px-3 py-1.5 overflow-x-auto overflow-y-hidden studio-scroll bg-slate-50/70 dark:bg-[#141519]/70 border-b border-slate-200/60 dark:border-white/[0.05] ${
+        className={`${isMinimal ? 'flex-1 min-w-0 px-0.5' : 'w-full px-2 sm:px-3'} py-1.5 overflow-x-auto overflow-y-hidden studio-scroll ${
           snap.addFrameDragMode ? 'touch-none' : ''
         }`}
       >
@@ -1621,24 +1815,57 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                 const grpKey = item.group ? `${item.group.hidden ? 'h' : 'v'}_${Math.round(item.group.opacity * 100)}` : '';
                 const tickKey = `${snap.paperBg}_${snap.resumeSeq}_${snap.frameIndex === i ? snap.memMb.toFixed(2) : ''}_${frame.hold}_${fxKey}_${camKey}_${grpKey}_${frame.layers.map((l) => l._d || 0).join(',')}`;
 
+                const isReorderSrc = reorderDrag?.fromIdx === i;
+                const isReorderTarget = !!reorderDrag && reorderDrag.overIdx === i && reorderDrag.fromIdx !== i;
+
                 return (
                   <div
                     key={i}
                     data-frame-idx={i}
                     style={{ left: item.slotX, width: item.slotW }}
                     onPointerDown={(e) => {
-                      if (!snap.addFrameDragMode || e.button !== 0) return;
-                      e.stopPropagation();
-                      e.preventDefault();
-                      engine.beginAddFrameDrag(i);
-                      setDragAddState({
-                        baseIdx: i,
-                        startClientX: e.clientX,
-                        addedCount: 0,
-                      });
+                      if (e.button !== 0) return;
+                      if (snap.addFrameDragMode) {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        engine.beginAddFrameDrag(i);
+                        setDragAddState({
+                          baseIdx: i,
+                          startClientX: e.clientX,
+                          addedCount: 0,
+                        });
+                        return;
+                      }
+                      if (engine.frames.length < 2 || snap.playing) return;
+                      const startX = e.clientX;
+                      const startY = e.clientY;
+                      const pid = e.pointerId;
+                      reorderStartRef.current = { idx: i, pointerId: pid, x: startX, y: startY };
+                      if (reorderTimerRef.current !== null) window.clearTimeout(reorderTimerRef.current);
+                      reorderTimerRef.current = window.setTimeout(() => {
+                        reorderTimerRef.current = null;
+                        const st = reorderStartRef.current;
+                        if (!st || st.pointerId !== pid) return;
+                        reorderStartRef.current = null;
+                        try {
+                          navigator.vibrate?.(18);
+                        } catch {
+                          // ignore vibrate unsupported
+                        }
+                        setFramePopup(null);
+                        setGroupPopup(null);
+                        suppressFrameClickRef.current = true;
+                        reorderActiveRef.current = { fromIdx: i, overIdx: i, pointerId: pid };
+                        setReorderDrag({ fromIdx: i, overIdx: i, curX: st.x, curY: st.y });
+                        onLongPressHintRef.current?.('Drag left or right to swap frame');
+                      }, 320);
                     }}
                     onClick={(e) => {
                       if (snap.addFrameDragMode) return;
+                      if (suppressFrameClickRef.current) {
+                        suppressFrameClickRef.current = false;
+                        return;
+                      }
                       if (snap.frameSelectMode || e.shiftKey) {
                         engine.toggleFrameSelected(i);
                         return;
@@ -1654,18 +1881,25 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();
+                      if (reorderActiveRef.current || suppressFrameClickRef.current) return;
                       openFramePopupAt(i, e.clientX, e.clientY);
                     }}
-                    className={`absolute top-0 h-[54px] rounded-xl overflow-hidden border-2 transition bg-white dark:bg-[#1c1e24] ${
-                      snap.addFrameDragMode ? 'cursor-ew-resize ring-1 ring-cyan-400/50' : 'cursor-pointer'
+                    className={`absolute top-0 h-[54px] rounded-xl overflow-hidden border-2 transition select-none bg-white dark:bg-[#1c1e24] ${
+                      snap.addFrameDragMode
+                        ? 'cursor-ew-resize ring-1 ring-cyan-400/50'
+                        : isReorderSrc
+                          ? 'cursor-grabbing opacity-40 scale-95'
+                          : 'cursor-pointer'
                     } ${isHiddenGrp ? 'opacity-45' : ''} ${
-                      isDropTarget
-                        ? 'border-sky-500 ring-2 ring-sky-400/70 scale-[1.03] z-20 shadow-lg'
-                        : sel
-                          ? 'border-amber-500 ring-2 ring-amber-400/50'
-                          : active
-                            ? 'border-[#e8472f] ring-2 ring-[#e8472f]/30 shadow-sm'
-                            : 'border-slate-200/80 dark:border-white/[0.08] hover:border-slate-400 dark:hover:border-white/25'
+                      isReorderTarget
+                        ? 'border-[#e8472f] ring-2 ring-[#e8472f]/70 scale-[1.04] z-20 shadow-lg'
+                        : isDropTarget
+                          ? 'border-sky-500 ring-2 ring-sky-400/70 scale-[1.03] z-20 shadow-lg'
+                          : sel
+                            ? 'border-amber-500 ring-2 ring-amber-400/50'
+                            : active
+                              ? 'border-[#e8472f] ring-2 ring-[#e8472f]/30 shadow-sm'
+                              : 'border-slate-200/80 dark:border-white/[0.08] hover:border-slate-400 dark:hover:border-white/25'
                     }`}
                   >
                     <FrameThumb
@@ -1833,6 +2067,24 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             <Plus className="w-5 h-5" />
           </button>
         </div>
+      </div>
+
+        {/* Minimal Play / Stop Button */}
+        {isMinimal && (
+        <button
+          type="button"
+          onClick={() => engine.togglePlay()}
+          title={snap.playing ? 'Stop playback' : 'Play animation'}
+          aria-label={snap.playing ? 'Stop playback' : 'Play animation'}
+          className={`shrink-0 w-11 h-[52px] rounded-2xl flex items-center justify-center cursor-pointer active:scale-95 transition ${
+            snap.playing
+              ? 'bg-[#e8472f] text-white shadow-sm'
+              : 'bg-white/90 dark:bg-white/[0.08] text-slate-900 dark:text-white border border-slate-200/80 dark:border-white/10'
+          }`}
+        >
+          {snap.playing ? <Square className="w-4 h-4 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
+        </button>
+        )}
       </div>
 
       {/* FlipaClip-Style Frame Tap Popup */}
@@ -2483,53 +2735,236 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         }}
       />
 
-      {/* Mobile (< md): Clean 4-button Launcher Row */}
-      <div ref={row3MenuRef} className="md:hidden relative px-2 py-1.5 flex items-center justify-between gap-1">
-        <div className="flex items-center gap-1 min-w-0">
-          <button
-            type="button"
-            onClick={(e) => openRow3Popover('audio', e.currentTarget, 288)}
-            className={`${btnCls} whitespace-nowrap shrink-0 ${
-              row3Menu === 'audio' || audioDrawerActive || snap.recording
-                ? 'bg-[#e8472f] text-white hover:bg-[#d13b24]'
-                : ''
-            }`}
-          >
-            <Music className={`w-3.5 h-3.5 shrink-0 ${row3Menu === 'audio' || audioDrawerActive ? 'text-white' : 'text-blue-500'}`} />
-            <span>Audio</span>
-            <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
-          </button>
+      {/* Minimal Mode: Clean 6-Button Thumb Action Bar (Undo · Redo · Copy · Paste · Media · Audio) */}
+      {isMinimal && (
+      <div ref={row3MenuRef} className="relative px-1 py-1 grid grid-cols-6 items-center bg-white dark:bg-[#191b22]">
+        <button
+          type="button"
+          disabled={!snap.canUndo}
+          onClick={() => engine.undo()}
+          title="Undo"
+          aria-label="Undo"
+          className="min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-slate-800 dark:text-slate-100 disabled:opacity-30 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer transition"
+        >
+          <Undo2 className="w-[18px] h-[18px]" />
+          <span className="text-[10px] font-medium leading-none">Undo</span>
+        </button>
 
-          <button
-            type="button"
-            onClick={(e) => openRow3Popover('fx', e.currentTarget, 240)}
-            className={`${btnCls} whitespace-nowrap shrink-0 ${
-              row3Menu === 'fx' || fxDrawerActive
-                ? 'bg-[#e8472f] text-white hover:bg-[#d13b24]'
-                : ''
-            }`}
-          >
-            <Wand2 className={`w-3.5 h-3.5 shrink-0 ${row3Menu === 'fx' || fxDrawerActive ? 'text-white' : 'text-purple-500'}`} />
-            <span>FX</span>
-            <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
-          </button>
+        <button
+          type="button"
+          disabled={!snap.canRedo}
+          onClick={() => engine.redo()}
+          title="Redo"
+          aria-label="Redo"
+          className="min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-slate-800 dark:text-slate-100 disabled:opacity-30 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer transition"
+        >
+          <Redo2 className="w-[18px] h-[18px]" />
+          <span className="text-[10px] font-medium leading-none">Redo</span>
+        </button>
 
-          <button
-            type="button"
-            onClick={(e) => openRow3Popover('cast', e.currentTarget, 224)}
-            className={`${btnCls} whitespace-nowrap shrink-0 ${
-              row3Menu === 'cast' || castDrawerActive
-                ? 'bg-[#e8472f] text-white hover:bg-[#d13b24]'
-                : ''
-            }`}
-          >
-            <Users className="w-3.5 h-3.5 shrink-0" />
-            <span>Rig</span>
-            <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            if (snap.hasSelection) {
+              engine.copySelection();
+            } else {
+              engine.copyFrame();
+              onLongPressHint?.(`Copied Frame ${snap.frameIndex + 1}`);
+            }
+          }}
+          title={snap.hasSelection ? 'Copy object' : 'Copy frame'}
+          aria-label={snap.hasSelection ? 'Copy object' : 'Copy frame'}
+          className="min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-slate-800 dark:text-slate-100 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer transition"
+        >
+          <Copy className="w-[18px] h-[18px]" />
+          <span className="text-[10px] font-medium leading-none">Copy</span>
+        </button>
 
-        {studioBtn('ai', 'AI', <Bot className={`w-3.5 h-3.5 ${activeDrawer === 'ai' ? 'text-white' : 'text-[#e8472f]'}`} />)}
+        <button
+          type="button"
+          disabled={!canPasteAny}
+          onClick={() => {
+            if (snap.hasClipboard) engine.pasteSelection();
+            else if (snap.hasFrameClipboard) engine.pasteFrame();
+          }}
+          title={snap.hasClipboard ? 'Paste object' : 'Paste frame'}
+          aria-label={snap.hasClipboard ? 'Paste object' : 'Paste frame'}
+          className="min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-slate-800 dark:text-slate-100 disabled:opacity-30 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer transition"
+        >
+          <ClipboardPaste className="w-[18px] h-[18px]" />
+          <span className="text-[10px] font-medium leading-none">Paste</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={(e) => openRow3Popover('media', e.currentTarget, 224)}
+          title="Add image or video"
+          aria-label="Add image or video"
+          className={`min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer transition ${
+            row3Menu === 'media' ? 'text-[#e8472f]' : 'text-slate-800 dark:text-slate-100'
+          }`}
+        >
+          <ImageIcon className="w-[18px] h-[18px]" />
+          <span className="text-[10px] font-medium leading-none whitespace-nowrap">Media</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={(e) => openRow3Popover('audio', e.currentTarget, 288)}
+          title="Add audio, record voice, SFX & lip sync"
+          aria-label="Add audio"
+          className={`min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 active:bg-slate-100 dark:active:bg-white/10 cursor-pointer transition ${
+            row3Menu === 'audio' || audioDrawerActive || snap.recording
+              ? 'text-[#e8472f]'
+              : 'text-slate-800 dark:text-slate-100'
+          }`}
+        >
+          <Music className="w-[18px] h-[18px]" />
+          <span className="text-[10px] font-medium leading-none whitespace-nowrap">Audio</span>
+        </button>
+
+        {/* Mobile Media Popover */}
+        {row3Menu === 'media' && (
+          <ViewportPopover
+            anchorRect={row3AnchorRect}
+            innerRef={row3MenuPopRef}
+            placement="top"
+            align="end"
+            widthPx={224}
+            gap={8}
+            className="p-2 rounded-2xl bg-white dark:bg-[#1f2128] border border-slate-200 dark:border-white/10 shadow-2xl grid grid-cols-1 gap-1.5"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setRow3Menu(null);
+                onImportImage?.();
+              }}
+              className={`${btnCls} w-full justify-start h-10 text-xs`}
+            >
+              <ImageIcon className="w-4 h-4 text-sky-500" />
+              <span>Import Image / Sequence</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRow3Menu(null);
+                onImportVideo?.();
+              }}
+              className={`${btnCls} w-full justify-start h-10 text-xs`}
+            >
+              <Video className="w-4 h-4 text-purple-500" />
+              <span>Import Video Frames</span>
+            </button>
+          </ViewportPopover>
+        )}
+
+        {/* Mobile Frame Timing Popover (opened via grab handle above frame strip) */}
+        {mobileTimingOpen && row3AnchorRect && (
+          <ViewportPopover
+            anchorRect={row3AnchorRect}
+            innerRef={frameMenuPopRef}
+            placement="top"
+            align="start"
+            widthPx={288}
+            gap={8}
+            className="p-3 rounded-2xl bg-white/98 dark:bg-[#1f2128]/98 backdrop-blur-md border border-slate-200 dark:border-white/10 shadow-2xl space-y-2.5 text-xs"
+          >
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <span>Timing &amp; Frames</span>
+              <span className="font-mono-num text-slate-700 dark:text-slate-200">
+                {snap.totalDurationSec.toFixed(1)}s · {snap.frameCount}f
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <div className="flex items-center justify-between gap-1 bg-slate-100/85 dark:bg-white/[0.06] px-2 h-8 rounded-xl">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">FPS</span>
+                <div className="flex items-center gap-1">
+                  <button type="button" onClick={() => engine.setFps(snap.fps - 1)} className="w-5 font-bold cursor-pointer">-</button>
+                  <span className="font-mono-num font-semibold w-5 text-center">{snap.fps}</span>
+                  <button type="button" onClick={() => engine.setFps(snap.fps + 1)} className="w-5 font-bold cursor-pointer">+</button>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-1 bg-slate-100/85 dark:bg-white/[0.06] px-2 h-8 rounded-xl">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">Hold</span>
+                <div className="flex items-center gap-1">
+                  <button type="button" onClick={() => engine.setFrameHold(snap.frameHold - 1)} className="w-5 font-bold cursor-pointer">-</button>
+                  <span className="font-mono-num font-semibold w-5 text-center">×{snap.frameHold}</span>
+                  <button type="button" onClick={() => engine.setFrameHold(snap.frameHold + 1)} className="w-5 font-bold cursor-pointer">+</button>
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              <button type="button" onClick={() => engine.dupFrame()} className={`${btnCls} h-9 flex-col gap-0 px-1`}>
+                <CopyPlus className="w-3.5 h-3.5" />
+                <span className="text-[9px]">Dup</span>
+              </button>
+              <button type="button" disabled={atFirst} onClick={() => engine.moveFrame(-1)} className={`${btnCls} h-9 flex-col gap-0 px-1`}>
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span className="text-[9px]">Left</span>
+              </button>
+              <button type="button" disabled={atLast} onClick={() => engine.moveFrame(1)} className={`${btnCls} h-9 flex-col gap-0 px-1`}>
+                <ArrowRight className="w-3.5 h-3.5" />
+                <span className="text-[9px]">Right</span>
+              </button>
+              <button type="button" onClick={() => engine.deleteFrame()} className={`${btnCls} h-9 flex-col gap-0 px-1 text-rose-500`}>
+                <Trash2 className="w-3.5 h-3.5" />
+                <span className="text-[9px]">Del</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => engine.setLoop(!snap.loop)}
+                className={`${btnCls} h-8 justify-start ${snap.loop ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300' : ''}`}
+              >
+                <Repeat className="w-3.5 h-3.5" />
+                <span>{snap.loop ? 'Loop: On' : 'Loop: Off'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => engine.ensurePlaybackRange()}
+                className={`${btnCls} h-8 justify-start ${hasLoopRange ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : ''}`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>{hasLoopRange ? `F${loopMin + 1}–${loopMax + 1}` : 'Range'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  engine.setFrameSelectMode(!snap.frameSelectMode);
+                  setMobileTimingOpen(false);
+                }}
+                className={`${btnCls} h-8 justify-start ${snap.frameSelectMode ? 'bg-[#e8472f]/15 text-[#e8472f]' : ''}`}
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+                <span>Multi-Select</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowXSheet((v) => !v);
+                  setMobileTimingOpen(false);
+                }}
+                className={`${btnCls} h-8 justify-start ${showXSheet ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300' : ''}`}
+              >
+                <Table2 className="w-3.5 h-3.5" />
+                <span>Tracks View</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={toggleClassicView}
+              className={`${btnCls} w-full justify-between h-8 ${classicView ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300' : ''}`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <AudioWaveform className="w-3.5 h-3.5" />
+                <span>Classic Waveform View</span>
+              </span>
+              <span className="text-[10px] font-semibold">{showWaveformTrack ? 'On' : 'Off'}</span>
+            </button>
+          </ViewportPopover>
+        )}
 
         {/* Mobile Row 3 Popovers (fixed & viewport-clamped so they never clip on 320px or landscape phones) */}
         {row3Menu === 'audio' && (
@@ -2537,7 +2972,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             anchorRect={row3AnchorRect}
             innerRef={row3MenuPopRef}
             placement="top"
-            align="start"
+            align="end"
             widthPx={288}
             gap={8}
             className="p-2.5 rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-white/10 shadow-2xl space-y-2"
@@ -2671,9 +3106,11 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           </ViewportPopover>
         )}
       </div>
+      )}
 
-      {/* Desktop (md+): Full 1-Click Horizontal Studio Bar */}
-      <div className="hidden md:flex px-2.5 py-1.5 items-center gap-1.5 overflow-x-auto overflow-y-hidden studio-scroll">
+      {/* Classic Mode: Full 1-Click Horizontal Studio Bar */}
+      {!isMinimal && (
+      <div className="flex px-2.5 py-1.5 items-center gap-1.5 overflow-x-auto overflow-y-hidden studio-scroll">
         <button type="button" onClick={() => audInputRef.current?.click()} className={btnCls} title="Load main soundtrack audio">
           <Music className="w-3.5 h-3.5 text-blue-500" />
           <span>{snap.hasAudio ? snap.audioName.slice(0, 14) : 'Audio'}</span>
@@ -2757,6 +3194,16 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
         {studioBtn('script', 'Script Studio', <Video className="w-3.5 h-3.5" />)}
         {studioBtn('ai', 'AI Bridge', <Bot className={`w-3.5 h-3.5 ${activeDrawer === 'ai' ? 'text-white' : 'text-[#e8472f]'}`} />)}
       </div>
+      )}
+      {reorderDrag && (
+        <div
+          className="fixed pointer-events-none z-[120] -translate-x-1/2 -translate-y-full px-3 py-1.5 rounded-xl bg-[#e8472f] text-white text-[11px] font-bold shadow-2xl border border-white/25 whitespace-nowrap"
+          style={{ left: reorderDrag.curX, top: reorderDrag.curY - 18 }}
+        >
+          Frame {reorderDrag.fromIdx + 1}
+          {reorderDrag.overIdx !== reorderDrag.fromIdx ? ` → ${reorderDrag.overIdx + 1}` : ''}
+        </div>
+      )}
       {snap.dragGhost && (
         <div
           className="fixed pointer-events-none z-[120] px-2.5 py-1 rounded-lg bg-sky-600 text-white text-[11px] font-semibold shadow-xl border border-sky-300/60 whitespace-nowrap"

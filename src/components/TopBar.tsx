@@ -13,8 +13,13 @@ import {
   Menu,
   Monitor,
   Moon,
+  MoreVertical,
+  Layers,
+  LayoutGrid,
+  PanelLeft,
   Redo2,
   Save,
+  Share2,
   Sun,
   Trash2,
   Undo2,
@@ -29,6 +34,8 @@ interface TopBarProps {
   engine: StudioEngine;
   snap: EngineSnapshot;
   theme: ThemeMode;
+  uiMode?: 'minimal' | 'classic';
+  onSetUiMode?: (mode: 'minimal' | 'classic') => void;
   onToggleTheme: () => void;
   onOpenProjects: () => void;
   onOpenCanvasSize: () => void;
@@ -38,12 +45,16 @@ interface TopBarProps {
   onRequestClearAll: () => void;
   onOpenExportSettings: () => void;
   onOpenFullscreenPreview: () => void;
+  onOpenStudio?: () => void;
+  mediaTriggerRef?: React.MutableRefObject<{ image: () => void; video: () => void } | null>;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
   engine,
   snap,
   theme,
+  uiMode = 'classic',
+  onSetUiMode,
   onToggleTheme,
   onOpenProjects,
   onOpenCanvasSize,
@@ -53,7 +64,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   onRequestClearAll,
   onOpenExportSettings,
   onOpenFullscreenPreview,
+  onOpenStudio,
+  mediaTriggerRef,
 }) => {
+  const isMinimal = uiMode === 'minimal';
   const [nameDraft, setNameDraft] = useState(snap.projectName);
   const [exportOpen, setExportOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -74,10 +88,17 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   useEffect(() => {
     engine.onOpenFileFallback = () => jsonInputRef.current?.click();
+    if (mediaTriggerRef) {
+      mediaTriggerRef.current = {
+        image: () => imgInputRef.current?.click(),
+        video: () => vidInputRef.current?.click(),
+      };
+    }
     return () => {
       engine.onOpenFileFallback = undefined;
+      if (mediaTriggerRef) mediaTriggerRef.current = null;
     };
-  }, [engine]);
+  }, [engine, mediaTriggerRef]);
 
   useEffect(() => {
     if (!exportOpen) return;
@@ -145,22 +166,37 @@ export const TopBar: React.FC<TopBarProps> = ({
     'w-full flex items-center gap-2.5 text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer transition';
 
   return (
-    <header className="safe-top min-h-12 px-2 sm:px-3.5 flex items-center justify-between gap-1.5 sm:gap-2 bg-white/95 dark:bg-[#1a1c22]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 shrink-0 select-none z-20">
-      {/* Left Zone: Brand, Project Title & Primary History (Always visible) */}
+    <header className="safe-top min-h-12 px-1.5 sm:px-3.5 flex items-center justify-between gap-1 sm:gap-2 bg-white/95 dark:bg-[#1a1c22]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 shrink-0 select-none z-20 relative">
+      {/* Left Zone: Minimal Projects + Title | Classic Brand + Title + Undo/Redo + Desktop Tools */}
       <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
-        {/* Brand */}
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="w-7 h-7 rounded-lg bg-[#e8472f] flex items-center justify-center text-white font-extrabold text-sm shadow-sm">
-            T
+        {isMinimal ? (
+          <button
+            type="button"
+            onClick={onOpenProjects}
+            title="Projects library"
+            aria-label="Projects library"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-xl text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer shrink-0"
+          >
+            <FolderOpen className="w-[19px] h-[19px]" />
+          </button>
+        ) : (
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="w-7 h-7 rounded-lg bg-[#e8472f] flex items-center justify-center text-white font-extrabold text-sm shadow-sm">
+              T
+            </div>
+            <span className="hidden sm:inline font-bold text-sm tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+              Tween Studio
+            </span>
           </div>
-          <span className="font-bold text-sm tracking-tight text-slate-900 dark:text-white hidden md:inline whitespace-nowrap">
-            Tween Studio
-          </span>
-        </div>
+        )}
 
-        {/* Project Name + Save State */}
+        {/* Project Name + Save State (compact in Minimal so it never hits centered Studio on 320px screens) */}
         <div
-          className="flex items-center gap-1.5 bg-slate-100/90 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 rounded-lg px-2 h-8 min-w-[68px] flex-1 max-w-[148px] sm:max-w-[180px] focus-within:border-[#e8472f]/70 transition-colors"
+          className={`flex items-center gap-1 rounded-lg h-8 min-w-[36px] flex-1 focus-within:border-[#e8472f]/70 transition-colors ${
+            isMinimal
+              ? 'bg-transparent px-0.5 max-w-[68px] min-[380px]:max-w-[110px] sm:max-w-[160px] md:max-w-[200px]'
+              : 'bg-slate-100/90 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 px-2 max-w-[112px] min-[380px]:max-w-[140px] sm:max-w-[165px] md:max-w-[180px]'
+          }`}
           title={statusTitle}
         >
           <input
@@ -188,70 +224,74 @@ export const TopBar: React.FC<TopBarProps> = ({
           </span>
         </div>
 
-        {/* Always-visible Undo / Redo Segmented Control */}
-        <div
-          className="inline-flex items-center h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] overflow-hidden shrink-0"
-          role="group"
-          aria-label="History controls"
-        >
-          <button
-            type="button"
-            disabled={!snap.canUndo}
-            onClick={() => engine.undo()}
-            className="inline-flex items-center justify-center w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
-            title="Undo (Ctrl+Z)"
-            aria-label="Undo"
+        {/* Classic Undo / Redo (in Minimal these live ergonomically in the bottom thumb bar) */}
+        {!isMinimal && (
+          <div
+            className="inline-flex items-center h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] overflow-hidden shrink-0"
+            role="group"
+            aria-label="History controls"
           >
-            <Undo2 className="w-3.5 h-3.5" />
-          </button>
-          <div className="w-px h-4 bg-slate-200/80 dark:bg-white/10 shrink-0" />
-          <button
-            type="button"
-            disabled={!snap.canRedo}
-            onClick={() => engine.redo()}
-            className="inline-flex items-center justify-center w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
-            title="Redo (Ctrl+Y)"
-            aria-label="Redo"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
+            <button
+              type="button"
+              disabled={!snap.canUndo}
+              onClick={() => engine.undo()}
+              className="inline-flex items-center justify-center w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
+              title="Undo (Ctrl+Z)"
+              aria-label="Undo"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <div className="w-px h-4 bg-slate-200/80 dark:bg-white/10 shrink-0" />
+            <button
+              type="button"
+              disabled={!snap.canRedo}
+              onClick={() => engine.redo()}
+              className="inline-flex items-center justify-center w-8 h-full text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] active:bg-slate-200/70 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition"
+              title="Redo (Ctrl+Y)"
+              aria-label="Redo"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
-        {/* Desktop Secondary Workspace Actions */}
-        <div className="hidden lg:flex items-center gap-1.5 pl-1 border-l border-slate-200 dark:border-slate-800 shrink-0">
-          <button type="button" onClick={onOpenProjects} className={btnCls} title="Project library">
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span>Projects</span>
-          </button>
+        {/* Classic Desktop Secondary Workspace Actions */}
+        {!isMinimal && (
+          <div className="hidden lg:flex items-center gap-1.5 pl-1 border-l border-slate-200 dark:border-slate-800 shrink-0">
+            <button type="button" onClick={onOpenProjects} className={btnCls} title="Project library">
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>Projects</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setNewName('Untitled');
-              setNewOpen(true);
-            }}
-            className={btnCls}
-            title="New project"
-          >
-            <FilePlus2 className="w-3.5 h-3.5" />
-            <span>New</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNewName('Untitled');
+                setNewOpen(true);
+              }}
+              className={btnCls}
+              title="New project"
+            >
+              <FilePlus2 className="w-3.5 h-3.5" />
+              <span>New</span>
+            </button>
 
-          <button type="button" onClick={() => imgInputRef.current?.click()} className={btnCls} title="Import image or sequence">
-            <ImagePlus className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">Image</span>
-          </button>
+            <button type="button" onClick={() => imgInputRef.current?.click()} className={btnCls} title="Import image or sequence">
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Image</span>
+            </button>
 
-          <button type="button" onClick={() => vidInputRef.current?.click()} className={btnCls} title="Import video frames">
-            <Video className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">Video</span>
-          </button>
+            <button type="button" onClick={() => vidInputRef.current?.click()} className={btnCls} title="Import video frames">
+              <Video className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Video</span>
+            </button>
 
-          <button type="button" onClick={onOpenCanvasSize} className={btnCls} title="Canvas size & paper background">
-            <Maximize2 className="w-3.5 h-3.5" />
-            <span className="font-mono-num text-[11px]">{snap.width}×{snap.height}</span>
-          </button>
-        </div>
+            <button type="button" onClick={onOpenCanvasSize} className={btnCls} title="Canvas size & paper background">
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span className="font-mono-num text-[11px]">{snap.width}×{snap.height}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Hidden File Inputs */}
@@ -292,70 +332,104 @@ export const TopBar: React.FC<TopBarProps> = ({
         }}
       />
 
-      {/* Right Zone: Always-visible Help, Utilities, Install & Export */}
-      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-        {/* Desktop Utility Buttons */}
-        <div className="hidden lg:flex items-center gap-1">
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition"
-            title="Switch dark / light theme"
-            aria-label="Switch theme"
-          >
-            {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
-          </button>
-          <button
-            type="button"
-            onClick={onOpenShortcuts}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition"
-            title="Keyboard shortcuts (?)"
-            aria-label="Keyboard shortcuts"
-          >
-            <Keyboard className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenDesktopApp}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition"
-            title="Desktop, Mobile & Live Git Updates"
-            aria-label="Desktop & Mobile App"
-          >
-            <Monitor className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={onRequestClearAll}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/35 cursor-pointer transition"
-            title="Clear all saved projects in browser"
-            aria-label="Clear all saved projects"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* Always-Visible Help & Documentation Button */}
+      {/* Centered Studio Hub Button (Minimal mode on any screen size) */}
+      {isMinimal && onOpenStudio && (
         <button
           type="button"
-          onClick={onOpenHelp}
-          title="Documentation & Studio Guide"
-          aria-label="Help & Documentation"
-          className="inline-flex items-center justify-center gap-1 w-8 sm:w-auto h-8 sm:px-2.5 rounded-lg text-xs font-semibold bg-slate-100/80 dark:bg-white/[0.06] text-slate-800 dark:text-slate-100 hover:bg-[#e8472f]/10 hover:text-[#e8472f] dark:hover:text-[#ff7a61] cursor-pointer transition whitespace-nowrap shrink-0"
+          onClick={onOpenStudio}
+          title="Studio — Characters, Rig, FX, Audio, Camera & Layout"
+          aria-label="Open Studio tools"
+          className="absolute left-1/2 -translate-x-1/2 inline-flex flex-col items-center justify-center gap-0.5 px-2.5 h-10 rounded-xl text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer shrink-0"
         >
-          <HelpCircle className="w-3.5 h-3.5 shrink-0 text-[#e8472f]" />
-          <span className="hidden sm:inline">Help</span>
+          <Layers className="w-[18px] h-[18px]" />
+          <span className="text-[10px] font-semibold leading-none">Studio</span>
         </button>
+      )}
 
-        {/* Compact/Mobile Workspace Overflow Menu */}
-        <div ref={moreRef} className="relative lg:hidden shrink-0">
+      {/* Right Zone: Utilities, Layout Switch, Overflow & Export */}
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        {/* Classic Desktop Utility Buttons */}
+        {!isMinimal && (
+          <div className="hidden lg:flex items-center gap-1">
+            {onSetUiMode && (
+              <button
+                type="button"
+                onClick={() => onSetUiMode('minimal')}
+                className="inline-flex items-center gap-1 h-8 px-2 rounded-lg text-xs font-medium bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-[#e8472f]/10 hover:text-[#e8472f] cursor-pointer transition whitespace-nowrap"
+                title="Switch to Minimal layout (clean floating movable bars)"
+                aria-label="Switch to Minimal layout"
+              >
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <span>Minimal</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition"
+              title="Switch dark / light theme"
+              aria-label="Switch theme"
+            >
+              {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenShortcuts}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition"
+              title="Keyboard shortcuts (?)"
+              aria-label="Keyboard shortcuts"
+            >
+              <Keyboard className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onOpenDesktopApp}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition"
+              title="Desktop, Mobile & Live Git Updates"
+              aria-label="Desktop & Mobile App"
+            >
+              <Monitor className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onRequestClearAll}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/35 cursor-pointer transition"
+              title="Clear all saved projects in browser"
+              aria-label="Clear all saved projects"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Classic Help Button (in Minimal it sits neatly inside the ⋮ menu) */}
+        {!isMinimal && (
+          <button
+            type="button"
+            onClick={onOpenHelp}
+            title="Documentation & Studio Guide"
+            aria-label="Help & Documentation"
+            className="hidden md:inline-flex items-center justify-center gap-1 w-auto h-8 px-2.5 rounded-lg text-xs font-semibold bg-slate-100/80 dark:bg-white/[0.06] text-slate-800 dark:text-slate-100 hover:bg-[#e8472f]/10 hover:text-[#e8472f] dark:hover:text-[#ff7a61] cursor-pointer transition whitespace-nowrap shrink-0"
+          >
+            <HelpCircle className="w-3.5 h-3.5 shrink-0 text-[#e8472f]" />
+            <span>Help</span>
+          </button>
+        )}
+
+        {/* Overflow Menu (always shown in Minimal, shown < lg in Classic) */}
+        <div ref={moreRef} className={`relative shrink-0 ${isMinimal ? 'order-last' : 'lg:hidden order-last sm:order-none'}`}>
           <button
             type="button"
             onClick={() => setMoreOpen((v) => !v)}
-            aria-label="Workspace menu"
-            title="Projects, Import, Canvas Size & Settings"
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-white/[0.12] cursor-pointer transition"
+            aria-label="More options"
+            title="Layout, Projects, Import, Canvas Size, Help & Settings"
+            className={`inline-flex items-center justify-center text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.12] cursor-pointer transition ${
+              isMinimal
+                ? 'w-9 h-9 rounded-xl bg-transparent'
+                : 'w-8 h-8 rounded-lg bg-slate-100/80 dark:bg-white/[0.06]'
+            }`}
           >
-            <Menu className="w-4 h-4" />
+            {isMinimal ? <MoreVertical className="w-[19px] h-[19px]" /> : <Menu className="w-4 h-4" />}
           </button>
 
           {moreOpen && (
@@ -364,9 +438,51 @@ export const TopBar: React.FC<TopBarProps> = ({
               innerRef={moreMenuRef}
               placement="bottom"
               align="end"
-              widthPx={224}
+              widthPx={236}
               className="rounded-xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl p-1.5 flex flex-col gap-0.5"
             >
+              {onSetUiMode && (
+                <>
+                  <div className="px-2 py-1.5 space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Interface Layout
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#141519]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSetUiMode('minimal');
+                          setMoreOpen(false);
+                        }}
+                        className={`inline-flex items-center justify-center gap-1.5 h-7 rounded-md text-[11px] font-semibold cursor-pointer transition ${
+                          isMinimal
+                            ? 'bg-[#e8472f] text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        <LayoutGrid className="w-3 h-3" />
+                        <span>Minimal</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSetUiMode('classic');
+                          setMoreOpen(false);
+                        }}
+                        className={`inline-flex items-center justify-center gap-1.5 h-7 rounded-md text-[11px] font-semibold cursor-pointer transition ${
+                          !isMinimal
+                            ? 'bg-[#e8472f] text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        <PanelLeft className="w-3 h-3" />
+                        <span>Classic</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -431,7 +547,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   setMoreOpen(false);
                   onOpenFullscreenPreview();
                 }}
-                className={menuItemCls}
+                className={`${menuItemCls} ${!isMinimal ? 'sm:hidden' : ''}`}
               >
                 <Video className="w-3.5 h-3.5 text-slate-500" />
                 <span className="flex-1">Full-screen Preview</span>
@@ -467,6 +583,17 @@ export const TopBar: React.FC<TopBarProps> = ({
                 type="button"
                 onClick={() => {
                   setMoreOpen(false);
+                  onOpenHelp();
+                }}
+                className={menuItemCls}
+              >
+                <HelpCircle className="w-3.5 h-3.5 text-[#e8472f]" />
+                <span>Help &amp; Guide</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
                   onOpenDesktopApp();
                 }}
                 className={menuItemCls}
@@ -490,30 +617,46 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
 
-        <div className="hidden sm:block shrink-0">
-          <PWAInstallButton compactMobile />
-        </div>
+        {!isMinimal && (
+          <div className="hidden sm:block shrink-0">
+            <PWAInstallButton compactMobile />
+          </div>
+        )}
 
-        <button
-          type="button"
-          onClick={onOpenFullscreenPreview}
-          title="Full-screen animation preview"
-          aria-label="Full-screen animation preview"
-          className="hidden sm:inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/[0.12] cursor-pointer transition shrink-0"
-        >
-          <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden lg:inline">Preview</span>
-        </button>
+        {!isMinimal && (
+          <button
+            type="button"
+            onClick={onOpenFullscreenPreview}
+            title="Full-screen animation preview"
+            aria-label="Full-screen animation preview"
+            className="hidden sm:inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-white/[0.06] text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/[0.12] cursor-pointer transition shrink-0"
+          >
+            <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">Preview</span>
+          </button>
+        )}
 
         {/* Export Dropdown */}
         <div ref={exportRef} className="relative shrink-0">
           <button
             type="button"
             onClick={() => setExportOpen((v) => !v)}
-            className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold bg-[#e8472f] hover:bg-[#d13b24] text-white shadow-sm cursor-pointer transition whitespace-nowrap"
+            title="Export & Share"
+            aria-label="Export & Share"
+            className={`inline-flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer transition whitespace-nowrap ${
+              isMinimal
+                ? 'w-9 h-9 rounded-xl bg-transparent text-[#e8472f] hover:bg-[#e8472f]/10'
+                : 'h-8 w-8 sm:w-auto sm:px-3 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white shadow-sm'
+            }`}
           >
-            <Download className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">Export</span>
+            {isMinimal ? (
+              <Share2 className="w-[19px] h-[19px]" />
+            ) : (
+              <>
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Export</span>
+              </>
+            )}
           </button>
           {exportOpen && (
             <ViewportPopover
@@ -632,18 +775,6 @@ export const TopBar: React.FC<TopBarProps> = ({
               >
                 <span>Open Project File…</span>
                 <span className="text-[10px] font-mono-num text-slate-400 shrink-0">Ctrl+O</span>
-              </button>
-              <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
-              <button
-                type="button"
-                onClick={() => {
-                  setExportOpen(false);
-                  onOpenDesktopApp();
-                }}
-                className="flex items-center gap-2 text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
-              >
-                <Monitor className="w-3.5 h-3.5 text-slate-500" />
-                <span>Desktop, Mobile &amp; Live Updates</span>
               </button>
             </ViewportPopover>
           )}

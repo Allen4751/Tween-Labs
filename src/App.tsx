@@ -13,9 +13,11 @@ import { subscribeDesktopMenuActions } from './utils/desktopBridge';
 import { installGlobalWheelScroll } from './utils/wheelScroll';
 import { TopBar } from './components/TopBar';
 import { ToolRail } from './components/ToolRail';
+import { MobileFloatingTools } from './components/MobileFloatingTools';
 import { CanvasStage } from './components/CanvasStage';
 import { RightInspector, type InspectorTab } from './components/RightInspector';
 import { TimelineDock, type ActiveDrawer } from './components/TimelineDock';
+import { StudioHubModal } from './components/panels/StudioHubModal';
 import { LipSyncDrawer, MultiAudioDrawer, SoundDrawer } from './components/panels/SoundAndAudioDrawers';
 import { CameraDrawer, FxDrawer, LoopTweenDrawer, TemplatesDrawer } from './components/panels/AnimationToolDrawers';
 import { StickRigDrawer } from './components/panels/RigAndCharacterDrawers';
@@ -35,6 +37,8 @@ import {
   VideoImportModal,
 } from './components/panels/WorkspaceModals';
 import { ExportSettingsModal, FullscreenPreviewModal } from './components/panels/ExportAndPreviewModals';
+
+export type UiMode = 'minimal' | 'classic';
 
 export default function App() {
   const engineRef = useRef<StudioEngine | null>(null);
@@ -62,9 +66,31 @@ export default function App() {
   const [clearAllOpen, setClearAllOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [inspectorOpen, setInspectorOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
-  );
+  const [studioHubOpen, setStudioHubOpen] = useState(false);
+  const [uiMode, setUiMode] = useState<UiMode>(() => {
+    try {
+      const saved = localStorage.getItem('tw-ui-mode');
+      if (saved === 'minimal' || saved === 'classic') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return typeof window !== 'undefined' && window.innerWidth < 768 ? 'minimal' : 'classic';
+  });
+  const [inspectorOpen, setInspectorOpen] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = localStorage.getItem('tw-ui-mode');
+      const mode: UiMode =
+        saved === 'minimal' || saved === 'classic'
+          ? saved
+          : window.innerWidth < 768
+            ? 'minimal'
+            : 'classic';
+      return mode === 'classic' && window.innerWidth >= 768;
+    } catch {
+      return window.innerWidth >= 768;
+    }
+  });
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>(() =>
     typeof window !== 'undefined' && window.innerWidth >= 768 ? 'split' : 'layers'
   );
@@ -78,6 +104,7 @@ export default function App() {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const timelineWrapRef = useRef<HTMLDivElement>(null);
+  const mediaTriggerRef = useRef<{ image: () => void; video: () => void } | null>(null);
   const isOnline = useOnlineStatus();
   const [offlineDismissed, setOfflineDismissed] = useState(false);
   const updateStatus = useSyncExternalStore(subscribeAppUpdateStatus, getAppUpdateStatus);
@@ -275,6 +302,20 @@ export default function App() {
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [inspectorOpen]);
 
+  const handleSetUiMode = (next: UiMode) => {
+    setUiMode(next);
+    try {
+      localStorage.setItem('tw-ui-mode', next);
+    } catch {
+      // ignore storage errors
+    }
+    if (next === 'minimal') {
+      setInspectorOpen(false);
+    } else if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+      setInspectorOpen(true);
+    }
+  };
+
   const openInspectorTab = (tab: InspectorTab) => {
     setInspectorTab(tab);
     setInspectorOpen(true);
@@ -290,6 +331,8 @@ export default function App() {
         engine={engine}
         snap={snap}
         theme={theme}
+        uiMode={uiMode}
+        onSetUiMode={handleSetUiMode}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onOpenProjects={() => setProjectsOpen(true)}
         onOpenCanvasSize={() => setCanvasSizeOpen(true)}
@@ -299,20 +342,32 @@ export default function App() {
         onRequestClearAll={() => setClearAllOpen(true)}
         onOpenExportSettings={() => setExportModalOpen(true)}
         onOpenFullscreenPreview={() => setPreviewOpen(true)}
+        onOpenStudio={() => setStudioHubOpen(true)}
+        mediaTriggerRef={mediaTriggerRef}
       />
 
       <main className="flex-1 min-h-0 flex relative overflow-hidden">
-        <ToolRail engine={engine} snap={snap} />
+        {uiMode === 'classic' && <ToolRail engine={engine} snap={snap} uiMode={uiMode} />}
 
         <CanvasStage
           engine={engine}
           snap={snap}
+          uiMode={uiMode}
           inspectorOpen={inspectorOpen}
           onOpenInspectorProps={() => openInspectorTab(typeof window !== 'undefined' && window.innerWidth >= 768 ? 'split' : 'properties')}
         />
 
-        {/* Desktop (md+) In-Flow Closeable Inspector */}
-        {inspectorOpen && (
+        {uiMode === 'minimal' && (
+          <MobileFloatingTools
+            engine={engine}
+            snap={snap}
+            onOpenProps={() => openInspectorTab('properties')}
+            onLongPressHint={(msg) => engine.toast(msg)}
+          />
+        )}
+
+        {/* Classic Desktop (md+) In-Flow Closeable Inspector */}
+        {inspectorOpen && uiMode === 'classic' && (
           <div className="hidden md:flex h-full shrink-0">
             <RightInspector
               engine={engine}
@@ -324,9 +379,11 @@ export default function App() {
           </div>
         )}
 
-        {/* Compact (< md) Non-Blocking Slide-Over Inspector (no backdrop blocking other tabs) */}
+        {/* Non-Blocking Slide-Over Inspector (always on Minimal, and < md on Classic) */}
         {inspectorOpen && (
-          <div className="md:hidden absolute right-0 top-0 bottom-0 z-20 flex shadow-2xl pointer-events-auto">
+          <div
+            className={`${uiMode === 'minimal' ? 'flex' : 'flex md:hidden'} absolute right-0 top-0 bottom-0 z-30 shadow-2xl pointer-events-auto`}
+          >
             <RightInspector
               engine={engine}
               snap={snap}
@@ -337,19 +394,19 @@ export default function App() {
           </div>
         )}
 
-        {/* Non-Blocking Reopen Controls when Inspector is closed */}
-        {!inspectorOpen && (
-          <div className="absolute right-2 bottom-2.5 z-20 flex items-center gap-1.5">
+        {/* Classic Mode Reopen Controls when Inspector is closed (Minimal uses Layer button in Frame Bar & Props in Selection Pill) */}
+        {!inspectorOpen && uiMode === 'classic' && (
+          <div className="flex absolute right-2 bottom-2.5 z-20 items-center gap-1.5">
             {snap.hasSelection && (
               <button
                 type="button"
                 onClick={() => openInspectorTab('properties')}
                 title="Open Object Properties"
                 aria-label="Open Object Properties"
-                className="inline-flex items-center justify-center gap-1.5 h-8 w-8 sm:w-auto sm:px-3 rounded-xl bg-white/95 dark:bg-[#1c1e24]/95 border border-[#e8472f]/40 shadow-md backdrop-blur-md text-xs font-semibold text-[#e8472f] cursor-pointer hover:bg-[#e8472f]/10 transition"
+                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-xl bg-white/95 dark:bg-[#1c1e24]/95 border border-[#e8472f]/40 shadow-md backdrop-blur-md text-xs font-semibold text-[#e8472f] cursor-pointer hover:bg-[#e8472f]/10 transition"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">Properties</span>
+                <span>Properties</span>
               </button>
             )}
             <button
@@ -357,10 +414,10 @@ export default function App() {
               onClick={() => openInspectorTab('layers')}
               title="Open Layers"
               aria-label="Open Layers"
-              className="inline-flex items-center justify-center gap-1.5 h-8 w-8 sm:w-auto sm:px-3 rounded-xl bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-slate-700/80 shadow-md backdrop-blur-md text-xs font-semibold cursor-pointer hover:border-slate-300 dark:hover:border-slate-600 transition"
+              className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-xl bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-slate-700/80 shadow-md backdrop-blur-md text-xs font-semibold cursor-pointer hover:border-slate-300 dark:hover:border-slate-600 transition"
             >
               <Layers className="w-3.5 h-3.5 text-[#e8472f] shrink-0" />
-              <span className="hidden sm:inline">Layers</span>
+              <span>Layers</span>
             </button>
           </div>
         )}
@@ -370,8 +427,13 @@ export default function App() {
         <TimelineDock
           engine={engine}
           snap={snap}
+          uiMode={uiMode}
           activeDrawer={activeDrawer}
           onToggleDrawer={setActiveDrawer}
+          onOpenLayers={() => openInspectorTab('layers')}
+          onImportImage={() => mediaTriggerRef.current?.image()}
+          onImportVideo={() => mediaTriggerRef.current?.video()}
+          onLongPressHint={(msg) => engine.toast(msg)}
         />
       </div>
 
@@ -406,6 +468,17 @@ export default function App() {
       {clearAllOpen && <ClearAllProjectsModal engine={engine} onClose={() => setClearAllOpen(false)} />}
       {exportModalOpen && <ExportSettingsModal engine={engine} snap={snap} onClose={() => setExportModalOpen(false)} />}
       {previewOpen && <FullscreenPreviewModal engine={engine} snap={snap} onClose={() => setPreviewOpen(false)} />}
+      {studioHubOpen && (
+        <StudioHubModal
+          activeDrawer={activeDrawer}
+          uiMode={uiMode}
+          onSetUiMode={handleSetUiMode}
+          onSelectDrawer={(d) => setActiveDrawer(d)}
+          onOpenCanvasSize={() => setCanvasSizeOpen(true)}
+          onOpenPreview={() => setPreviewOpen(true)}
+          onClose={() => setStudioHubOpen(false)}
+        />
+      )}
       {textModalPos && (
         <TextToolModal
           engine={engine}

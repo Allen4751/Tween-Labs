@@ -456,7 +456,7 @@ export class StudioEngine {
 
   constructor() {
     try {
-      this.objMode = localStorage.getItem('tw-objmode') !== '0';
+      this.objMode = true;
       const ws = localStorage.getItem('tw-wave-style');
       if (ws === 'bars' || ws === 'line' || ws === 'mirrored') {
         this.waveformStyle = ws;
@@ -2409,6 +2409,8 @@ export class StudioEngine {
   // ---------- Pointer / Drawing Handlers ----------
   onStagePointerDown(e: PointerEvent): void {
     if (!this.viewEl) return;
+    if (document.body.dataset.dockDragging === '1') return;
+    if ((e.target as Element | null)?.closest?.('[data-floating-dock="true"]')) return;
     if (e.pointerType === 'mouse') {
       for (const id of Array.from(this.pointers.keys())) {
         if (id !== e.pointerId) this.pointers.delete(id);
@@ -5118,10 +5120,10 @@ export class StudioEngine {
     this.emit();
   }
 
-  setObjMode(v: boolean): void {
-    this.objMode = v;
+  setObjMode(_v: boolean): void {
+    this.objMode = true;
     try {
-      localStorage.setItem('tw-objmode', v ? '1' : '0');
+      localStorage.removeItem('tw-objmode');
     } catch {
       // ignore
     }
@@ -7063,6 +7065,32 @@ export class StudioEngine {
     this.saveStructUndo();
     [this.frames[this.fi], this.frames[j]] = [this.frames[j], this.frames[this.fi]];
     this.fi = j;
+    this.invalidateWaveCache();
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  moveFrameTo(fromIdx: number, toIdx: number): void {
+    const len = this.frames.length;
+    if (fromIdx < 0 || fromIdx >= len || toIdx < 0 || toIdx >= len || fromIdx === toIdx) return;
+    this.commitFloat();
+    this.saveStructUndo();
+    const curFrameObj = this.frames[this.fi] || null;
+    const thumbObj = this.frames[this.thumbFrameIdx] || null;
+    const [moved] = this.frames.splice(fromIdx, 1);
+    this.frames.splice(toIdx, 0, moved);
+    if (curFrameObj) {
+      const newCur = this.frames.indexOf(curFrameObj);
+      this.fi = newCur >= 0 ? newCur : toIdx;
+    } else {
+      this.fi = toIdx;
+    }
+    if (thumbObj) {
+      const newThumb = this.frames.indexOf(thumbObj);
+      if (newThumb >= 0) this.thumbFrameIdx = newThumb;
+    }
+    this.invalidateWaveCache();
     this.render();
     this.dirty();
     this.emit();

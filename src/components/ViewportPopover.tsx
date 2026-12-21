@@ -8,7 +8,7 @@ interface ViewportPopoverProps {
   open?: boolean;
   anchorRef?: React.RefObject<HTMLElement | null>;
   anchorRect?: { left: number; right: number; top: number; bottom: number } | null;
-  placement?: 'bottom' | 'top' | 'side-right';
+  placement?: 'bottom' | 'top' | 'side-right' | 'side-left';
   align?: 'start' | 'end';
   gap?: number;
   pad?: number;

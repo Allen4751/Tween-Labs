@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeHex, rgbToHex } from '../src/utils/color.ts';
+import { getHarmonyColors, hsvToRgb, normalizeHex, rgbToHex, rgbToHsv } from '../src/utils/color.ts';
 import { computeAudioFadeGain, computeExportDimensions } from '../src/engine/mediaAndExport.ts';
 import { computeClampedPopoverBox } from '../src/utils/popoverClamp.ts';
 
@@ -16,6 +16,35 @@ describe('color conversion helpers', () => {
     assert.equal(normalizeHex(' #1B1F2A '), '#1b1f2a');
     assert.equal(normalizeHex('#12345'), null);
     assert.equal(normalizeHex('not-a-color'), null);
+  });
+
+  it('roundtrips HSV and RGB across primaries, black, and white', () => {
+    const samples: [number, number, number][] = [
+      [255, 0, 0],
+      [0, 255, 0],
+      [0, 0, 255],
+      [255, 255, 255],
+      [0, 0, 0],
+      [232, 71, 47],
+    ];
+    for (const [r, g, b] of samples) {
+      const hsv = rgbToHsv(r, g, b);
+      const back = hsvToRgb(hsv.h, hsv.s, hsv.v);
+      assert.ok(Math.abs(back[0] - r) <= 1, `R mismatch for ${r},${g},${b}: got ${back[0]}`);
+      assert.ok(Math.abs(back[1] - g) <= 1, `G mismatch for ${r},${g},${b}: got ${back[1]}`);
+      assert.ok(Math.abs(back[2] - b) <= 1, `B mismatch for ${r},${g},${b}: got ${back[2]}`);
+    }
+  });
+
+  it('computes accurate hue angles for complementary, triadic, and analogous harmonies', () => {
+    const comp = getHarmonyColors({ h: 30, s: 0.8, v: 0.9 }, 'complementary');
+    assert.deepEqual(comp.map((c) => c.h), [30, 210]);
+
+    const triad = getHarmonyColors({ h: 0, s: 1, v: 1 }, 'triadic');
+    assert.deepEqual(triad.map((c) => c.h), [0, 120, 240]);
+
+    const analog = getHarmonyColors({ h: 10, s: 0.5, v: 0.8 }, 'analogous');
+    assert.deepEqual(analog.map((c) => c.h), [10, 340, 40]);
   });
 });
 
@@ -106,6 +135,22 @@ describe('viewport popover clamping', () => {
     assert.equal(box.maxWidth, 264);
     assert.equal(box.left, 8);
     assert.ok(box.top >= 8 && box.top + 200 <= 592);
+  });
+
+  it('opens movable dock popovers to the left when dragged to the right edge', () => {
+    const box = computeClampedPopoverBox({
+      anchor: { left: 310, right: 362, top: 200, bottom: 380 },
+      popW: 240,
+      popH: 220,
+      vw: 375,
+      vh: 667,
+      placement: 'side-left',
+      gap: 10,
+      pad: 8,
+    });
+    assert.ok(box.left >= 8);
+    assert.ok(box.left + 240 <= 310 - 10 + 1);
+    assert.ok(box.top >= 8 && box.top + 220 <= 667 - 8);
   });
 });
 
