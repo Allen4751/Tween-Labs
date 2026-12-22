@@ -8,6 +8,7 @@ import type {
   SceneNode,
 } from '../types/studio';
 import { clamp } from '../utils/color';
+import { cloneShadowSpec } from './shadowUtils';
 
 export const EASE_MAP: Record<EasingId, (t: number) => number> = {
   back: (t) => {
@@ -145,6 +146,10 @@ function disposeNodeCaches(n: SceneNode): void {
     disposeCanvas(n._outCache.bmp);
   }
   n._outCache = null;
+  if (n._shadowCache && n._shadowCache.bmp) {
+    disposeCanvas(n._shadowCache.bmp);
+  }
+  n._shadowCache = null;
   if (n.kids && n.kids.length) {
     n.kids.forEach(disposeNodeCaches);
   }
@@ -200,9 +205,12 @@ export function cloneShapeSpec(sh: SceneNode['shape']): SceneNode['shape'] {
 export function cloneNode(n: SceneNode): SceneNode {
   const c = Object.assign({}, n);
   c._outCache = null;
+  c._shadowCache = null;
   if (n.shape) c.shape = cloneShapeSpec(n.shape);
   if (n.textSpec) c.textSpec = Object.assign({}, n.textSpec);
   if (n.outline) c.outline = Object.assign({}, n.outline);
+  if (n.shadow) c.shadow = cloneShadowSpec(n.shadow);
+  c.locked = !!n.locked;
   if (n.kids) c.kids = n.kids.map(cloneNode);
   return c;
 }
@@ -307,8 +315,111 @@ export function getNodeRenderBitmap(
   };
 }
 
+function getNodeShadowBitmap(
+  n: Pick<SceneNode, 'bmp' | 'w' | 'h' | 'outline' | 'shadow' | '_shadowCache'>,
+  rb: { bmp: HTMLCanvasElement; w: number; h: number },
+): HTMLCanvasElement {
+  const sh = n.shadow!;
+  const outKey = n.outline && n.outline.width > 0 ? `${n.outline.color}:${n.outline.width}` : '';
+  const key = `${sh.color}|${rb.w}x${rb.h}|${outKey}`;
+  if (!n._shadowCache || n._shadowCache.key !== key) {
+    if (n._shadowCache && n._shadowCache.bmp) disposeCanvas(n._shadowCache.bmp);
+    n._shadowCache = { key, bmp: recolorCanvas(rb.bmp, sh.color) };
+  }
+  return n._shadowCache.bmp;
+}
+
+export function clearNodeShadowCache(n: Pick<SceneNode, '_shadowCache'>): void {
+  if (n._shadowCache && n._shadowCache.bmp) disposeCanvas(n._shadowCache.bmp);
+  n._shadowCache = null;
+}
+
+function drawShadowSilhouette(
+  g: CanvasRenderingContext2D,
+  sil: HTMLCanvasElement,
+  w: number,
+  h: number,
+  blur: number,
+): void {
+  if (blur > 0) {
+    if (typeof g.filter === 'string') {
+      g.filter = `blur(${blur}px)`;
+      g.drawImage(sil, -w / 2, -h / 2);
+      g.filter = 'none';
+      return;
+    }
+    // Graceful fallback when CanvasRenderingContext2D.filter is unavailable
+    const rings = Math.min(3, Math.ceil(blur / 8));
+    const baseAlpha = g.globalAlpha;
+    for (let r = rings; r >= 1; r--) {
+      const dist = (blur * r) / (rings * 2);
+      const count = 8;
+      g.globalAlpha = baseAlpha * (0.22 / rings);
+      for (let i = 0; i < count; i++) {
+        const a = (i / count) * Math.PI * 2;
+        g.drawImage(sil, -w / 2 + Math.cos(a) * dist, -h / 2 + Math.sin(a) * dist);
+      }
+    }
+    g.globalAlpha = baseAlpha * 0.45;
+    g.drawImage(sil, -w / 2, -h / 2);
+    g.globalAlpha = baseAlpha;
+    return;
+  }
+  g.drawImage(sil, -w / 2, -h / 2);
+}
+
+export function paintNodeShadow(
+  g: CanvasRenderingContext2D,
+  n: Pick<SceneNode, 'bmp' | 'w' | 'h' | 'cx' | 'cy' | 'sx' | 'sy' | 'rot' | 'alpha' | 'outline' | 'shadow' | '_shadowCache'>,
+  layerAlpha: number,
+  rb: { bmp: HTMLCanvasElement; w: number; h: number },
+): void {
+  const sh = n.shadow;
+  if (!sh || !sh.enabled || sh.opacity <= 0) return;
+  const nodeAlpha = n.alpha == null ? 1 : n.alpha;
+  const alpha = clamp(nodeAlpha * layerAlpha * (sh.opacity / 100), 0, 1);
+  if (alpha <= 0.001) return;
+
+  const sil = getNodeShadowBitmap(n, rb);
+  const rot = n.rot || 0;
+  const sx = n.sx || 1;
+  const sy = n.sy || 1;
+
+  g.save();
+  g.globalAlpha = alpha;
+  g.imageSmoothingQuality = 'high';
+
+  if (sh.kind === 'cast') {
+    // Compute the world-space bottom edge (ground contact plane) of the rotated/scaled object
+    const c = Math.cos(rot);
+    const s = Math.sin(rot);
+    const hw = (rb.w * Math.abs(sx)) / 2;
+    const hh = (rb.h * Math.abs(sy)) / 2;
+    const bottomY = n.cy + Math.abs(hw * s) + Math.abs(hh * c);
+    const footHeight = Math.max(1, bottomY - n.cy);
+
+    // Anchor cast shadow to the ground contact line under the object
+    g.translate(n.cx + sh.offsetX, bottomY + sh.offsetY);
+    g.transform(1, 0, sh.skewX || 0, sh.scaleY || 0.28, 0, 0);
+    // Flip silhouette across the ground plane so feet meet feet accurately
+    g.scale(1, -1);
+    g.translate(0, -footHeight);
+    g.rotate(rot);
+    g.scale(sx, sy);
+    drawShadowSilhouette(g, sil, rb.w, rb.h, sh.blur || 0);
+  } else {
+    // Drop shadow in stage coordinates directly behind the object
+    g.translate(n.cx + sh.offsetX, n.cy + sh.offsetY);
+    g.rotate(rot);
+    g.scale(sx, sy);
+    drawShadowSilhouette(g, sil, rb.w, rb.h, sh.blur || 0);
+  }
+  g.restore();
+}
+
 export function paintNode(g: CanvasRenderingContext2D, n: SceneNode, layerAlpha: number): void {
   const rb = getNodeRenderBitmap(n);
+  paintNodeShadow(g, n, layerAlpha, rb);
   g.save();
   g.globalAlpha = (n.alpha == null ? 1 : n.alpha) * layerAlpha;
   g.translate(n.cx, n.cy);

@@ -11,6 +11,7 @@ import type {
 import { dataURLtoBlob, readText, triggerDownload } from '../utils/encoders';
 import { IDB } from '../utils/storage';
 import { canvasHasPixels, cloneFx, makeCanvas } from './nodeUtils';
+import { cloneShadowSpec } from './shadowUtils';
 
 export interface SerializedNode {
   id: string;
@@ -26,6 +27,8 @@ export interface SerializedNode {
   shape?: SceneNode['shape'];
   textSpec?: SceneNode['textSpec'];
   outline?: SceneNode['outline'];
+  shadow?: SceneNode['shadow'];
+  locked?: boolean;
   bx?: number;
   by?: number;
   temp?: boolean;
@@ -125,6 +128,8 @@ function serNode(n: SceneNode, bmpUrlCache: Map<HTMLCanvasElement, string>): Ser
     shape: n.shape || null,
     textSpec: n.textSpec || null,
     outline: n.outline || null,
+    shadow: n.shadow ? cloneShadowSpec(n.shadow) : null,
+    locked: !!n.locked,
     bx: n.bx || 0,
     by: n.by || 0,
     temp: n.temp || false,
@@ -201,6 +206,8 @@ async function deserNode(
     shape: o.shape || null,
     textSpec: o.textSpec || null,
     outline: o.outline || null,
+    shadow: o.shadow ? cloneShadowSpec(o.shadow) : null,
+    locked: !!o.locked,
     bx: o.bx || 0,
     by: o.by || 0,
     temp: !!o.temp,

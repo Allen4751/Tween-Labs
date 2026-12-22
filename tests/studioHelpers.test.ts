@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import { getHarmonyColors, hsvToRgb, normalizeHex, rgbToHex, rgbToHsv } from '../src/utils/color.ts';
 import { computeAudioFadeGain, computeExportDimensions } from '../src/engine/mediaAndExport.ts';
 import { computeClampedPopoverBox } from '../src/utils/popoverClamp.ts';
+import {
+  SHADOW_PRESETS,
+  angleDistToShadowOffset,
+  interpolateShadowSpec,
+  normalizeShadowSpec,
+  shadowOffsetToAngleDist,
+} from '../src/engine/shadowUtils.ts';
 
 describe('color conversion helpers', () => {
   it('converts clamped RGB values to lowercase hex', () => {
@@ -153,4 +160,74 @@ describe('viewport popover clamping', () => {
     assert.ok(box.top >= 8 && box.top + 220 <= 667 - 8);
   });
 });
+
+describe('shadow math and tween interpolation', () => {
+  it('roundtrips shadow XY offsets with clockwise angle and distance', () => {
+    const cases: [number, number][] = [
+      [10, 0],
+      [0, 12],
+      [-15, 0],
+      [0, -20],
+      [12, 16],
+    ];
+    for (const [ox, oy] of cases) {
+      const { angleDeg, distance } = shadowOffsetToAngleDist(ox, oy);
+      const back = angleDistToShadowOffset(angleDeg, distance);
+      assert.ok(Math.abs(back.offsetX - ox) <= 1, `offsetX mismatch for ${ox},${oy}: got ${back.offsetX}`);
+      assert.ok(Math.abs(back.offsetY - oy) <= 1, `offsetY mismatch for ${ox},${oy}: got ${back.offsetY}`);
+    }
+  });
+
+  it('normalizes and clamps out-of-range shadow values safely', () => {
+    const norm = normalizeShadowSpec({
+      kind: 'cast',
+      color: 'F00',
+      opacity: 140,
+      blur: -12,
+      offsetX: 999,
+      offsetY: -999,
+      scaleY: 5,
+      skewX: -9,
+    });
+    assert.ok(norm);
+    assert.equal(norm.kind, 'cast');
+    assert.equal(norm.color, '#ff0000');
+    assert.equal(norm.opacity, 100);
+    assert.equal(norm.blur, 0);
+    assert.equal(norm.offsetX, 200);
+    assert.equal(norm.offsetY, -200);
+    assert.equal(norm.scaleY, 1.2);
+    assert.equal(norm.skewX, -1.5);
+  });
+
+  it('interpolates shadow specs smoothly for object tweening', () => {
+    const a = normalizeShadowSpec({ kind: 'drop', color: '#0f172a', opacity: 20, blur: 0, offsetX: 0, offsetY: 10 });
+    const b = normalizeShadowSpec({ kind: 'drop', color: '#0f172a', opacity: 60, blur: 20, offsetX: 20, offsetY: 30 });
+    const mid = interpolateShadowSpec(a, b, 0.5);
+    assert.ok(mid);
+    assert.equal(mid.opacity, 40);
+    assert.equal(mid.blur, 10);
+    assert.equal(mid.offsetX, 10);
+    assert.equal(mid.offsetY, 20);
+
+    const fadeIn = interpolateShadowSpec(null, b, 0.5);
+    assert.ok(fadeIn);
+    assert.equal(fadeIn.opacity, 30);
+
+    const fadeOut = interpolateShadowSpec(b, null, 0.25);
+    assert.ok(fadeOut);
+    assert.equal(fadeOut.opacity, 45);
+  });
+
+  it('ships valid normalized shadow presets including drop and cast modes', () => {
+    assert.ok(SHADOW_PRESETS.length >= 4);
+    assert.ok(SHADOW_PRESETS.some((p) => p.spec.kind === 'drop'));
+    assert.ok(SHADOW_PRESETS.some((p) => p.spec.kind === 'cast'));
+    for (const p of SHADOW_PRESETS) {
+      const n = normalizeShadowSpec(p.spec);
+      assert.deepEqual(n, p.spec, `Preset ${p.id} should already be normalized`);
+    }
+  });
+});
+
 

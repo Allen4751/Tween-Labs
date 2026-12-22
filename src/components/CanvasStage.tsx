@@ -12,6 +12,7 @@ import {
   Frame,
   Grid3x3,
   Group,
+  Lock,
   Magnet,
   Maximize,
   MoveHorizontal,
@@ -22,6 +23,7 @@ import {
   SlidersHorizontal,
   Spline,
   StepForward,
+  Sun,
   Trash2,
   Undo2,
   Ungroup,
@@ -31,6 +33,7 @@ import {
 } from 'lucide-react';
 import type { BrushId, EngineSnapshot } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
+import { ShadowPanel } from './ShadowPanel';
 import { ViewportPopover } from './ViewportPopover';
 
 interface CanvasStageProps {
@@ -69,10 +72,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const [onionPopOpen, setOnionPopOpen] = useState(false);
   const [viewPopOpen, setViewPopOpen] = useState(false);
+  const [shadowPopOpen, setShadowPopOpen] = useState(false);
   const onionPopRef = useRef<HTMLDivElement>(null);
   const onionMenuRef = useRef<HTMLDivElement>(null);
   const viewPopRef = useRef<HTMLDivElement>(null);
   const viewMenuRef = useRef<HTMLDivElement>(null);
+  const shadowPopRef = useRef<HTMLDivElement>(null);
+  const shadowMenuRef = useRef<HTMLDivElement>(null);
   const contextBarRef = useRef<HTMLDivElement>(null);
   const scrollBarRef = useRef<HTMLDivElement>(null);
   const zoomHudRef = useRef<HTMLSpanElement>(null);
@@ -193,7 +199,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   }, [engine]);
 
   useEffect(() => {
-    if (!onionPopOpen && !viewPopOpen) return;
+    if (!onionPopOpen && !viewPopOpen && !shadowPopOpen) return;
     const onDoc = (e: PointerEvent) => {
       const target = e.target as Node;
       if (onionPopOpen && !onionPopRef.current?.contains(target) && !onionMenuRef.current?.contains(target)) {
@@ -202,16 +208,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       if (viewPopOpen && !viewPopRef.current?.contains(target) && !viewMenuRef.current?.contains(target)) {
         setViewPopOpen(false);
       }
+      if (shadowPopOpen && !shadowPopRef.current?.contains(target) && !shadowMenuRef.current?.contains(target)) {
+        setShadowPopOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOnionPopOpen(false);
         setViewPopOpen(false);
+        setShadowPopOpen(false);
       }
     };
     const onClose = () => {
       setOnionPopOpen(false);
       setViewPopOpen(false);
+      setShadowPopOpen(false);
     };
     const barEl = scrollBarRef.current;
     document.addEventListener('pointerdown', onDoc, true);
@@ -224,7 +235,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       window.removeEventListener('resize', onClose);
       barEl?.removeEventListener('scroll', onClose);
     };
-  }, [onionPopOpen, viewPopOpen]);
+  }, [onionPopOpen, viewPopOpen, shadowPopOpen]);
 
   const hasRigOverlay = !!snap.rigOverlayKind && !snap.playing;
   const hasCurveDraft = !hasRigOverlay && snap.tool === 'curve' && snap.curveAnchorCount > 0 && !snap.playing;
@@ -648,6 +659,67 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 <span>Ungroup</span>
               </button>
             )}
+            <div ref={shadowPopRef} className="shrink-0">
+              <button
+                type="button"
+                onClick={() => setShadowPopOpen((v) => !v)}
+                className={`inline-flex items-center justify-center gap-1 h-7 px-2 rounded-md text-xs font-medium border cursor-pointer transition shrink-0 ${
+                  shadowPopOpen || snap.selection.shadow?.enabled
+                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-700 dark:text-amber-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#22252d] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#2a2e38]'
+                }`}
+                title="Drop & Cast Shadow Tool"
+                aria-label="Shadow Tool"
+              >
+                <Sun className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Shadow</span>
+              </button>
+            </div>
+            {shadowPopOpen && (
+              <ViewportPopover
+                anchorRef={shadowPopRef}
+                innerRef={shadowMenuRef}
+                widthPx={272}
+                placement="bottom"
+                align="end"
+                gap={8}
+                className="p-3 rounded-xl bg-white dark:bg-[#1e2027] border border-slate-200 dark:border-slate-700 shadow-2xl"
+              >
+                <div className="flex items-center justify-between mb-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                    <Sun className="w-3.5 h-3.5 text-[#e8472f]" />
+                    <span>Shadow Tool</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShadowPopOpen(false)}
+                    className="p-0.5 rounded hover:bg-slate-100 dark:hover:bg-white/10 text-slate-400 cursor-pointer"
+                    aria-label="Close shadow popover"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <ShadowPanel
+                  engine={engine}
+                  shadow={snap.selection.shadow}
+                  hasShadowClipboard={snap.hasShadowClipboard}
+                  compact
+                />
+              </ViewportPopover>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setShadowPopOpen(false);
+                engine.setSelectionLocked(true);
+              }}
+              className={dockedBtn}
+              title="Lock object so it cannot be moved, erased, or edited"
+              aria-label="Lock object"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Lock</span>
+            </button>
             <button
               type="button"
               onClick={() => engine.toggleMotionArc()}

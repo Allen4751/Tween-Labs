@@ -26,6 +26,10 @@ function addNodeBytes(n: SceneNode, seen: Set<HTMLCanvasElement>): number {
     seen.add(n._outCache.bmp);
     bytes += n._outCache.bmp.width * n._outCache.bmp.height * 4;
   }
+  if (n._shadowCache && n._shadowCache.bmp && n._shadowCache.bmp.width > 0 && !seen.has(n._shadowCache.bmp)) {
+    seen.add(n._shadowCache.bmp);
+    bytes += n._shadowCache.bmp.width * n._shadowCache.bmp.height * 4;
+  }
   if (n.kids && n.kids.length) {
     for (const k of n.kids) bytes += addNodeBytes(k, seen);
   }

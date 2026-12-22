@@ -86,6 +86,30 @@ export interface TextSpec {
   outlineWidth?: number;
 }
 
+export type ShadowKind = 'drop' | 'cast';
+
+export interface ObjectShadowSpec {
+  enabled: boolean;
+  kind: ShadowKind;
+  color: string;
+  opacity: number;
+  blur: number;
+  offsetX: number;
+  offsetY: number;
+  scaleY: number;
+  skewX: number;
+}
+
+export interface LayerObjectSummary {
+  id: string;
+  name: string;
+  kind: 'shape' | 'text' | 'group' | 'art';
+  locked: boolean;
+  hasShadow: boolean;
+  shadowKind?: ShadowKind;
+  selected: boolean;
+}
+
 export interface SceneNode {
   id: string;
   name: string;
@@ -101,7 +125,10 @@ export interface SceneNode {
   shape?: ShapeSpec | null;
   textSpec?: TextSpec | null;
   outline?: OutlineSpec | null;
+  shadow?: ObjectShadowSpec | null;
+  locked?: boolean;
   _outCache?: { key: string; bmp: HTMLCanvasElement } | null;
+  _shadowCache?: { key: string; bmp: HTMLCanvasElement } | null;
   kids?: SceneNode[] | null;
   bx?: number;
   by?: number;
@@ -218,7 +245,10 @@ export interface FloatingSelection {
   shape?: ShapeSpec | null;
   textSpec?: TextSpec | null;
   outline?: OutlineSpec | null;
+  shadow?: ObjectShadowSpec | null;
+  locked?: boolean;
   _outCache?: { key: string; bmp: HTMLCanvasElement } | null;
+  _shadowCache?: { key: string; bmp: HTMLCanvasElement } | null;
   kids?: SceneNode[] | null;
   bx?: number;
   by?: number;
@@ -227,7 +257,7 @@ export interface FloatingSelection {
   rasterLift?: boolean;
   _own?: boolean;
   pivot?: { u: number; v: number } | null;
-  start: { cx: number; cy: number; sx: number; sy: number; rot: number; alpha?: number; w?: number; h?: number };
+  start: { cx: number; cy: number; sx: number; sy: number; rot: number; alpha?: number; w?: number; h?: number; shadow?: ObjectShadowSpec | null };
 }
 
 export interface AudioTrackClip {
@@ -383,6 +413,8 @@ export interface SelectionPropsSnapshot {
   hasOutline: boolean;
   outlineColor: string;
   outlineWidth: number;
+  locked: boolean;
+  shadow: ObjectShadowSpec | null;
   hasPivot: boolean;
   zIndex: number;
   zCount: number;
@@ -467,6 +499,9 @@ export interface EngineSnapshot {
   totalDurationSec: number;
   hasSelection: boolean;
   selection: SelectionPropsSnapshot | null;
+  layerObjects: LayerObjectSummary[];
+  lockedObjectCount: number;
+  hasShadowClipboard: boolean;
   hasClipboard: boolean;
   hasFrameClipboard: boolean;
   memMb: number;

@@ -17,6 +17,7 @@ import {
   Hand,
   Lasso,
   LayoutGrid,
+  Lock,
   Magnet,
   Maximize,
   MessageCircle,
@@ -33,6 +34,7 @@ import {
   SlidersHorizontal,
   Spline,
   Square,
+  Sun,
   Trash2,
   Type,
   Undo2,
@@ -40,6 +42,7 @@ import {
 } from 'lucide-react';
 import type { BrushId, EngineSnapshot, ToolId } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
+import { ShadowPanel } from './ShadowPanel';
 import { ViewportPopover } from './ViewportPopover';
 import { ColorStudioModal } from './ColorStudioModal';
 
@@ -162,7 +165,7 @@ function useLongPress(onHint: (msg: string) => void) {
   });
 }
 
-type LeftPop = null | 'brush' | 'size' | 'guides' | 'moreTools';
+type LeftPop = null | 'brush' | 'size' | 'guides' | 'moreTools' | 'shadow';
 
 export const MobileFloatingTools: React.FC<MobileFloatingToolsProps> = ({
   engine,
@@ -185,6 +188,7 @@ export const MobileFloatingTools: React.FC<MobileFloatingToolsProps> = ({
   const brushAnchorRef = useRef<HTMLDivElement>(null);
   const sizeAnchorRef = useRef<HTMLDivElement>(null);
   const guidesAnchorRef = useRef<HTMLDivElement>(null);
+  const shadowAnchorRef = useRef<HTMLDivElement>(null);
   const activePopRef = useRef<HTMLDivElement>(null);
   const dragStateRef = useRef<{
     which: 'tool' | 'prop';
@@ -245,7 +249,8 @@ export const MobileFloatingTools: React.FC<MobileFloatingToolsProps> = ({
         moreAnchorRef.current?.contains(t) ||
         brushAnchorRef.current?.contains(t) ||
         sizeAnchorRef.current?.contains(t) ||
-        guidesAnchorRef.current?.contains(t)
+        guidesAnchorRef.current?.contains(t) ||
+        shadowAnchorRef.current?.contains(t)
       ) {
         return;
       }
@@ -570,6 +575,29 @@ export const MobileFloatingTools: React.FC<MobileFloatingToolsProps> = ({
                 className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer shrink-0"
               >
                 <Copy className="w-[18px] h-[18px]" />
+              </button>
+              <div ref={shadowAnchorRef} className="shrink-0">
+                <button
+                  type="button"
+                  {...lp('Shadow tool', () => togglePop('shadow'))}
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition ${
+                    openPop === 'shadow' || snap.selection.shadow?.enabled
+                      ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
+                      : 'text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10'
+                  }`}
+                >
+                  <Sun className="w-[18px] h-[18px]" />
+                </button>
+              </div>
+              <button
+                type="button"
+                {...lp('Lock object', () => {
+                  setOpenPop(null);
+                  engine.setSelectionLocked(true);
+                })}
+                className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-100 hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-300 cursor-pointer shrink-0"
+              >
+                <Lock className="w-[18px] h-[18px]" />
               </button>
               <button
                 type="button"
@@ -1235,6 +1263,38 @@ export const MobileFloatingTools: React.FC<MobileFloatingToolsProps> = ({
         >
           {Math.round(snap.zoom * 100)}% · Fit
         </button>
+      )}
+      {openPop === 'shadow' && hasSelection && snap.selection && (
+        <ViewportPopover
+          anchorRef={shadowAnchorRef}
+          innerRef={activePopRef}
+          widthPx={272}
+          placement="bottom"
+          align="end"
+          gap={8}
+          className="p-3 rounded-2xl bg-white/95 dark:bg-[#1e2027]/95 backdrop-blur-md border border-slate-200 dark:border-white/10 shadow-2xl pointer-events-auto"
+        >
+          <div className="flex items-center justify-between mb-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+              <Sun className="w-3.5 h-3.5 text-[#e8472f]" />
+              <span>Shadow Tool</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setOpenPop(null)}
+              aria-label="Close shadow tool"
+              className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 text-slate-400 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <ShadowPanel
+            engine={engine}
+            shadow={snap.selection.shadow}
+            hasShadowClipboard={snap.hasShadowClipboard}
+            compact
+          />
+        </ViewportPopover>
       )}
       {colorStudioOpen && (
         <ColorStudioModal

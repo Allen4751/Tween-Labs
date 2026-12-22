@@ -17,6 +17,8 @@ import type {
   LayerBlendMode,
   LayerCanvas,
   LayerMeta,
+  LayerObjectSummary,
+  ObjectShadowSpec,
   PaperBgMode,
   PlaybackRange,
   Point,
@@ -121,6 +123,7 @@ import {
   cloneMetaList,
   cloneNode,
   cloneShapeSpec,
+  clearNodeShadowCache,
   colorFxActive,
   composeChild,
   disposeCanvas,
@@ -138,6 +141,7 @@ import {
   nodeContainedInRect,
   objsOf,
   paintNode,
+  paintNodeShadow,
   pointInPoly,
   recolorCanvas,
   scaleNode,
@@ -145,6 +149,12 @@ import {
   snapObjsDeep,
   trimBitmap,
 } from './nodeUtils';
+import {
+  DEFAULT_SHADOW_SPEC,
+  cloneShadowSpec,
+  interpolateShadowSpec,
+  normalizeShadowSpec,
+} from './shadowUtils';
 import {
   type SerializedProject,
   deserializeFrames,
@@ -193,7 +203,7 @@ interface DragState {
   ruled?: boolean;
   cx0?: number;
   cy0?: number;
-  start?: { cx: number; cy: number; sx: number; sy: number; rot: number; alpha?: number; w?: number; h?: number };
+  start?: { cx: number; cy: number; sx: number; sy: number; rot: number; alpha?: number; w?: number; h?: number; shadow?: ObjectShadowSpec | null };
   startShape?: ShapeSpec | null;
   preObjs?: SceneNode[] | null;
   s?: Point;
@@ -340,6 +350,7 @@ export class StudioEngine {
   hoverPt: Point | null = null;
   floatSel: FloatingSelection | null = null;
   selClip: FloatingSelection | null = null;
+  shadowClip: ObjectShadowSpec | null = null;
   pickingMode: null | 'pivot' | 'cam' | 'loop' | 'lip' | 'text' | 'bubble' = null;
   camDrag = false;
   camS0: Point | null = null;
@@ -542,6 +553,8 @@ export class StudioEngine {
           : outSpec
             ? outSpec.width
             : this.penOutlineWidth,
+        locked: !!fs.locked,
+        shadow: fs.shadow ? cloneShadowSpec(fs.shadow) : null,
         hasPivot: !!fs.pivot,
         zIndex: zi,
         zCount: siblingLen + 1,
@@ -631,6 +644,45 @@ export class StudioEngine {
       totalDurationSec: totalTicks / Math.max(1, this.fps),
       hasSelection: !!this.floatSel,
       selection: selSnap,
+      layerObjects: (() => {
+        const L = f?.layers[this.li];
+        const list: LayerObjectSummary[] = [];
+        const raw = L?._objs || [];
+        const fsHere = this.floatSel && this.floatSel.frame === f && this.floatSel.li === this.li ? this.floatSel : null;
+        const zi = fsHere ? (fsHere.zi == null ? raw.length : clamp(fsHere.zi, 0, raw.length)) : -1;
+        let insertedFloat = false;
+        const pushFloat = () => {
+          if (!fsHere || insertedFloat) return;
+          insertedFloat = true;
+          list.push({
+            id: fsHere.objectId,
+            name: fsHere.objectName || 'Object',
+            kind: fsHere.kids?.length ? 'group' : fsHere.textSpec ? 'text' : fsHere.shape ? 'shape' : 'art',
+            locked: !!fsHere.locked,
+            hasShadow: !!(fsHere.shadow && fsHere.shadow.enabled && fsHere.shadow.opacity > 0),
+            shadowKind: fsHere.shadow?.kind,
+            selected: true,
+          });
+        };
+        raw.forEach((o, idx) => {
+          if (fsHere && idx === zi) pushFloat();
+          if (fsHere && fsHere.objectId === o.id) return;
+          list.push({
+            id: o.id,
+            name: o.name || 'Object',
+            kind: o.kids?.length ? 'group' : o.textSpec ? 'text' : o.shape ? 'shape' : 'art',
+            locked: !!o.locked,
+            hasShadow: !!(o.shadow && o.shadow.enabled && o.shadow.opacity > 0),
+            shadowKind: o.shadow?.kind,
+            selected: false,
+          });
+        });
+        pushFloat();
+        // Present top-to-bottom like a standard layer/object stack
+        return list.reverse();
+      })(),
+      lockedObjectCount: (f?.layers[this.li]?._objs || []).reduce((cnt, o) => cnt + (o.locked ? 1 : 0), 0),
+      hasShadowClipboard: !!this.shadowClip,
       hasClipboard: !!this.selClip,
       hasFrameClipboard: !!this.frameClip,
       memMb: projectMemMB(this.frames, this.W, this.H, this.totalUndoBytes()),
@@ -1831,6 +1883,7 @@ export class StudioEngine {
     const s = this.floatSel;
     if (!s) return;
     const rb = getNodeRenderBitmap(s);
+    paintNodeShadow(g, s, 1, rb);
     g.save();
     g.globalAlpha = s.alpha == null ? 1 : s.alpha;
     g.translate(s.cx, s.cy);
@@ -2134,6 +2187,7 @@ export class StudioEngine {
         alpha: this.floatSel.alpha,
         w: this.floatSel.w,
         h: this.floatSel.h,
+        shadow: this.floatSel.shadow ? cloneShadowSpec(this.floatSel.shadow) : null,
       };
     }
     this.floatDirty = !!extra._own;
@@ -2144,6 +2198,7 @@ export class StudioEngine {
   private bakeAt(s: FloatingSelection, L: LayerCanvas): void {
     const rb = getNodeRenderBitmap(s);
     const g = L.getContext('2d')!;
+    paintNodeShadow(g, s, 1, rb);
     g.save();
     g.globalAlpha = s.alpha == null ? 1 : s.alpha;
     g.translate(s.cx, s.cy);
@@ -2171,6 +2226,8 @@ export class StudioEngine {
       shape: cloneShapeSpec(s.shape),
       textSpec: s.textSpec ? Object.assign({}, s.textSpec) : null,
       outline: s.outline ? Object.assign({}, s.outline) : null,
+      shadow: s.shadow ? cloneShadowSpec(s.shadow) : null,
+      locked: !!s.locked,
       kids: s.kids || null,
       bx: s.bx || 0,
       by: s.by || 0,
@@ -2728,6 +2785,8 @@ export class StudioEngine {
           shape: obj.shape || null,
           textSpec: obj.textSpec || null,
           outline: obj.outline || null,
+          shadow: obj.shadow ? cloneShadowSpec(obj.shadow) : null,
+          locked: false,
           kids: obj.kids || null,
           bx: obj.bx || 0,
           by: obj.by || 0,
@@ -2743,10 +2802,24 @@ export class StudioEngine {
           last: { x: p.x, y: p.y },
           pts: [],
           a0: 0,
-          start: { cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy, rot: s.rot, alpha: s.alpha, w: s.w, h: s.h },
+          start: {
+            cx: s.cx,
+            cy: s.cy,
+            sx: s.sx,
+            sy: s.sy,
+            rot: s.rot,
+            alpha: s.alpha,
+            w: s.w,
+            h: s.h,
+            shadow: s.shadow ? cloneShadowSpec(s.shadow) : null,
+          },
           startShape: cloneShapeSpec(s.shape),
           preObjs,
         };
+        return;
+      }
+      if (this.hasLockedObjectAt(f.layers[this.li], p, e.pointerType)) {
+        this.toast('Object is locked — unlock it in Objects');
         return;
       }
       // Also allow dragging non-object layer if it has pixels
@@ -3764,6 +3837,8 @@ export class StudioEngine {
             shape: newNode.shape || null,
             textSpec: newNode.textSpec || null,
             outline: newNode.outline || null,
+            shadow: newNode.shadow ? cloneShadowSpec(newNode.shadow) : null,
+            locked: false,
             kids: newNode.kids || null,
             bx: newNode.bx || 0,
             by: newNode.by || 0,
@@ -4435,9 +4510,11 @@ export class StudioEngine {
       const sy1 = Math.max(pA.y, pB.y) + pad;
 
       for (const o of objs) {
+        if (o.locked) continue;
         if (!this.eraserBaseObjs.has(o.id)) {
           const b = nodeBounds(o);
           if (b.x1 < sx0 || b.x0 > sx1 || b.y1 < sy0 || b.y0 > sy1) continue;
+          clearNodeShadowCache(o);
           if (o.outline && o.outline.width > 0) {
             const rb = getNodeRenderBitmap(o);
             o.bmp = cloneCanvas(rb.bmp);
@@ -4503,8 +4580,10 @@ export class StudioEngine {
       const sy1 = Math.max(pA.y, pB.y) + pad;
 
       for (const o of objs) {
+        if (o.locked) continue;
         const b = nodeBounds(o);
         if (b.x1 < sx0 || b.x0 > sx1 || b.y1 < sy0 || b.y0 > sy1) continue;
+        clearNodeShadowCache(o);
         if (o.outline && o.outline.width > 0) {
           const rb = getNodeRenderBitmap(o);
           o.bmp = cloneCanvas(rb.bmp);
@@ -4713,9 +4792,20 @@ export class StudioEngine {
     if (!a || !a.length) return null;
     const tol = (pointerType === 'touch' ? 12 : 3.5) / this.zoom;
     for (let i = a.length - 1; i >= 0; i--) {
+      if (a[i].locked) continue;
       if (hitNode(a[i], p, tol)) return a[i];
     }
     return null;
+  }
+
+  private hasLockedObjectAt(L: LayerCanvas, p: Point, pointerType?: string): boolean {
+    const a = L._objs;
+    if (!a || !a.length) return false;
+    const tol = (pointerType === 'touch' ? 12 : 3.5) / this.zoom;
+    for (let i = a.length - 1; i >= 0; i--) {
+      if (a[i].locked && hitNode(a[i], p, tol)) return true;
+    }
+    return false;
   }
 
   private selectObjectsInPoly(poly: Point[], _whole: boolean, mode: 'marq' | 'lasso' = 'lasso'): boolean {
@@ -4724,6 +4814,7 @@ export class StudioEngine {
     const a = L._objs;
     if (!a || !a.length || poly.length < 3) return false;
     let hits: SceneNode[];
+    let skippedLocked = 0;
     if (mode === 'marq') {
       let x0 = Infinity;
       let y0 = Infinity;
@@ -4736,11 +4827,28 @@ export class StudioEngine {
         if (pt.y > y1) y1 = pt.y;
       }
       // CorelDRAW-style containment: marquee box must completely enclose the entire object
-      hits = a.filter((n) => nodeContainedInRect(n, x0, y0, x1, y1));
+      hits = a.filter((n) => {
+        if (!nodeContainedInRect(n, x0, y0, x1, y1)) return false;
+        if (n.locked) {
+          skippedLocked++;
+          return false;
+        }
+        return true;
+      });
     } else {
-      hits = a.filter((n) => nodeContainedInPoly(n, poly));
+      hits = a.filter((n) => {
+        if (!nodeContainedInPoly(n, poly)) return false;
+        if (n.locked) {
+          skippedLocked++;
+          return false;
+        }
+        return true;
+      });
     }
-    if (!hits.length) return false;
+    if (!hits.length) {
+      if (skippedLocked > 0) this.toast('Locked object skipped — unlock it in Objects');
+      return false;
+    }
     this.commitFloat();
     this.lastObjSnapshot = { c: L, objs: snapObjs(L) };
     if (hits.length === 1) {
@@ -4757,6 +4865,8 @@ export class StudioEngine {
         shape: n.shape || null,
         textSpec: n.textSpec || null,
         outline: n.outline || null,
+        shadow: n.shadow ? cloneShadowSpec(n.shadow) : null,
+        locked: false,
         kids: n.kids || null,
         bx: n.bx || 0,
         by: n.by || 0,
@@ -5447,10 +5557,182 @@ export class StudioEngine {
       };
     }
     s._outCache = null;
+    clearNodeShadowCache(s);
     this.floatDirty = true;
     this.render();
     this.dirty();
     this.emit();
+  }
+
+  // ---------- Shadow Tool & Object Locking ----------
+  setSelectionShadow(patch: Partial<ObjectShadowSpec> | null, commitUndo = true): void {
+    const s = this.floatSel;
+    if (!s) return;
+    this.promoteFloatToObjectLayer(s);
+    if (patch === null) {
+      s.shadow = null;
+      clearNodeShadowCache(s);
+    } else {
+      const base = s.shadow ? cloneShadowSpec(s.shadow)! : cloneShadowSpec(DEFAULT_SHADOW_SPEC)!;
+      const merged = normalizeShadowSpec({ ...base, ...patch });
+      s.shadow = merged;
+      if (merged && patch.color && patch.color !== base.color) {
+        clearNodeShadowCache(s);
+      }
+    }
+    if (commitUndo) this.floatDirty = true;
+    this.render();
+    this.dirty();
+    this.emit();
+  }
+
+  clearSelectionShadow(): void {
+    this.setSelectionShadow(null, true);
+    this.toast('Shadow cleared');
+  }
+
+  copySelectionShadow(): void {
+    const s = this.floatSel;
+    if (!s || !s.shadow) {
+      this.toast('No shadow to copy');
+      return;
+    }
+    this.shadowClip = cloneShadowSpec(s.shadow);
+    this.emit();
+    this.toast('Shadow copied');
+  }
+
+  pasteSelectionShadow(): void {
+    if (!this.floatSel || !this.shadowClip) return;
+    this.setSelectionShadow(cloneShadowSpec(this.shadowClip), true);
+    this.toast('Shadow pasted');
+  }
+
+  applySelectionShadowToLayer(): void {
+    const s = this.floatSel;
+    if (!s) return;
+    this.promoteFloatToObjectLayer(s);
+    const L = s.frame.layers[s.li];
+    const objs = objsOf(L);
+    const fi = this.frames.indexOf(s.frame);
+    const pre = snapObjs(L);
+    const spec = s.shadow ? cloneShadowSpec(s.shadow) : null;
+    let updated = 0;
+    let skipped = 0;
+    for (const o of objs) {
+      if (o.locked) {
+        skipped++;
+        continue;
+      }
+      o.shadow = spec ? cloneShadowSpec(spec) : null;
+      clearNodeShadowCache(o);
+      updated++;
+    }
+    if (fi >= 0 && updated > 0) {
+      this.pushUndo({ kind: 'objs', f: fi, l: s.li, b: pre, a: snapObjs(L) });
+      L._d = 1;
+      this.render();
+      this.dirty();
+    }
+    this.emit();
+    const tail = skipped > 0 ? ` (${skipped} locked skipped)` : '';
+    this.toast(spec ? `Shadow applied to ${updated + 1} object${updated === 0 ? '' : 's'}${tail}` : `Shadow cleared on layer${tail}`);
+  }
+
+  setSelectionLocked(locked: boolean): void {
+    const s = this.floatSel;
+    if (!s) return;
+    this.promoteFloatToObjectLayer(s);
+    s.locked = !!locked;
+    this.floatDirty = true;
+    if (locked) {
+      this.commitFloat();
+      this.toast('Object locked');
+    } else {
+      this.render();
+      this.dirty();
+      this.emit();
+    }
+  }
+
+  toggleObjectLocked(id: string): void {
+    if (this.floatSel && this.floatSel.objectId === id && this.floatSel.frame === this.curF() && this.floatSel.li === this.li) {
+      this.setSelectionLocked(!this.floatSel.locked);
+      return;
+    }
+    const L = this.curL();
+    const objs = L._objs;
+    if (!objs) return;
+    const node = objs.find((o) => o.id === id);
+    if (!node) return;
+    const pre = snapObjs(L);
+    node.locked = !node.locked;
+    L._d = 1;
+    this.pushUndo({ kind: 'objs', f: this.fi, l: this.li, b: pre, a: snapObjs(L) });
+    this.dirty();
+    this.emit();
+    this.toast(node.locked ? `"${node.name}" locked` : `"${node.name}" unlocked`);
+  }
+
+  unlockAllObjectsOnLayer(): void {
+    const L = this.curL();
+    const objs = L._objs;
+    if (!objs || !objs.length) return;
+    const pre = snapObjs(L);
+    let count = 0;
+    for (const o of objs) {
+      if (o.locked) {
+        o.locked = false;
+        count++;
+      }
+    }
+    if (!count) return;
+    L._d = 1;
+    this.pushUndo({ kind: 'objs', f: this.fi, l: this.li, b: pre, a: snapObjs(L) });
+    this.dirty();
+    this.emit();
+    this.toast(`Unlocked ${count} object${count === 1 ? '' : 's'}`);
+  }
+
+  selectObjectById(id: string): void {
+    if (this.floatSel && this.floatSel.objectId === id && this.floatSel.frame === this.curF() && this.floatSel.li === this.li) {
+      return;
+    }
+    const L = this.curL();
+    const a = L._objs;
+    if (!a) return;
+    const idx = a.findIndex((o) => o.id === id);
+    if (idx < 0) return;
+    const obj = a[idx];
+    if (obj.locked) {
+      this.toast(`"${obj.name}" is locked — unlock it first`);
+      return;
+    }
+    this.commitFloat();
+    const preObjs = snapObjs(L);
+    const liveIdx = a.indexOf(obj);
+    if (liveIdx < 0) return;
+    a.splice(liveIdx, 1);
+    this.lastObjSnapshot = { c: L, objs: preObjs };
+    this.makeFloat(obj.bmp, obj.cx, obj.cy, {
+      sx: obj.sx,
+      sy: obj.sy,
+      rot: obj.rot,
+      alpha: obj.alpha,
+      objectId: obj.id,
+      objectName: obj.name,
+      shape: obj.shape || null,
+      textSpec: obj.textSpec || null,
+      outline: obj.outline || null,
+      shadow: obj.shadow ? cloneShadowSpec(obj.shadow) : null,
+      locked: false,
+      kids: obj.kids || null,
+      bx: obj.bx || 0,
+      by: obj.by || 0,
+      temp: !!obj.temp,
+      zi: liveIdx,
+    });
+    this.floatDirty = false;
   }
 
   private redrawFloatShape(): void {
@@ -5464,6 +5746,7 @@ export class StudioEngine {
     s.w = res.w;
     s.h = res.h;
     s._outCache = null;
+    clearNodeShadowCache(s);
     this.render();
     this.dirty();
     this.emit();
@@ -5482,6 +5765,7 @@ export class StudioEngine {
     if (s.outline && s.outline.width > 0) {
       s.outline.width = clamp(s.outline.width + dir * 2, 1, 24);
       s._outCache = null;
+      clearNodeShadowCache(s);
       this.render();
       this.dirty();
       this.emit();
@@ -5493,6 +5777,7 @@ export class StudioEngine {
     s.shape = null;
     s.kids = null;
     s._outCache = null;
+    clearNodeShadowCache(s);
     this.render();
     this.dirty();
     this.emit();
@@ -5605,7 +5890,10 @@ export class StudioEngine {
       shape: cloneShapeSpec(s.shape),
       textSpec: s.textSpec ? Object.assign({}, s.textSpec) : null,
       outline: s.outline ? Object.assign({}, s.outline) : null,
+      shadow: s.shadow ? cloneShadowSpec(s.shadow) : null,
+      locked: false,
       _outCache: null,
+      _shadowCache: null,
       kids: s.kids ? s.kids.map(cloneNode) : null,
     });
     this.emit();
@@ -5635,6 +5923,8 @@ export class StudioEngine {
       shape: cloneShapeSpec(o.shape),
       textSpec: o.textSpec ? Object.assign({}, o.textSpec) : null,
       outline: o.outline ? Object.assign({}, o.outline) : null,
+      shadow: o.shadow ? cloneShadowSpec(o.shadow) : null,
+      locked: false,
       kids: o.kids ? o.kids.map(cloneNode) : null,
       bx: o.bx || 0,
       by: o.by || 0,
@@ -6529,6 +6819,7 @@ export class StudioEngine {
         sy: sy0 + (b.sy - sy0) * u,
         rot: a.rot + (b.rot - a.rot) * u,
         alpha: clamp(alpha0 + (b.alpha - alpha0) * u, 0, 1),
+        shadow: interpolateShadowSpec(a.shadow, node.shadow, u),
       };
       const f = this.frames[fromFi + k];
       const dst = f.layers[li];

@@ -20,8 +20,11 @@ import {
   Lock,
   Plus,
   RotateCcw,
+  Shapes,
   Spline,
+  Sun,
   Trash2,
+  Type,
   Ungroup,
   Unlock,
   X,
@@ -29,6 +32,7 @@ import {
 import type { EasingId, EngineSnapshot, LayerBlendMode } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
 import { EASE_MAP, evalCubicBezier } from '../engine/nodeUtils';
+import { ShadowPanel } from './ShadowPanel';
 import { TouchSafeSlider } from './panels/TouchSafeSlider';
 
 export type InspectorTab = 'split' | 'properties' | 'layers';
@@ -156,18 +160,99 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
       {/* Selection Object Properties */}
       {showProps && !snap.hasSelection && curTab === 'properties' && (
-        <div className="flex-1 flex flex-col items-center justify-center text-center p-5 gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <p className="max-w-[14rem] leading-relaxed">
-            Select any object on the canvas to adjust fill, stroke, dimensions, rotation, alignment, and tweening.
-          </p>
-          <button
-            type="button"
-            onClick={() => setTab('layers')}
-            className={smBtn}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>Open Layers</span>
-          </button>
+        <div className="flex-1 min-h-0 overflow-y-auto studio-scroll flex flex-col p-3 gap-3">
+          {snap.layerObjects.length > 0 ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                  Objects ({snap.layerObjects.length})
+                </span>
+                {snap.lockedObjectCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => engine.unlockAllObjectsOnLayer()}
+                    className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 text-[10.5px] font-semibold cursor-pointer"
+                    title="Unlock all locked objects on this layer"
+                  >
+                    <Unlock className="w-3 h-3" />
+                    <span>Unlock All ({snap.lockedObjectCount})</span>
+                  </button>
+                )}
+              </div>
+              <div className="space-y-1">
+                {snap.layerObjects.map((obj) => (
+                  <div
+                    key={obj.id}
+                    className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-xs transition ${
+                      obj.locked
+                        ? 'bg-amber-50/60 dark:bg-amber-950/20 border-amber-200/80 dark:border-amber-800/40'
+                        : 'bg-slate-50 dark:bg-[#141519] border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => engine.selectObjectById(obj.id)}
+                      className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer"
+                      title={obj.locked ? 'Locked — click padlock to unlock' : 'Select object'}
+                    >
+                      <span className="text-slate-400 shrink-0">
+                        {obj.kind === 'group' ? (
+                          <Group className="w-3.5 h-3.5" />
+                        ) : obj.kind === 'text' ? (
+                          <Type className="w-3.5 h-3.5" />
+                        ) : obj.kind === 'shape' ? (
+                          <Shapes className="w-3.5 h-3.5" />
+                        ) : (
+                          <Layers2 className="w-3.5 h-3.5" />
+                        )}
+                      </span>
+                      <span className={`truncate font-medium ${obj.locked ? 'text-slate-500 dark:text-slate-400' : 'text-slate-800 dark:text-slate-100'}`}>
+                        {obj.name}
+                      </span>
+                      {obj.hasShadow && (
+                        <span
+                          className="inline-flex items-center justify-center w-4 h-4 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 shrink-0"
+                          title={`Has ${obj.shadowKind === 'cast' ? 'cast' : 'drop'} shadow`}
+                        >
+                          <Sun className="w-2.5 h-2.5" />
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => engine.toggleObjectLocked(obj.id)}
+                      aria-label={obj.locked ? `Unlock ${obj.name}` : `Lock ${obj.name}`}
+                      title={obj.locked ? 'Unlock object' : 'Lock object'}
+                      className={`w-6 h-6 rounded-md flex items-center justify-center cursor-pointer transition shrink-0 ${
+                        obj.locked
+                          ? 'bg-amber-500 text-white hover:bg-amber-600'
+                          : 'text-slate-400 hover:bg-slate-200/80 dark:hover:bg-white/10 hover:text-slate-700 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {obj.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-400 leading-snug">
+                Tap an object to edit its fill, stroke, shadow, or tween motion.
+              </p>
+            </div>
+          ) : (
+            <div className="flex-1 flex flex-col items-center justify-center text-center p-4 gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <p className="max-w-[14rem] leading-relaxed">
+                Select any object on the canvas to adjust fill, stroke, shadow, locking, dimensions, rotation, and tweening.
+              </p>
+              <button
+                type="button"
+                onClick={() => setTab('layers')}
+                className={smBtn}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Open Layers</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -194,6 +279,15 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
                 {sel.isGroup ? `${sel.kidCount} items` : sel.hasText ? 'Text' : sel.hasShape ? 'Shape' : 'Graphic'}
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => engine.setSelectionLocked(true)}
+              aria-label="Lock object"
+              title="Lock object so it cannot be moved, erased, or edited"
+              className="p-1 md:p-0.5 rounded hover:bg-amber-500/15 text-slate-500 hover:text-amber-600 dark:hover:text-amber-300 cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
@@ -506,6 +600,25 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             )}
           </div>
 
+          {/* Shadow Tool (Drop & Ground Cast) */}
+          <div className="p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-2">
+            <div className="flex items-center justify-between gap-1">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                <Sun className={`w-3.5 h-3.5 ${sel.shadow?.enabled ? 'text-[#e8472f]' : 'text-slate-400'}`} />
+                <span>Shadow</span>
+              </span>
+              <span className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
+                {sel.shadow?.enabled ? (sel.shadow.kind === 'cast' ? 'Cast' : 'Drop') : 'Off'}
+              </span>
+            </div>
+            <ShadowPanel
+              engine={engine}
+              shadow={sel.shadow}
+              hasShadowClipboard={snap.hasShadowClipboard}
+              compact
+            />
+          </div>
+
           {/* Object Tween Box + Visual Easing Curve & Arc Motion Path */}
           <div className="p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-2">
             <div className="flex items-center justify-between gap-1">
@@ -634,6 +747,63 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Layer Objects List (quick select / unlock locked objects) */}
+          {snap.layerObjects.length > 0 && (
+            <div className="p-2 rounded-lg bg-slate-50 dark:bg-[#141519] border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Layer Objects ({snap.layerObjects.length})
+                </span>
+                {snap.lockedObjectCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => engine.unlockAllObjectsOnLayer()}
+                    className="inline-flex items-center gap-0.5 h-5 px-1.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold cursor-pointer"
+                  >
+                    <Unlock className="w-2.5 h-2.5" />
+                    <span>Unlock All</span>
+                  </button>
+                )}
+              </div>
+              <div className="space-y-0.5 max-h-36 overflow-y-auto studio-scroll">
+                {snap.layerObjects.map((obj) => (
+                  <div
+                    key={obj.id}
+                    className={`flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] ${
+                      obj.selected
+                        ? 'bg-[#e8472f]/12 text-[#e8472f]'
+                        : obj.locked
+                          ? 'bg-amber-500/10 text-slate-500 dark:text-slate-400'
+                          : 'hover:bg-slate-200/60 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => engine.selectObjectById(obj.id)}
+                      className="flex-1 min-w-0 flex items-center gap-1 text-left cursor-pointer"
+                    >
+                      <span className="truncate font-medium">{obj.name}</span>
+                      {obj.hasShadow && <Sun className="w-2.5 h-2.5 text-amber-500 shrink-0" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => engine.toggleObjectLocked(obj.id)}
+                      aria-label={obj.locked ? `Unlock ${obj.name}` : `Lock ${obj.name}`}
+                      title={obj.locked ? 'Unlock object' : 'Lock object'}
+                      className={`w-5 h-5 rounded flex items-center justify-center cursor-pointer shrink-0 ${
+                        obj.locked
+                          ? 'bg-amber-500 text-white'
+                          : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {obj.locked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
             </>
           )}
         </div>
