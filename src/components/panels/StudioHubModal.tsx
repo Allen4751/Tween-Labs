@@ -6,6 +6,7 @@ import {
   Bot,
   Camera,
   Film,
+  GripHorizontal,
   Maximize2,
   Mic,
   PlaySquare,
@@ -19,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ActiveDrawer } from '../TimelineDock';
+import { useDraggablePanel } from '../../hooks/useDraggablePanel';
 
 interface StudioHubModalProps {
   activeDrawer: ActiveDrawer;
@@ -61,6 +63,7 @@ export const StudioHubModal: React.FC<StudioHubModalProps> = ({
   uiMode,
   onSetUiMode,
 }) => {
+  const { panelRef, panelStyle, dragHandleProps, dragging } = useDraggablePanel();
   if (typeof document === 'undefined') return null;
 
   return createPortal(
@@ -70,20 +73,31 @@ export const StudioHubModal: React.FC<StudioHubModalProps> = ({
       onClick={onClose}
     >
       <div
+        ref={panelRef}
+        style={panelStyle}
         data-wheel-body="true"
+        data-floating-dock="true"
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-md max-h-[85dvh] overflow-y-auto studio-scroll rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#1f2128] border border-slate-200 dark:border-white/10 shadow-2xl p-4 safe-bottom space-y-4"
+        className={`w-full sm:max-w-md max-h-[85dvh] overflow-y-auto studio-scroll rounded-t-3xl sm:rounded-2xl bg-white dark:bg-[#1f2128] border border-slate-200 dark:border-white/10 p-4 safe-bottom space-y-4 ${
+          dragging ? 'shadow-[0_24px_60px_rgba(0,0,0,0.45)] ring-1 ring-[#e8472f]/40' : 'shadow-2xl'
+        }`}
       >
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">Studio</h2>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">Characters, effects, audio &amp; workspace layout</p>
+        <div
+          {...dragHandleProps}
+          className="flex items-center justify-between gap-2 touch-none select-none cursor-grab active:cursor-grabbing -mx-1 px-1 py-0.5 rounded-lg"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <GripHorizontal className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white leading-tight">Studio</h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Characters, effects, audio &amp; workspace layout</p>
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close Studio"
-            className="w-9 h-9 rounded-full bg-slate-100 dark:bg-white/[0.08] flex items-center justify-center text-slate-600 dark:text-slate-300 cursor-pointer"
+            className="w-9 h-9 rounded-full bg-slate-100 dark:bg-white/[0.08] flex items-center justify-center text-slate-600 dark:text-slate-300 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

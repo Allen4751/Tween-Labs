@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { EngineSnapshot } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
+import { useDraggablePanel } from '../hooks/useDraggablePanel';
 import {
   clamp,
   getHarmonyColors,
@@ -350,6 +351,7 @@ interface ColorStudioModalProps {
 }
 
 export const ColorStudioModal: React.FC<ColorStudioModalProps> = ({ engine, snap, onClose }) => {
+  const { panelRef, panelStyle, dragHandleProps, dragging } = useDraggablePanel({ persistKey: 'tw-color-studio-pos' });
   const [tab, setTab] = useState<ColorTab>(() => {
     const saved = readStoredString('tw-color-tab', 'wheel');
     return saved === 'wheel' || saved === 'classic' || saved === 'harmony' || saved === 'value' || saved === 'swatch'
@@ -878,11 +880,15 @@ export const ColorStudioModal: React.FC<ColorStudioModalProps> = ({ engine, snap
       onClick={onClose}
     >
       <div
+        ref={panelRef}
+        style={panelStyle}
         data-wheel-body="true"
         data-floating-dock="true"
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
-        className="relative w-full sm:max-w-[380px] max-h-[94dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#202126] text-slate-100 border border-white/10 shadow-2xl overflow-hidden select-none safe-bottom"
+        className={`relative w-full sm:max-w-[380px] max-h-[94dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#202126] text-slate-100 border border-white/10 overflow-hidden select-none safe-bottom ${
+          dragging ? 'shadow-[0_24px_60px_rgba(0,0,0,0.55)] ring-1 ring-[#e8472f]/40' : 'shadow-2xl'
+        }`}
       >
         {/* In-modal feedback pill (never hidden behind z-[70] modal!) */}
         {localNotice && (
@@ -891,8 +897,11 @@ export const ColorStudioModal: React.FC<ColorStudioModalProps> = ({ engine, snap
           </div>
         )}
 
-        {/* Header: Close | Eyedropper + New Palette | No Fill + Prev + Current */}
-        <div className="flex items-center justify-between gap-1.5 px-3 sm:px-4 py-2.5 shrink-0 border-b border-white/[0.06]">
+        {/* Header: Close | Eyedropper + New Palette | No Fill + Prev + Current (drag empty area to move) */}
+        <div
+          {...dragHandleProps}
+          className="flex items-center justify-between gap-1.5 px-3 sm:px-4 py-2.5 shrink-0 border-b border-white/[0.06] touch-none select-none cursor-grab active:cursor-grabbing"
+        >
           <button
             type="button"
             onClick={onClose}

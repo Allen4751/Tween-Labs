@@ -6,6 +6,7 @@ import {
   Download,
   FolderOpen,
   GitBranch,
+  GripHorizontal,
   Monitor,
   RefreshCw,
   Save,
@@ -14,6 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { useDraggablePanel } from '../../hooks/useDraggablePanel';
 import type {
   EngineSnapshot,
   PaperBgMode,
@@ -45,6 +47,8 @@ const ModalShell: React.FC<{ title: string; onClose: () => void; widthClass?: st
   widthClass = 'max-w-lg',
   children,
 }) => {
+  const { panelRef, panelStyle, dragHandleProps, dragging } = useDraggablePanel();
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -60,16 +64,27 @@ const ModalShell: React.FC<{ title: string; onClose: () => void; widthClass?: st
       onClick={onClose}
     >
       <div
-        className={`w-full ${widthClass} max-h-[90dvh] sm:max-h-[85dvh] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden text-xs`}
+        ref={panelRef}
+        style={panelStyle}
+        data-floating-dock="true"
+        className={`w-full ${widthClass} max-h-[90dvh] sm:max-h-[85dvh] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 overflow-hidden text-xs ${
+          dragging ? 'shadow-[0_24px_60px_rgba(0,0,0,0.45)] ring-1 ring-[#e8472f]/40' : 'shadow-2xl'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
-          <h2 className="text-sm font-bold text-slate-900 dark:text-white">{title}</h2>
+        <div
+          {...dragHandleProps}
+          className="px-3.5 sm:px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0 touch-none select-none cursor-grab active:cursor-grabbing bg-slate-50/70 dark:bg-[#141519]/50"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <GripHorizontal className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">{title}</h2>
+          </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
+            className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

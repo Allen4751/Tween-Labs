@@ -12,6 +12,7 @@ import {
 } from '../src/engine/shadowUtils.ts';
 import { formatRulerLabel, pickRulerStep } from '../src/components/desktop/rulerMath.ts';
 import { PANEL_SIZE_LIMITS, clampPanelSize } from '../src/utils/panelSizes.ts';
+import { clampPanelOffset } from '../src/hooks/useDraggablePanel.ts';
 
 describe('color conversion helpers', () => {
   it('converts clamped RGB values to lowercase hex', () => {
@@ -254,6 +255,24 @@ describe('resizable panel size clamping', () => {
     assert.equal(clampPanelSize(312.6, PANEL_SIZE_LIMITS.inspectorW.min, PANEL_SIZE_LIMITS.inspectorW.max), 313);
     assert.equal(clampPanelSize(Number.NaN, PANEL_SIZE_LIMITS.frameHeight.min, PANEL_SIZE_LIMITS.frameHeight.max), 42);
     assert.equal(clampPanelSize(240, PANEL_SIZE_LIMITS.frameHeight.min, PANEL_SIZE_LIMITS.frameHeight.max), 180);
+  });
+});
+
+describe('draggable modal and drawer clamping', () => {
+  it('keeps dragged panels reachable inside desktop and narrow mobile viewports', () => {
+    const base = { left: 400, top: 150, width: 380, height: 420 };
+    const farUp = clampPanelOffset(base, { x: 0, y: -999 }, 1280, 720);
+    assert.equal(base.top + farUp.y, 8);
+
+    const farDown = clampPanelOffset(base, { x: 0, y: 999 }, 1280, 720);
+    assert.ok(base.top + farDown.y <= 720 - 8 - 44);
+
+    const mobileBase = { left: 8, top: 80, width: 304, height: 400 };
+    const mobileLeft = clampPanelOffset(mobileBase, { x: -500, y: 0 }, 320, 568);
+    assert.ok(mobileBase.left + mobileLeft.x + mobileBase.width >= 8 + 96);
+
+    const mobileRight = clampPanelOffset(mobileBase, { x: 500, y: 0 }, 320, 568);
+    assert.ok(mobileBase.left + mobileRight.x <= 320 - 8 - 96);
   });
 });
 

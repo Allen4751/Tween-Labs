@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Download,
   Film,
+  GripHorizontal,
   Pause,
   Play,
   Repeat,
@@ -12,6 +13,7 @@ import {
 import type { EngineSnapshot } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
 import { computeExportDimensions } from '../../engine/mediaAndExport';
+import { useDraggablePanel } from '../../hooks/useDraggablePanel';
 
 type ExportFmt = 'mp4' | 'webm' | 'gif' | 'png-zip' | 'png' | 'sprite' | 'project';
 
@@ -57,6 +59,7 @@ export const ExportSettingsModal: React.FC<{
   const [quality, setQuality] = useState<'draft' | 'standard' | 'high'>('standard');
   const [transparentBg, setTransparentBg] = useState(snap.paperBg === 'checker');
   const [includeAudio, setIncludeAudio] = useState(snap.hasAudio || snap.extraTracks.length > 0);
+  const { panelRef, panelStyle, dragHandleProps, dragging } = useDraggablePanel();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -104,19 +107,28 @@ export const ExportSettingsModal: React.FC<{
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg max-h-[90dvh] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden text-xs"
+        ref={panelRef}
+        style={panelStyle}
+        data-floating-dock="true"
+        className={`w-full max-w-lg max-h-[90dvh] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 overflow-hidden text-xs ${
+          dragging ? 'shadow-[0_24px_60px_rgba(0,0,0,0.45)] ring-1 ring-[#e8472f]/40' : 'shadow-2xl'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2">
-            <Film className="w-4 h-4 text-[#e8472f]" />
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">Export Settings</h2>
+        <div
+          {...dragHandleProps}
+          className="px-3.5 sm:px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0 touch-none select-none cursor-grab active:cursor-grabbing bg-slate-50/70 dark:bg-[#141519]/50"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <GripHorizontal className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+            <Film className="w-4 h-4 text-[#e8472f] shrink-0" />
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">Export Settings</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close export settings"
-            className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer"
+            className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-[#2a2e38] cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

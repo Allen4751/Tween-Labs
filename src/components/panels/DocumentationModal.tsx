@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Download,
   FileText,
+  GripHorizontal,
   Lightbulb,
   Search,
   X,
@@ -18,6 +19,7 @@ import {
   type DocSection,
 } from '../../data/documentation';
 import { triggerDownload } from '../../utils/encoders';
+import { useDraggablePanel } from '../../hooks/useDraggablePanel';
 
 interface DocumentationModalProps {
   onClose: () => void;
@@ -170,6 +172,7 @@ const BlockRenderer: React.FC<{ block: DocBlock }> = ({ block }) => {
 };
 
 export const DocumentationModal: React.FC<DocumentationModalProps> = ({ onClose }) => {
+  const { panelRef, panelStyle, dragHandleProps, dragging } = useDraggablePanel();
   const [activeId, setActiveId] = useState<string>(DOC_SECTIONS[0].id);
   const [query, setQuery] = useState('');
   const [downloadedNotice, setDownloadedNotice] = useState<string | null>(null);
@@ -232,12 +235,21 @@ export const DocumentationModal: React.FC<DocumentationModalProps> = ({ onClose 
       onClick={onClose}
     >
       <div
-        className="w-full max-w-4xl h-[92dvh] sm:h-[86dvh] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden text-xs"
+        ref={panelRef}
+        style={panelStyle}
+        data-floating-dock="true"
+        className={`w-full max-w-4xl h-[92dvh] sm:h-[86dvh] flex flex-col rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 overflow-hidden text-xs ${
+          dragging ? 'shadow-[0_24px_60px_rgba(0,0,0,0.45)] ring-1 ring-[#e8472f]/40' : 'shadow-2xl'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header + Download Documentation Actions */}
-        <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0 bg-slate-50/70 dark:bg-[#141519]/60">
+        <div
+          {...dragHandleProps}
+          className="px-3.5 sm:px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0 bg-slate-50/70 dark:bg-[#141519]/60 touch-none select-none cursor-grab active:cursor-grabbing"
+        >
           <div className="flex items-center gap-2 min-w-0">
+            <GripHorizontal className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
             <div className="w-8 h-8 rounded-lg bg-[#e8472f]/15 text-[#e8472f] flex items-center justify-center shrink-0">
               <BookOpen className="w-4 h-4" />
             </div>
