@@ -35,6 +35,7 @@ import type { BrushId, EngineSnapshot } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
 import { ShadowPanel } from './ShadowPanel';
 import { ViewportPopover } from './ViewportPopover';
+import { CanvasContextMenu, type CanvasContextTarget } from './CanvasContextMenu';
 
 interface CanvasStageProps {
   engine: StudioEngine;
@@ -63,6 +64,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   onOpenInspectorProps,
 }) => {
   const viewRef = useRef<HTMLDivElement>(null);
+  const [contextTarget, setContextTarget] = useState<CanvasContextTarget | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const paperRef = useRef<HTMLCanvasElement>(null);
   const compRef = useRef<HTMLCanvasElement>(null);
@@ -1283,7 +1285,31 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         <div
           ref={viewRef}
           data-canvas-stage="true"
-          onContextMenu={(e) => e.preventDefault()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (document.body.dataset.dockDragging === '1') return;
+            const hit = engine.inspectContextAt(e.clientX, e.clientY);
+            if (hit.kind === 'object') {
+              setContextTarget({
+                kind: 'object',
+                objectId: hit.objectId,
+                name: hit.name,
+                x: e.clientX,
+                y: e.clientY,
+              });
+            } else if (hit.kind === 'locked') {
+              setContextTarget({
+                kind: 'locked',
+                objectId: hit.objectId,
+                name: hit.name,
+                x: e.clientX,
+                y: e.clientY,
+              });
+            } else {
+              setContextTarget({ kind: 'canvas', x: e.clientX, y: e.clientY });
+            }
+          }}
           onMouseDown={(e) => {
             if (e.button === 1 || e.button === 2) e.preventDefault();
           }}
@@ -1378,6 +1404,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             </button>
           )}
         </div>
+        )}
+        {contextTarget && (
+          <CanvasContextMenu
+            engine={engine}
+            snap={snap}
+            target={contextTarget}
+            onClose={() => setContextTarget(null)}
+          />
         )}
       </div>
     </div>

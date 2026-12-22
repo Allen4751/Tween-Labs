@@ -512,6 +512,41 @@ export class StudioEngine {
     this.toast(keptLocked.length ? `Layer cleared (${keptLocked.length} locked kept)` : 'Layer cleared');
   }
 
+  inspectContextAt(
+    clientX: number,
+    clientY: number,
+  ):
+    | { kind: 'object'; objectId: string; name: string; locked: false }
+    | { kind: 'locked'; objectId: string; name: string; locked: true }
+    | { kind: 'canvas' } {
+    if (!this.viewEl) return { kind: 'canvas' };
+    const p = this.toStage(clientX, clientY);
+    if (this.floatSel && this.hitHandle(p, this.floatSel, 'mouse')) {
+      return {
+        kind: 'object',
+        objectId: this.floatSel.objectId,
+        name: this.floatSel.objectName,
+        locked: false,
+      };
+    }
+    const f = this.curF();
+    const L = f?.layers[this.li];
+    const a = L?._objs;
+    if (a && a.length) {
+      const tol = 3.5 / this.zoom;
+      for (let i = a.length - 1; i >= 0; i--) {
+        const obj = a[i];
+        if (!hitNode(obj, p, tol)) continue;
+        if (obj.locked) {
+          return { kind: 'locked', objectId: obj.id, name: obj.name, locked: true };
+        }
+        this.selectObjectById(obj.id);
+        return { kind: 'object', objectId: obj.id, name: obj.name, locked: false };
+      }
+    }
+    return { kind: 'canvas' };
+  }
+
   readonly filterSupported: boolean;
 
   constructor() {

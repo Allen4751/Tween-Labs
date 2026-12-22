@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { clampPanelSize } from '../utils/panelSizes';
 
 interface ResizeHandleProps {
@@ -31,54 +31,112 @@ export const ResizeHandle: React.FC<ResizeHandleProps> = ({
   const [dragging, setDragging] = useState(false);
   const startRef = useRef<{ pointerId: number; coord: number; val: number } | null>(null);
   const lastValRef = useRef(value);
+  const onChangeRef = useRef(onChange);
+  const onCommitRef = useRef(onCommit);
+  const boundsRef = useRef({ min, max, invert, isHoriz: axis === 'horizontal' });
+
+  onChangeRef.current = onChange;
+  onCommitRef.current = onCommit;
+  boundsRef.current = { min, max, invert, isHoriz: axis === 'horizontal' };
 
   const isHoriz = axis === 'horizontal';
 
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  const endDrag = useCallback(() => {
+    if (!startRef.current) return;
+    const finalVal = lastValRef.current;
+    startRef.current = null;
+    cleanupRef.current?.();
+    cleanupRef.current = null;
+    delete document.body.dataset.dockDragging;
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+    setDragging(false);
+    onCommitRef.current?.(finalVal);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupRef.current?.();
+      if (startRef.current) {
+        delete document.body.dataset.dockDragging;
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        startRef.current = null;
+      }
+    };
+  }, []);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Only primary mouse button or touch/pen
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
+
     const coord = isHoriz ? e.clientX : e.clientY;
     startRef.current = { pointerId: e.pointerId, coord, val: value };
     lastValRef.current = value;
     setDragging(true);
+
+    // Lock body cursor/selection and block canvas drawing during resize drags
+    document.body.dataset.dockDragging = '1';
+    document.body.style.cursor = isHoriz ? 'col-resize' : 'row-resize';
+    document.body.style.userSelect = 'none';
+
+    const el = e.currentTarget;
     try {
-      e.currentTarget.setPointerCapture(e.pointerId);
+      el.setPointerCapture(e.pointerId);
     } catch {
       // ignore if capture unsupported
     }
-  };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const start = startRef.current;
-    if (!start || start.pointerId !== e.pointerId) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const cur = isHoriz ? e.clientX : e.clientY;
-    const rawDelta = cur - start.coord;
-    const delta = invert ? -rawDelta : rawDelta;
-    const next = clampPanelSize(start.val + delta, min, max);
-    if (next !== lastValRef.current) {
-      lastValRef.current = next;
-      onChange(next);
-    }
-  };
-
-  const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    const start = startRef.current;
-    if (!start || start.pointerId !== e.pointerId) return;
-    e.stopPropagation();
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
+    const onWinMove = (ev: PointerEvent) => {
+      const start = startRef.current;
+      if (!start || start.pointerId !== ev.pointerId) return;
+      ev.preventDefault();
+      const b = boundsRef.current;
+      const cur = b.isHoriz ? ev.clientX : ev.clientY;
+      const rawDelta = cur - start.coord;
+      const delta = b.invert ? -rawDelta : rawDelta;
+      const next = clampPanelSize(start.val + delta, b.min, b.max);
+      if (next !== lastValRef.current) {
+        lastValRef.current = next;
+        onChangeRef.current(next);
       }
-    } catch {
-      // ignore
-    }
-    startRef.current = null;
-    setDragging(false);
-    onCommit?.(lastValRef.current);
+    };
+
+    const onWinEnd = (ev: PointerEvent) => {
+      const start = startRef.current;
+      if (!start || start.pointerId !== ev.pointerId) return;
+      try {
+        if (el.hasPointerCapture(ev.pointerId)) el.releasePointerCapture(ev.pointerId);
+      } catch {
+        // ignore
+      }
+      endDrag();
+    };
+
+    const onWinBlur = () => endDrag();
+    const onWinTouchMove = (ev: TouchEvent) => {
+      if (startRef.current) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    };
+
+    window.addEventListener('pointermove', onWinMove, { capture: true, passive: false });
+    window.addEventListener('pointerup', onWinEnd, { capture: true });
+    window.addEventListener('pointercancel', onWinEnd, { capture: true });
+    window.addEventListener('touchmove', onWinTouchMove, { capture: true, passive: false });
+    window.addEventListener('blur', onWinBlur);
+
+    cleanupRef.current = () => {
+      window.removeEventListener('pointermove', onWinMove, { capture: true });
+      window.removeEventListener('pointerup', onWinEnd, { capture: true });
+      window.removeEventListener('pointercancel', onWinEnd, { capture: true });
+      window.removeEventListener('touchmove', onWinTouchMove, { capture: true });
+      window.removeEventListener('blur', onWinBlur);
+    };
   };
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -123,16 +181,13 @@ export const ResizeHandle: React.FC<ResizeHandleProps> = ({
       aria-valuenow={Math.round(value)}
       title={`${label} (drag to resize · double-click to reset)`}
       onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={finishDrag}
-      onPointerCancel={finishDrag}
       onDoubleClick={handleDoubleClick}
       onKeyDown={handleKeyDown}
       className={`group relative shrink-0 touch-none select-none z-30 flex items-center justify-center outline-none focus-visible:ring-1 focus-visible:ring-[#e8472f] ${
-        isHoriz ? 'w-[7px] -mx-[3px] h-full cursor-col-resize' : 'h-[9px] -my-[4px] w-full cursor-row-resize'
+        isHoriz ? 'w-[8px] -mx-[3.5px] h-full cursor-col-resize' : 'h-[10px] -my-[4.5px] w-full cursor-row-resize'
       } ${className}`}
     >
-      {/* Visual hairline / pill highlight on hover or active drag */}
+      {/* Visual hairline highlight on hover or active drag */}
       <span
         className={`pointer-events-none transition-colors rounded-full ${
           isHoriz ? 'w-[2px] h-full' : 'h-[2px] w-full'
@@ -145,11 +200,11 @@ export const ResizeHandle: React.FC<ResizeHandleProps> = ({
       {/* Subtle center grip pill */}
       <span
         className={`pointer-events-none absolute rounded-full transition-opacity ${
-          isHoriz ? 'w-[3px] h-8' : 'h-[3px] w-10'
+          isHoriz ? 'w-[3px] h-9' : 'h-[3px] w-11'
         } ${
           dragging
             ? 'bg-[#e8472f] opacity-100'
-            : 'bg-slate-400/70 dark:bg-slate-500/80 opacity-45 group-hover:opacity-100 group-hover:bg-[#e8472f]'
+            : 'bg-slate-400/70 dark:bg-slate-500/80 opacity-50 group-hover:opacity-100 group-hover:bg-[#e8472f]'
         }`}
       />
     </div>

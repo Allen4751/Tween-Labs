@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenterHorizontal,
   AlignCenterVertical,
@@ -34,6 +34,7 @@ import type { StudioEngine } from '../engine/studioEngine';
 import { EASE_MAP, evalCubicBezier } from '../engine/nodeUtils';
 import { ShadowPanel } from './ShadowPanel';
 import { TouchSafeSlider } from './panels/TouchSafeSlider';
+import { ViewportPopover } from './ViewportPopover';
 
 export type InspectorTab = 'split' | 'properties' | 'layers';
 
@@ -81,6 +82,25 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const [layerDraft, setLayerDraft] = useState('');
   const [objPropsOpen, setObjPropsOpen] = useState(true);
   const [internalTab, setInternalTab] = useState<InspectorTab>(activeTab);
+  const [layerCtx, setLayerCtx] = useState<{ idx: number; x: number; y: number } | null>(null);
+  const layerCtxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!layerCtx) return;
+    const onDown = (e: PointerEvent) => {
+      if (layerCtxRef.current?.contains(e.target as Node)) return;
+      setLayerCtx(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLayerCtx(null);
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [layerCtx]);
 
   const curTab = onChangeTab ? activeTab : internalTab;
   const setTab = (next: InspectorTab) => {
@@ -971,6 +991,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   setEditingLayer(i);
                   setLayerDraft(m.name);
                 }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  engine.selectLayer(i);
+                  setLayerCtx({ idx: i, x: e.clientX, y: e.clientY });
+                }}
                 className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-xs cursor-pointer transition ${
                   active
                     ? 'bg-[#e8472f]/10 border-[#e8472f]/40 text-slate-900 dark:text-white'
@@ -1100,6 +1126,108 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         </>
       )}
       </div>
+      {layerCtx && snap.layers[layerCtx.idx] && (() => {
+        const idx = layerCtx.idx;
+        const meta = snap.layers[idx];
+        const ctxItem =
+          'w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-[#e8472f] hover:text-white disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors';
+        return (
+          <ViewportPopover
+            anchorRect={{ left: layerCtx.x, right: layerCtx.x + 1, top: layerCtx.y, bottom: layerCtx.y + 1 }}
+            innerRef={layerCtxRef}
+            placement="bottom"
+            align="start"
+            gap={2}
+            pad={8}
+            widthPx={196}
+            className="rounded-xl bg-white/98 dark:bg-[#1c1e24]/98 backdrop-blur-md border border-slate-200 dark:border-white/15 shadow-2xl p-1.5 select-none"
+          >
+            <div className="px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 truncate">
+              {meta.name}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setLayerCtx(null);
+                setEditingLayer(idx);
+                setLayerDraft(meta.name);
+              }}
+              className={ctxItem}
+            >
+              <span>Rename Layer</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLayerCtx(null);
+                engine.selectLayer(idx);
+                engine.duplicateLayer();
+              }}
+              className={ctxItem}
+            >
+              <CopyPlus className="w-3.5 h-3.5 shrink-0" />
+              <span>Duplicate Layer</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLayerCtx(null);
+                engine.toggleLayerLock(idx);
+              }}
+              className={ctxItem}
+            >
+              {meta.locked ? <Unlock className="w-3.5 h-3.5 shrink-0" /> : <Lock className="w-3.5 h-3.5 shrink-0" />}
+              <span>{meta.locked ? 'Unlock Layer' : 'Lock Layer'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLayerCtx(null);
+                engine.toggleLayerVisible(idx);
+              }}
+              className={ctxItem}
+            >
+              {meta.visible ? <EyeOff className="w-3.5 h-3.5 shrink-0" /> : <Eye className="w-3.5 h-3.5 shrink-0" />}
+              <span>{meta.visible ? 'Hide Layer' : 'Show Layer'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLayerCtx(null);
+                engine.toggleLayerSolo(idx);
+              }}
+              className={ctxItem}
+            >
+              <span>{snap.soloLayerIndex === idx ? 'Exit Solo View' : 'Solo Layer'}</span>
+            </button>
+            <div className="my-1 border-t border-slate-200 dark:border-white/10" />
+            <button
+              type="button"
+              onClick={() => {
+                setLayerCtx(null);
+                engine.selectLayer(idx);
+                engine.clearActiveLayer();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500 hover:text-white cursor-pointer transition-colors"
+            >
+              <span>Clear Layer Art</span>
+            </button>
+            <button
+              type="button"
+              disabled={snap.layers.length <= 1}
+              onClick={() => {
+                setLayerCtx(null);
+                engine.selectLayer(idx);
+                engine.deleteLayer();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500 hover:text-white disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Delete Layer</span>
+            </button>
+          </ViewportPopover>
+        );
+      })()}
     </aside>
   );
 };
