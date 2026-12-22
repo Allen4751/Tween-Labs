@@ -26,8 +26,8 @@ interface StudioHubModalProps {
   onOpenCanvasSize: () => void;
   onOpenPreview: () => void;
   onClose: () => void;
-  uiMode?: 'minimal' | 'classic';
-  onSetUiMode?: (mode: 'minimal' | 'classic') => void;
+  uiMode?: 'minimal' | 'classic' | 'desktop';
+  onSetUiMode?: (mode: 'minimal' | 'classic' | 'desktop') => void;
 }
 
 const STUDIO_ITEMS: {
@@ -107,13 +107,24 @@ export const StudioHubModal: React.FC<StudioHubModalProps> = ({
               <button
                 type="button"
                 onClick={() => onSetUiMode('classic')}
-                className={`px-3 h-7 rounded-lg text-[11px] font-semibold cursor-pointer transition ${
+                className={`px-2.5 h-7 rounded-lg text-[11px] font-semibold cursor-pointer transition ${
                   uiMode === 'classic'
                     ? 'bg-white dark:bg-[#e8472f] text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                 }`}
               >
                 Classic
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetUiMode('desktop')}
+                className={`px-2.5 h-7 rounded-lg text-[11px] font-semibold cursor-pointer transition ${
+                  uiMode === 'desktop'
+                    ? 'bg-white dark:bg-[#e8472f] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                Desk
               </button>
             </div>
           </div>

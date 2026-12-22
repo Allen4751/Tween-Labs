@@ -462,6 +462,55 @@ export class StudioEngine {
   onCamPickSample?: (cam: CameraKey) => void;
   onLoopPickResult?: (x: number, y: number, w: number, h: number) => void;
   onOpenFileFallback?: () => void;
+  private viewportListeners = new Set<() => void>();
+  private hoverListeners = new Set<(pt: Point | null) => void>();
+
+  subscribeViewport(fn: () => void): () => void {
+    this.viewportListeners.add(fn);
+    return () => {
+      this.viewportListeners.delete(fn);
+    };
+  }
+
+  subscribeHover(fn: (pt: Point | null) => void): () => void {
+    this.hoverListeners.add(fn);
+    return () => {
+      this.hoverListeners.delete(fn);
+    };
+  }
+
+  getViewportMetrics(): { panX: number; panY: number; zoom: number; W: number; H: number } {
+    return { panX: this.panX, panY: this.panY, zoom: this.zoom, W: this.W, H: this.H };
+  }
+
+  setZoomExact(z: number, smooth = true): void {
+    if (!this.viewEl) return;
+    const targetZoom = clamp(z, 0.12, 8);
+    const factor = targetZoom / Math.max(0.01, this.zoomAnim ? this.zoomAnim.targetZoom : this.zoom);
+    this.zoomStep(factor, undefined, undefined, smooth, 14);
+  }
+
+  clearActiveLayer(): void {
+    this.commitFloat();
+    const L = this.curL();
+    const f = this.curF();
+    if (f.meta[this.li]?.locked) {
+      this.toast('Layer is locked');
+      return;
+    }
+    const g = L.getContext('2d')!;
+    const prevImg = g.getImageData(0, 0, this.W, this.H);
+    const prevObjs = snapObjs(L);
+    const keptLocked = (L._objs || []).filter((o) => o.locked);
+    g.clearRect(0, 0, this.W, this.H);
+    L._objs = keptLocked;
+    L._d = 1;
+    this.pushUndo({ kind: 'layer', f: this.fi, l: this.li, d: prevImg, b: prevObjs });
+    this.render();
+    this.dirty();
+    this.emit();
+    this.toast(keptLocked.length ? `Layer cleared (${keptLocked.length} locked kept)` : 'Layer cleared');
+  }
 
   readonly filterSupported: boolean;
 
@@ -891,6 +940,7 @@ export class StudioEngine {
     if (this.zoomHudEl) {
       this.zoomHudEl.textContent = `${Math.round(this.zoom * 100)}%`;
     }
+    this.viewportListeners.forEach((fn) => fn());
     if (skipUiDraw) {
       if (this.txUiRafId !== null) {
         cancelAnimationFrame(this.txUiRafId);
@@ -3016,6 +3066,7 @@ export class StudioEngine {
 
     const rawP = this.toStage(e.clientX, e.clientY);
     this.hoverPt = rawP;
+    this.hoverListeners.forEach((fn) => fn(rawP));
 
     if (this.rigDragJoint && this.rigOverlay) {
       if (this.rigOverlay.kind === 'stick') {
@@ -4131,6 +4182,7 @@ export class StudioEngine {
 
   onStagePointerLeave(): void {
     this.hoverPt = null;
+    this.hoverListeners.forEach((fn) => fn(null));
     if (this.viewEl) this.viewEl.style.cursor = '';
     if (!this.drag) this.drawUI();
   }

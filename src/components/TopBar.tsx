@@ -34,8 +34,8 @@ interface TopBarProps {
   engine: StudioEngine;
   snap: EngineSnapshot;
   theme: ThemeMode;
-  uiMode?: 'minimal' | 'classic';
-  onSetUiMode?: (mode: 'minimal' | 'classic') => void;
+  uiMode?: 'minimal' | 'classic' | 'desktop';
+  onSetUiMode?: (mode: 'minimal' | 'classic' | 'desktop') => void;
   onToggleTheme: () => void;
   onOpenProjects: () => void;
   onOpenCanvasSize: () => void;
@@ -352,16 +352,43 @@ export const TopBar: React.FC<TopBarProps> = ({
         {!isMinimal && (
           <div className="hidden lg:flex items-center gap-1">
             {onSetUiMode && (
-              <button
-                type="button"
-                onClick={() => onSetUiMode('minimal')}
-                className="inline-flex items-center gap-1 h-8 px-2 rounded-lg text-xs font-medium bg-slate-100/80 dark:bg-white/[0.06] text-slate-700 dark:text-slate-100 hover:bg-[#e8472f]/10 hover:text-[#e8472f] cursor-pointer transition whitespace-nowrap"
-                title="Switch to Minimal layout (clean floating movable bars)"
-                aria-label="Switch to Minimal layout"
-              >
-                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-                <span>Minimal</span>
-              </button>
+              <div className="inline-flex items-center h-8 p-0.5 rounded-lg bg-slate-100/90 dark:bg-white/[0.06] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onSetUiMode('minimal')}
+                  className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium cursor-pointer transition whitespace-nowrap text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                  title="Minimal layout (clean floating movable bars)"
+                >
+                  <LayoutGrid className="w-3 h-3 shrink-0" />
+                  <span>Minimal</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetUiMode('classic')}
+                  className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium cursor-pointer transition whitespace-nowrap ${
+                    uiMode === 'classic'
+                      ? 'bg-white dark:bg-[#e8472f] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                  title="Classic studio layout"
+                >
+                  <PanelLeft className="w-3 h-3 shrink-0" />
+                  <span>Classic</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetUiMode('desktop')}
+                  className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium cursor-pointer transition whitespace-nowrap ${
+                    uiMode === 'desktop'
+                      ? 'bg-white dark:bg-[#e8472f] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                  title="Desk layout (menu bar, rulers, swatch dock & page tabs)"
+                >
+                  <Monitor className="w-3 h-3 shrink-0" />
+                  <span>Desk</span>
+                </button>
+              </div>
             )}
             <button
               type="button"
@@ -447,20 +474,20 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                       Interface Layout
                     </div>
-                    <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#141519]">
+                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#141519]">
                       <button
                         type="button"
                         onClick={() => {
                           onSetUiMode('minimal');
                           setMoreOpen(false);
                         }}
-                        className={`inline-flex items-center justify-center gap-1.5 h-7 rounded-md text-[11px] font-semibold cursor-pointer transition ${
-                          isMinimal
+                        className={`inline-flex items-center justify-center gap-1 h-7 rounded-md text-[10.5px] font-semibold cursor-pointer transition ${
+                          uiMode === 'minimal'
                             ? 'bg-[#e8472f] text-white shadow-sm'
                             : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
-                        <LayoutGrid className="w-3 h-3" />
+                        <LayoutGrid className="w-3 h-3 shrink-0" />
                         <span>Minimal</span>
                       </button>
                       <button
@@ -469,14 +496,29 @@ export const TopBar: React.FC<TopBarProps> = ({
                           onSetUiMode('classic');
                           setMoreOpen(false);
                         }}
-                        className={`inline-flex items-center justify-center gap-1.5 h-7 rounded-md text-[11px] font-semibold cursor-pointer transition ${
-                          !isMinimal
+                        className={`inline-flex items-center justify-center gap-1 h-7 rounded-md text-[10.5px] font-semibold cursor-pointer transition ${
+                          uiMode === 'classic'
                             ? 'bg-[#e8472f] text-white shadow-sm'
                             : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
-                        <PanelLeft className="w-3 h-3" />
+                        <PanelLeft className="w-3 h-3 shrink-0" />
                         <span>Classic</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSetUiMode('desktop');
+                          setMoreOpen(false);
+                        }}
+                        className={`inline-flex items-center justify-center gap-1 h-7 rounded-md text-[10.5px] font-semibold cursor-pointer transition ${
+                          uiMode === 'desktop'
+                            ? 'bg-[#e8472f] text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        <Monitor className="w-3 h-3 shrink-0" />
+                        <span>Desk</span>
                       </button>
                     </div>
                   </div>

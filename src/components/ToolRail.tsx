@@ -26,7 +26,7 @@ import { ColorStudioModal } from './ColorStudioModal';
 interface ToolRailProps {
   engine: StudioEngine;
   snap: EngineSnapshot;
-  uiMode?: 'minimal' | 'classic';
+  uiMode?: 'minimal' | 'classic' | 'desktop';
 }
 
 const BSplineIcon = () => (

@@ -76,7 +76,7 @@ export type ActiveDrawer =
 interface TimelineDockProps {
   engine: StudioEngine;
   snap: EngineSnapshot;
-  uiMode?: 'minimal' | 'classic';
+  uiMode?: 'minimal' | 'classic' | 'desktop';
   activeDrawer: ActiveDrawer;
   onToggleDrawer: (d: ActiveDrawer) => void;
   onOpenLayers?: () => void;

@@ -37,8 +37,15 @@ import {
   VideoImportModal,
 } from './components/panels/WorkspaceModals';
 import { ExportSettingsModal, FullscreenPreviewModal } from './components/panels/ExportAndPreviewModals';
+import { DesktopMenuBar } from './components/desktop/DesktopMenuBar';
+import { DesktopStandardBar } from './components/desktop/DesktopStandardBar';
+import { DesktopPropertyBar } from './components/desktop/DesktopPropertyBar';
+import { DesktopToolbox } from './components/desktop/DesktopToolbox';
+import { DesktopRulers } from './components/desktop/DesktopRulers';
+import { DesktopColorDock } from './components/desktop/DesktopColorDock';
+import { DesktopPageBar } from './components/desktop/DesktopPageBar';
 
-export type UiMode = 'minimal' | 'classic';
+export type UiMode = 'minimal' | 'classic' | 'desktop';
 
 export default function App() {
   const engineRef = useRef<StudioEngine | null>(null);
@@ -70,23 +77,30 @@ export default function App() {
   const [uiMode, setUiMode] = useState<UiMode>(() => {
     try {
       const saved = localStorage.getItem('tw-ui-mode');
-      if (saved === 'minimal' || saved === 'classic') return saved;
+      if (saved === 'minimal' || saved === 'classic' || saved === 'desktop') return saved;
     } catch {
       // ignore storage errors
     }
     return typeof window !== 'undefined' && window.innerWidth < 768 ? 'minimal' : 'classic';
+  });
+  const [deskShowThumbnails, setDeskShowThumbnails] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('tw-desk-thumbs') === '1';
+    } catch {
+      return false;
+    }
   });
   const [inspectorOpen, setInspectorOpen] = useState(() => {
     if (typeof window === 'undefined') return true;
     try {
       const saved = localStorage.getItem('tw-ui-mode');
       const mode: UiMode =
-        saved === 'minimal' || saved === 'classic'
+        saved === 'minimal' || saved === 'classic' || saved === 'desktop'
           ? saved
           : window.innerWidth < 768
             ? 'minimal'
             : 'classic';
-      return mode === 'classic' && window.innerWidth >= 768;
+      return (mode === 'classic' || mode === 'desktop') && window.innerWidth >= 768;
     } catch {
       return window.innerWidth >= 768;
     }
@@ -316,46 +330,119 @@ export default function App() {
     }
   };
 
+  const toggleDeskThumbnails = () => {
+    setDeskShowThumbnails((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('tw-desk-thumbs', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
   const openInspectorTab = (tab: InspectorTab) => {
     setInspectorTab(tab);
     setInspectorOpen(true);
   };
 
+  const isDesktop = uiMode === 'desktop';
+
   return (
     <div
       ref={rootRef}
       data-inspector={inspectorOpen ? 'open' : 'closed'}
+      data-ui-mode={uiMode}
       className="group/app h-[100dvh] w-screen flex flex-col bg-slate-50 dark:bg-[#141519] text-slate-900 dark:text-slate-100 overflow-hidden"
     >
-      <TopBar
-        engine={engine}
-        snap={snap}
-        theme={theme}
-        uiMode={uiMode}
-        onSetUiMode={handleSetUiMode}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onOpenProjects={() => setProjectsOpen(true)}
-        onOpenCanvasSize={() => setCanvasSizeOpen(true)}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-        onOpenHelp={() => setHelpOpen(true)}
-        onOpenDesktopApp={() => setDesktopModalOpen(true)}
-        onRequestClearAll={() => setClearAllOpen(true)}
-        onOpenExportSettings={() => setExportModalOpen(true)}
-        onOpenFullscreenPreview={() => setPreviewOpen(true)}
-        onOpenStudio={() => setStudioHubOpen(true)}
-        mediaTriggerRef={mediaTriggerRef}
-      />
+      {isDesktop ? (
+        <div className="shrink-0 flex flex-col">
+          <DesktopMenuBar
+            engine={engine}
+            snap={snap}
+            theme={theme}
+            uiMode={uiMode}
+            inspectorOpen={inspectorOpen}
+            showThumbnails={deskShowThumbnails}
+            onSetUiMode={handleSetUiMode}
+            onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            onToggleInspector={() => setInspectorOpen((v) => !v)}
+            onToggleThumbnails={toggleDeskThumbnails}
+            onSelectDrawer={setActiveDrawer}
+            onOpenProjects={() => setProjectsOpen(true)}
+            onOpenCanvasSize={() => setCanvasSizeOpen(true)}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+            onOpenHelp={() => setHelpOpen(true)}
+            onOpenDesktopApp={() => setDesktopModalOpen(true)}
+            onRequestClearAll={() => setClearAllOpen(true)}
+            onOpenExportSettings={() => setExportModalOpen(true)}
+            onOpenFullscreenPreview={() => setPreviewOpen(true)}
+            onOpenStudio={() => setStudioHubOpen(true)}
+            mediaTriggerRef={mediaTriggerRef}
+          />
+          <DesktopStandardBar
+            engine={engine}
+            snap={snap}
+            inspectorOpen={inspectorOpen}
+            onToggleInspector={() => setInspectorOpen((v) => !v)}
+            onOpenProjects={() => setProjectsOpen(true)}
+            onOpenExportSettings={() => setExportModalOpen(true)}
+            onOpenFullscreenPreview={() => setPreviewOpen(true)}
+            onOpenStudio={() => setStudioHubOpen(true)}
+            onImportImage={() => mediaTriggerRef.current?.image()}
+            onImportVideo={() => mediaTriggerRef.current?.video()}
+          />
+          <DesktopPropertyBar
+            engine={engine}
+            snap={snap}
+            onOpenCanvasSize={() => setCanvasSizeOpen(true)}
+          />
+        </div>
+      ) : (
+        <TopBar
+          engine={engine}
+          snap={snap}
+          theme={theme}
+          uiMode={uiMode}
+          onSetUiMode={handleSetUiMode}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onOpenProjects={() => setProjectsOpen(true)}
+          onOpenCanvasSize={() => setCanvasSizeOpen(true)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenHelp={() => setHelpOpen(true)}
+          onOpenDesktopApp={() => setDesktopModalOpen(true)}
+          onRequestClearAll={() => setClearAllOpen(true)}
+          onOpenExportSettings={() => setExportModalOpen(true)}
+          onOpenFullscreenPreview={() => setPreviewOpen(true)}
+          onOpenStudio={() => setStudioHubOpen(true)}
+          mediaTriggerRef={mediaTriggerRef}
+        />
+      )}
 
       <main className="flex-1 min-h-0 flex relative overflow-hidden">
         {uiMode === 'classic' && <ToolRail engine={engine} snap={snap} uiMode={uiMode} />}
+        {isDesktop && <DesktopToolbox engine={engine} snap={snap} />}
 
-        <CanvasStage
-          engine={engine}
-          snap={snap}
-          uiMode={uiMode}
-          inspectorOpen={inspectorOpen}
-          onOpenInspectorProps={() => openInspectorTab(typeof window !== 'undefined' && window.innerWidth >= 768 ? 'split' : 'properties')}
-        />
+        {isDesktop ? (
+          <DesktopRulers engine={engine}>
+            <CanvasStage
+              engine={engine}
+              snap={snap}
+              uiMode={uiMode}
+              inspectorOpen={inspectorOpen}
+              onOpenInspectorProps={() => openInspectorTab(typeof window !== 'undefined' && window.innerWidth >= 768 ? 'split' : 'properties')}
+            />
+          </DesktopRulers>
+        ) : (
+          <CanvasStage
+            engine={engine}
+            snap={snap}
+            uiMode={uiMode}
+            inspectorOpen={inspectorOpen}
+            onOpenInspectorProps={() => openInspectorTab(typeof window !== 'undefined' && window.innerWidth >= 768 ? 'split' : 'properties')}
+          />
+        )}
 
         {uiMode === 'minimal' && (
           <MobileFloatingTools
@@ -366,8 +453,8 @@ export default function App() {
           />
         )}
 
-        {/* Classic Desktop (md+) In-Flow Closeable Inspector */}
-        {inspectorOpen && uiMode === 'classic' && (
+        {/* Classic / Desk Desktop (md+) In-Flow Closeable Inspector */}
+        {inspectorOpen && (uiMode === 'classic' || isDesktop) && (
           <div className="hidden md:flex h-full shrink-0">
             <RightInspector
               engine={engine}
@@ -379,7 +466,10 @@ export default function App() {
           </div>
         )}
 
-        {/* Non-Blocking Slide-Over Inspector (always on Minimal, and < md on Classic) */}
+        {/* Desk Right Vertical Color Palette Dock */}
+        {isDesktop && <DesktopColorDock engine={engine} snap={snap} />}
+
+        {/* Non-Blocking Slide-Over Inspector (always on Minimal, and < md on Classic / Desk) */}
         {inspectorOpen && (
           <div
             className={`${uiMode === 'minimal' ? 'flex' : 'flex md:hidden'} absolute right-0 top-0 bottom-0 z-30 shadow-2xl pointer-events-auto`}
@@ -394,7 +484,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Classic Mode Reopen Controls when Inspector is closed (Minimal uses Layer button in Frame Bar & Props in Selection Pill) */}
+        {/* Classic Mode Reopen Controls when Inspector is closed */}
         {!inspectorOpen && uiMode === 'classic' && (
           <div className="flex absolute right-2 bottom-2.5 z-20 items-center gap-1.5">
             {snap.hasSelection && (
@@ -424,17 +514,43 @@ export default function App() {
       </main>
 
       <div ref={timelineWrapRef} className="shrink-0">
-        <TimelineDock
-          engine={engine}
-          snap={snap}
-          uiMode={uiMode}
-          activeDrawer={activeDrawer}
-          onToggleDrawer={setActiveDrawer}
-          onOpenLayers={() => openInspectorTab('layers')}
-          onImportImage={() => mediaTriggerRef.current?.image()}
-          onImportVideo={() => mediaTriggerRef.current?.video()}
-          onLongPressHint={(msg) => engine.toast(msg)}
-        />
+        {isDesktop ? (
+          <>
+            {deskShowThumbnails && (
+              <TimelineDock
+                engine={engine}
+                snap={snap}
+                uiMode="classic"
+                activeDrawer={activeDrawer}
+                onToggleDrawer={setActiveDrawer}
+                onOpenLayers={() => openInspectorTab('layers')}
+                onImportImage={() => mediaTriggerRef.current?.image()}
+                onImportVideo={() => mediaTriggerRef.current?.video()}
+                onLongPressHint={(msg) => engine.toast(msg)}
+              />
+            )}
+            <DesktopPageBar
+              engine={engine}
+              snap={snap}
+              showThumbnails={deskShowThumbnails}
+              inspectorOpen={inspectorOpen}
+              onToggleThumbnails={toggleDeskThumbnails}
+              onToggleInspector={() => setInspectorOpen((v) => !v)}
+            />
+          </>
+        ) : (
+          <TimelineDock
+            engine={engine}
+            snap={snap}
+            uiMode={uiMode}
+            activeDrawer={activeDrawer}
+            onToggleDrawer={setActiveDrawer}
+            onOpenLayers={() => openInspectorTab('layers')}
+            onImportImage={() => mediaTriggerRef.current?.image()}
+            onImportVideo={() => mediaTriggerRef.current?.video()}
+            onLongPressHint={(msg) => engine.toast(msg)}
+          />
+        )}
       </div>
 
       {/* Studio Drawers */}

@@ -39,7 +39,7 @@ import { ViewportPopover } from './ViewportPopover';
 interface CanvasStageProps {
   engine: StudioEngine;
   snap: EngineSnapshot;
-  uiMode?: 'minimal' | 'classic';
+  uiMode?: 'minimal' | 'classic' | 'desktop';
   inspectorOpen?: boolean;
   onOpenInspectorProps?: () => void;
 }

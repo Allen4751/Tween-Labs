@@ -10,6 +10,7 @@ import {
   normalizeShadowSpec,
   shadowOffsetToAngleDist,
 } from '../src/engine/shadowUtils.ts';
+import { formatRulerLabel, pickRulerStep } from '../src/components/desktop/rulerMath.ts';
 
 describe('color conversion helpers', () => {
   it('converts clamped RGB values to lowercase hex', () => {
@@ -227,6 +228,21 @@ describe('shadow math and tween interpolation', () => {
       const n = normalizeShadowSpec(p.spec);
       assert.deepEqual(n, p.spec, `Preset ${p.id} should already be normalized`);
     }
+  });
+});
+
+describe('desktop ruler tick math', () => {
+  it('picks readable major and minor tick intervals across zoom levels', () => {
+    for (const z of [0.12, 0.25, 0.5, 0.68, 1, 2, 4, 8]) {
+      const { major, minor } = pickRulerStep(z);
+      assert.ok(major * z >= 48, `major ticks too cramped at zoom ${z}: ${major * z}px`);
+      assert.ok(minor > 0 && major % minor === 0, `minor step must evenly divide major at zoom ${z}`);
+    }
+    assert.deepEqual(pickRulerStep(0.12), { major: 500, minor: 100 });
+    assert.deepEqual(pickRulerStep(1), { major: 50, minor: 10 });
+    assert.deepEqual(pickRulerStep(4), { major: 20, minor: 5 });
+    assert.equal(formatRulerLabel(-0), '0');
+    assert.equal(formatRulerLabel(99.6), '100');
   });
 });
 
