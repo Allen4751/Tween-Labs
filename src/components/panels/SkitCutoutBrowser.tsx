@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FlipHorizontal2, Plus, Search, Sparkles } from 'lucide-react';
 import type { EngineSnapshot } from '../../types/studio';
 import type { StudioEngine } from '../../engine/studioEngine';
@@ -21,14 +21,33 @@ const SECTION_TITLES: Record<CutoutKind, string> = {
   prop: 'Skit Props',
   mouth: 'Lip-Sync Mouths',
   fx: 'Comic Reaction FX',
+  body: 'Blank Bodies (Add Your Own Face)',
+  eyes: 'Eye Pairs',
+  leg: 'Legs & Feet',
 };
 
-const SECTION_ORDER: CutoutKind[] = ['pose', 'head', 'hand', 'prop', 'mouth', 'fx'];
+const SECTION_ORDER: CutoutKind[] = ['pose', 'body', 'head', 'eyes', 'mouth', 'hand', 'leg', 'prop', 'fx'];
 
 export const SkitCutoutBrowser: React.FC<SkitCutoutBrowserProps> = ({ engine, snap }) => {
   const [packId, setPackId] = useState<string>(SKIT_CUTOUT_PACKS[0].id);
   const [query, setQuery] = useState('');
   const [flipX, setFlipX] = useState(false);
+  const [dataUris, setDataUris] = useState<Record<string, string>>({});
+  const fetchingRef = useRef<Set<string>>(new Set());
+
+  const loadDataPack = async (cat: string): Promise<Record<string, string>> => {
+    if (fetchingRef.current.has(cat)) return {};
+    fetchingRef.current.add(cat);
+    try {
+      const res = await fetch(`/assets/signature-character/${cat}.json`);
+      if (!res.ok) return {};
+      const data = (await res.json()) as Record<string, string>;
+      setDataUris((prev) => ({ ...prev, ...data }));
+      return data;
+    } catch {
+      return {};
+    }
+  };
 
   const activePack = useMemo(
     () => SKIT_CUTOUT_PACKS.find((p) => p.id === packId) || SKIT_CUTOUT_PACKS[0],
@@ -54,9 +73,27 @@ export const SkitCutoutBrowser: React.FC<SkitCutoutBrowserProps> = ({ engine, sn
     return matches;
   }, [query]);
 
-  const handleDrop = (packName: string, item: SkitCutoutItem) => {
+  useEffect(() => {
+    const cats = new Set<string>();
+    const items = searchResults
+      ? searchResults.map((r) => r.item)
+      : activePack.items;
+    for (const item of items) {
+      if (item.dataPack && !dataUris[item.id]) cats.add(item.dataPack);
+    }
+    cats.forEach((cat) => void loadDataPack(cat));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePack, searchResults]);
+
+  const handleDrop = async (packName: string, item: SkitCutoutItem) => {
     const shortOwner = packName.split(' ')[0];
-    void engine.insertCutoutSprite(item.src, `${shortOwner} · ${item.label}`, {
+    let src = item.src || dataUris[item.id] || '';
+    if (!src && item.dataPack) {
+      const data = await loadDataPack(item.dataPack);
+      src = data[item.id] || '';
+    }
+    if (!src) return;
+    void engine.insertCutoutSprite(src, `${shortOwner} · ${item.label}`, {
       targetHeightRatio: item.defaultHeightRatio,
       flipX,
     });
@@ -66,17 +103,17 @@ export const SkitCutoutBrowser: React.FC<SkitCutoutBrowserProps> = ({ engine, sn
     <button
       key={item.id}
       type="button"
-      onClick={() => handleDrop(packName, item)}
+      onClick={() => void handleDrop(packName, item)}
       title={`Drop "${item.label}" onto Frame ${snap.frameIndex + 1} (Transparent PNG)`}
       className="group text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#141519] hover:border-[#e8472f] transition overflow-hidden flex flex-col cursor-pointer"
     >
       <div
         className={`relative w-full ${
-          item.kind === 'pose' ? 'h-32' : 'h-24'
+          item.kind === 'pose' || item.kind === 'body' ? 'h-32' : 'h-24'
         } canvas-checker flex items-center justify-center p-1.5 overflow-hidden border-b border-slate-200/80 dark:border-slate-800`}
       >
         <img
-          src={item.src}
+          src={item.src || dataUris[item.id] || undefined}
           alt={item.label}
           loading="lazy"
           referrerPolicy="no-referrer"
