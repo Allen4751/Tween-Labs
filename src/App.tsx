@@ -44,6 +44,14 @@ import { DesktopToolbox } from './components/desktop/DesktopToolbox';
 import { DesktopRulers } from './components/desktop/DesktopRulers';
 import { DesktopColorDock } from './components/desktop/DesktopColorDock';
 import { DesktopPageBar } from './components/desktop/DesktopPageBar';
+import { ResizeHandle } from './components/ResizeHandle';
+import {
+  DEFAULT_PANEL_SIZES,
+  PANEL_SIZE_LIMITS,
+  loadPanelSizes,
+  savePanelSizes,
+  type PanelSizes,
+} from './utils/panelSizes';
 
 export type UiMode = 'minimal' | 'classic' | 'desktop';
 
@@ -90,6 +98,17 @@ export default function App() {
       return false;
     }
   });
+  const [panelSizes, setPanelSizes] = useState<PanelSizes>(() => loadPanelSizes());
+  const updatePanelSize = <K extends keyof PanelSizes>(key: K, val: number) => {
+    setPanelSizes((prev) => (prev[key] === val ? prev : { ...prev, [key]: val }));
+  };
+  const commitPanelSize = <K extends keyof PanelSizes>(key: K, val: number) => {
+    setPanelSizes((prev) => {
+      const next = { ...prev, [key]: val };
+      savePanelSizes(next);
+      return next;
+    });
+  };
   const [inspectorOpen, setInspectorOpen] = useState(() => {
     if (typeof window === 'undefined') return true;
     try {
@@ -421,8 +440,36 @@ export default function App() {
       )}
 
       <main className="flex-1 min-h-0 flex relative overflow-hidden">
-        {uiMode === 'classic' && <ToolRail engine={engine} snap={snap} uiMode={uiMode} />}
-        {isDesktop && <DesktopToolbox engine={engine} snap={snap} />}
+        {uiMode === 'classic' && (
+          <>
+            <ToolRail engine={engine} snap={snap} uiMode={uiMode} widthPx={panelSizes.toolRailW} />
+            <ResizeHandle
+              axis="horizontal"
+              value={panelSizes.toolRailW}
+              min={PANEL_SIZE_LIMITS.toolRailW.min}
+              max={PANEL_SIZE_LIMITS.toolRailW.max}
+              defaultValue={DEFAULT_PANEL_SIZES.toolRailW}
+              onChange={(v) => updatePanelSize('toolRailW', v)}
+              onCommit={(v) => commitPanelSize('toolRailW', v)}
+              label="Resize left tool rail"
+            />
+          </>
+        )}
+        {isDesktop && (
+          <>
+            <DesktopToolbox engine={engine} snap={snap} widthPx={panelSizes.deskToolW} />
+            <ResizeHandle
+              axis="horizontal"
+              value={panelSizes.deskToolW}
+              min={PANEL_SIZE_LIMITS.deskToolW.min}
+              max={PANEL_SIZE_LIMITS.deskToolW.max}
+              defaultValue={DEFAULT_PANEL_SIZES.deskToolW}
+              onChange={(v) => updatePanelSize('deskToolW', v)}
+              onCommit={(v) => commitPanelSize('deskToolW', v)}
+              label="Resize left toolbox"
+            />
+          </>
+        )}
 
         {isDesktop ? (
           <DesktopRulers engine={engine}>
@@ -453,31 +500,70 @@ export default function App() {
           />
         )}
 
-        {/* Classic / Desk Desktop (md+) In-Flow Closeable Inspector */}
+        {/* Classic / Desk Desktop (md+) In-Flow Closeable & Resizable Inspector */}
         {inspectorOpen && (uiMode === 'classic' || isDesktop) && (
-          <div className="hidden md:flex h-full shrink-0">
+          <div className="hidden md:flex h-full shrink-0 items-stretch">
+            <ResizeHandle
+              axis="horizontal"
+              invert
+              value={panelSizes.inspectorW}
+              min={PANEL_SIZE_LIMITS.inspectorW.min}
+              max={PANEL_SIZE_LIMITS.inspectorW.max}
+              defaultValue={DEFAULT_PANEL_SIZES.inspectorW}
+              onChange={(v) => updatePanelSize('inspectorW', v)}
+              onCommit={(v) => commitPanelSize('inspectorW', v)}
+              label="Resize inspector sidebar"
+            />
             <RightInspector
               engine={engine}
               snap={snap}
               activeTab={inspectorTab}
+              widthPx={panelSizes.inspectorW}
               onChangeTab={setInspectorTab}
               onClose={() => setInspectorOpen(false)}
             />
           </div>
         )}
 
-        {/* Desk Right Vertical Color Palette Dock */}
-        {isDesktop && <DesktopColorDock engine={engine} snap={snap} />}
+        {/* Desk Right Vertical Resizable Color Palette Dock */}
+        {isDesktop && (
+          <>
+            <ResizeHandle
+              axis="horizontal"
+              invert
+              value={panelSizes.deskColorW}
+              min={PANEL_SIZE_LIMITS.deskColorW.min}
+              max={PANEL_SIZE_LIMITS.deskColorW.max}
+              defaultValue={DEFAULT_PANEL_SIZES.deskColorW}
+              onChange={(v) => updatePanelSize('deskColorW', v)}
+              onCommit={(v) => commitPanelSize('deskColorW', v)}
+              label="Resize color palette dock"
+            />
+            <DesktopColorDock engine={engine} snap={snap} widthPx={panelSizes.deskColorW} />
+          </>
+        )}
 
-        {/* Non-Blocking Slide-Over Inspector (always on Minimal, and < md on Classic / Desk) */}
+        {/* Non-Blocking Resizable Slide-Over Inspector (always on Minimal, and < md on Classic / Desk) */}
         {inspectorOpen && (
           <div
-            className={`${uiMode === 'minimal' ? 'flex' : 'flex md:hidden'} absolute right-0 top-0 bottom-0 z-30 shadow-2xl pointer-events-auto`}
+            className={`${uiMode === 'minimal' ? 'flex' : 'flex md:hidden'} absolute right-0 top-0 bottom-0 z-30 shadow-2xl pointer-events-auto items-stretch`}
           >
+            <ResizeHandle
+              axis="horizontal"
+              invert
+              value={panelSizes.inspectorW}
+              min={PANEL_SIZE_LIMITS.inspectorW.min}
+              max={PANEL_SIZE_LIMITS.inspectorW.max}
+              defaultValue={DEFAULT_PANEL_SIZES.inspectorW}
+              onChange={(v) => updatePanelSize('inspectorW', v)}
+              onCommit={(v) => commitPanelSize('inspectorW', v)}
+              label="Resize inspector sidebar"
+            />
             <RightInspector
               engine={engine}
               snap={snap}
               activeTab={inspectorTab === 'split' ? 'properties' : inspectorTab}
+              widthPx={panelSizes.inspectorW}
               onChangeTab={setInspectorTab}
               onClose={() => setInspectorOpen(false)}
             />
@@ -513,7 +599,28 @@ export default function App() {
         )}
       </main>
 
-      <div ref={timelineWrapRef} className="shrink-0">
+      <div ref={timelineWrapRef} className="shrink-0 relative">
+        <ResizeHandle
+          axis="vertical"
+          invert
+          value={isDesktop && !deskShowThumbnails ? PANEL_SIZE_LIMITS.frameHeight.min : panelSizes.frameHeight}
+          min={PANEL_SIZE_LIMITS.frameHeight.min}
+          max={PANEL_SIZE_LIMITS.frameHeight.max}
+          defaultValue={DEFAULT_PANEL_SIZES.frameHeight}
+          onChange={(v) => {
+            if (isDesktop && !deskShowThumbnails && v > PANEL_SIZE_LIMITS.frameHeight.min + 12) {
+              setDeskShowThumbnails(true);
+              try {
+                localStorage.setItem('tw-desk-thumbs', '1');
+              } catch {
+                // ignore
+              }
+            }
+            updatePanelSize('frameHeight', v);
+          }}
+          onCommit={(v) => commitPanelSize('frameHeight', v)}
+          label="Resize bottom frames bar"
+        />
         {isDesktop ? (
           <>
             {deskShowThumbnails && (
@@ -521,6 +628,7 @@ export default function App() {
                 engine={engine}
                 snap={snap}
                 uiMode="classic"
+                frameHeight={panelSizes.frameHeight}
                 activeDrawer={activeDrawer}
                 onToggleDrawer={setActiveDrawer}
                 onOpenLayers={() => openInspectorTab('layers')}
@@ -543,6 +651,7 @@ export default function App() {
             engine={engine}
             snap={snap}
             uiMode={uiMode}
+            frameHeight={panelSizes.frameHeight}
             activeDrawer={activeDrawer}
             onToggleDrawer={setActiveDrawer}
             onOpenLayers={() => openInspectorTab('layers')}

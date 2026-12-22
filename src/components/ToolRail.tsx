@@ -27,6 +27,7 @@ interface ToolRailProps {
   engine: StudioEngine;
   snap: EngineSnapshot;
   uiMode?: 'minimal' | 'classic' | 'desktop';
+  widthPx?: number;
 }
 
 const BSplineIcon = () => (
@@ -58,7 +59,7 @@ const TOOLS: { id: ToolId; label: string; key: string; primary?: boolean; icon: 
   { id: 'hand', label: 'Pan Canvas', key: 'H', primary: true, icon: <Hand className="w-4 h-4" /> },
 ];
 
-export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap, uiMode = 'classic' }) => {
+export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap, uiMode = 'classic', widthPx }) => {
   const [moreOpen, setMoreOpen] = useState(false);
   const [colorStudioOpen, setColorStudioOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
@@ -101,8 +102,14 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap, uiMode = 'clas
 
   if (uiMode === 'minimal') return null;
 
+  const toolCols = widthPx ? (widthPx >= 152 ? 3 : widthPx >= 72 ? 2 : 1) : 2;
+  const swatchCols = widthPx ? (widthPx >= 164 ? 5 : widthPx >= 124 ? 4 : widthPx >= 72 ? 3 : 2) : 3;
+
   return (
-    <aside className="flex w-12 sm:w-[80px] pt-2 pb-3 px-1 sm:px-1.5 flex-col items-center gap-1.5 bg-white dark:bg-[#1c1e24] border-r border-slate-200/80 dark:border-slate-800/80 shrink-0 overflow-y-auto studio-scroll select-none relative z-20">
+    <aside
+      style={widthPx ? { width: widthPx } : undefined}
+      className={`flex ${widthPx ? '' : 'w-12 sm:w-[80px]'} pt-2 pb-3 px-1 sm:px-1.5 flex-col items-center gap-1.5 bg-white dark:bg-[#1c1e24] border-r border-slate-200/80 dark:border-slate-800/80 shrink-0 overflow-y-auto studio-scroll select-none relative z-20`}
+    >
       {/* Compact Phone (< sm): Clean FlipaClip-style Primary Tools + More Tools Popover */}
       <div className="sm:hidden flex flex-col items-center gap-1.5 w-full">
         {primaryTools.map((t) => {
@@ -226,7 +233,10 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap, uiMode = 'clas
       </div>
 
       {/* Tablet & Desktop (sm+): Full Direct-Access Tool Rail */}
-      <div className="hidden sm:grid grid-cols-2 gap-1 w-full place-items-center">
+      <div
+        className="hidden sm:grid gap-1 w-full place-items-center"
+        style={{ gridTemplateColumns: `repeat(${toolCols}, minmax(0, 1fr))` }}
+      >
         {TOOLS.map((t) => {
           const active = snap.tool === t.id;
           return (
@@ -291,7 +301,10 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap, uiMode = 'clas
       />
 
       {/* Desktop/Tablet Base Swatches */}
-      <div className="hidden sm:grid grid-cols-3 gap-1 pt-0.5">
+      <div
+        className="hidden sm:grid gap-1 pt-0.5 place-items-center"
+        style={{ gridTemplateColumns: `repeat(${swatchCols}, minmax(0, 1fr))` }}
+      >
         <button
           type="button"
           onClick={() => engine.applyNoFill()}
@@ -336,7 +349,10 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap, uiMode = 'clas
 
       {/* Desktop/Tablet Recent Colors */}
       {snap.recentColors.length > 0 && (
-        <div className="hidden sm:grid grid-cols-3 gap-1 pt-1 border-t border-slate-200/80 dark:border-slate-800/80 mt-0.5">
+        <div
+          className="hidden sm:grid gap-1 pt-1 border-t border-slate-200/80 dark:border-slate-800/80 mt-0.5 place-items-center"
+          style={{ gridTemplateColumns: `repeat(${swatchCols}, minmax(0, 1fr))` }}
+        >
           {snap.recentColors.slice(0, 6).map((hex) => (
             <button
               key={hex}

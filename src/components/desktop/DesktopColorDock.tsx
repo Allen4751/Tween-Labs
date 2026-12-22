@@ -7,6 +7,7 @@ import { ColorStudioModal } from '../ColorStudioModal';
 interface DesktopColorDockProps {
   engine: StudioEngine;
   snap: EngineSnapshot;
+  widthPx?: number;
 }
 
 const DESK_SPECTRUM: string[] = [
@@ -86,7 +87,7 @@ const DESK_SPECTRUM: string[] = [
   '#f2ccb0',
 ];
 
-export const DesktopColorDock: React.FC<DesktopColorDockProps> = ({ engine, snap }) => {
+export const DesktopColorDock: React.FC<DesktopColorDockProps> = ({ engine, snap, widthPx = 34 }) => {
   const [studioOpen, setStudioOpen] = useState(false);
 
   const swatches = useMemo(() => {
@@ -111,10 +112,13 @@ export const DesktopColorDock: React.FC<DesktopColorDockProps> = ({ engine, snap
       : null;
   const activeStroke = shapeActive ? snap.selection?.shapeColor || snap.color : snap.color;
 
+  const cols = Math.max(1, Math.floor((widthPx - 8) / 24));
+
   return (
     <aside
       aria-label="Color palette dock"
-      className="w-[34px] shrink-0 h-full flex flex-col items-center bg-slate-100 dark:bg-[#1a1c22] border-l border-slate-300 dark:border-white/10 select-none z-10"
+      style={{ width: widthPx }}
+      className="shrink-0 h-full flex flex-col items-center bg-slate-100 dark:bg-[#1a1c22] border-l border-slate-300 dark:border-white/10 select-none z-10"
     >
       {/* Top: Open Color Studio */}
       <button
@@ -164,9 +168,10 @@ export const DesktopColorDock: React.FC<DesktopColorDockProps> = ({ engine, snap
         <span className="absolute inset-0 block bg-[linear-gradient(to_top_right,transparent_44%,#dc2626_45%,#dc2626_55%,transparent_56%)]" />
       </button>
 
-      {/* Scrollable swatches column */}
+      {/* Scrollable swatches column / adaptive grid */}
       <div
-        className="flex-1 min-h-0 w-full overflow-y-auto no-scrollbar flex flex-col items-center gap-[2px] py-1"
+        className="flex-1 min-h-0 w-full overflow-y-auto no-scrollbar grid gap-[2px] py-1 px-1 place-items-center content-start"
+        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
         title="Left-click: fill / brush · Right-click: outline"
       >
         {swatches.map((hex) => {

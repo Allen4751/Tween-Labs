@@ -41,6 +41,7 @@ interface RightInspectorProps {
   engine: StudioEngine;
   snap: EngineSnapshot;
   activeTab?: InspectorTab;
+  widthPx?: number;
   onChangeTab?: (tab: InspectorTab) => void;
   onClose?: () => void;
 }
@@ -69,6 +70,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   engine,
   snap,
   activeTab = 'split',
+  widthPx,
   onChangeTab,
   onClose,
 }) => {
@@ -114,7 +116,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   return (
     <aside
       data-wheel-scope="true"
-      className="w-[min(80vw,17.5rem)] md:w-64 lg:w-72 xl:w-80 h-full flex flex-col bg-white/95 dark:bg-[#191b22]/95 border-l border-slate-200/70 dark:border-white/[0.06] shrink-0 overflow-hidden select-none"
+      style={widthPx ? { width: `min(88vw, ${widthPx}px)` } : undefined}
+      className={`${
+        widthPx ? '' : 'w-[min(80vw,17.5rem)] md:w-64 lg:w-72 xl:w-80'
+      } h-full flex flex-col bg-white/95 dark:bg-[#191b22]/95 border-l border-slate-200/70 dark:border-white/[0.06] shrink-0 overflow-hidden select-none`}
     >
       {/* Unified Non-Blocking Tab Switcher & Close Header */}
       <div className="px-2.5 py-1.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-1.5 shrink-0 bg-slate-50/70 dark:bg-[#141519]/70">

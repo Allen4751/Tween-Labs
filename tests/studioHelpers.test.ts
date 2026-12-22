@@ -11,6 +11,7 @@ import {
   shadowOffsetToAngleDist,
 } from '../src/engine/shadowUtils.ts';
 import { formatRulerLabel, pickRulerStep } from '../src/components/desktop/rulerMath.ts';
+import { PANEL_SIZE_LIMITS, clampPanelSize } from '../src/utils/panelSizes.ts';
 
 describe('color conversion helpers', () => {
   it('converts clamped RGB values to lowercase hex', () => {
@@ -243,6 +244,16 @@ describe('desktop ruler tick math', () => {
     assert.deepEqual(pickRulerStep(4), { major: 20, minor: 5 });
     assert.equal(formatRulerLabel(-0), '0');
     assert.equal(formatRulerLabel(99.6), '100');
+  });
+});
+
+describe('resizable panel size clamping', () => {
+  it('clamps sidebar and frame timeline sizes to safe bounds', () => {
+    assert.equal(clampPanelSize(10, PANEL_SIZE_LIMITS.inspectorW.min, PANEL_SIZE_LIMITS.inspectorW.max), 210);
+    assert.equal(clampPanelSize(999, PANEL_SIZE_LIMITS.inspectorW.min, PANEL_SIZE_LIMITS.inspectorW.max), 560);
+    assert.equal(clampPanelSize(312.6, PANEL_SIZE_LIMITS.inspectorW.min, PANEL_SIZE_LIMITS.inspectorW.max), 313);
+    assert.equal(clampPanelSize(Number.NaN, PANEL_SIZE_LIMITS.frameHeight.min, PANEL_SIZE_LIMITS.frameHeight.max), 42);
+    assert.equal(clampPanelSize(240, PANEL_SIZE_LIMITS.frameHeight.min, PANEL_SIZE_LIMITS.frameHeight.max), 180);
   });
 });
 

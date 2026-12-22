@@ -77,6 +77,7 @@ interface TimelineDockProps {
   engine: StudioEngine;
   snap: EngineSnapshot;
   uiMode?: 'minimal' | 'classic' | 'desktop';
+  frameHeight?: number;
   activeDrawer: ActiveDrawer;
   onToggleDrawer: (d: ActiveDrawer) => void;
   onOpenLayers?: () => void;
@@ -157,8 +158,11 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   onImportImage,
   onImportVideo,
   onLongPressHint,
+  frameHeight,
 }) => {
   const isMinimal = uiMode === 'minimal';
+  const cardH = Math.max(42, Math.min(180, Math.round(frameHeight ?? 54)));
+  const cardScale = cardH / 54;
   const waveRef = useRef<HTMLCanvasElement>(null);
   const mobileWaveRef = useRef<HTMLCanvasElement>(null);
   const timelineWaveRef = useRef<HTMLCanvasElement>(null);
@@ -240,7 +244,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
   const [dragHandle, setDragHandle] = useState<'start' | 'end' | null>(null);
   const waveScrubbingRef = useRef(false);
 
-  const colW = COL_WIDTHS[colWidthIdx] ?? 96;
+  const colW = Math.round((COL_WIDTHS[colWidthIdx] ?? 96) * cardScale);
   const colPitch = colW + COL_GAP;
 
   // Build unified coordinate layout across expanded frames and collapsed groups
@@ -1667,7 +1671,8 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             onClick={onOpenLayers}
             title={`Layers (${activeLayerName})`}
             aria-label={`Open Layers (${activeLayerName})`}
-            className="shrink-0 h-[52px] min-w-[66px] max-w-[76px] px-2 rounded-2xl bg-white dark:bg-white text-slate-900 border border-slate-200/90 dark:border-transparent shadow-sm flex flex-col items-center justify-center cursor-pointer active:scale-95 transition"
+            style={{ height: Math.min(Math.max(cardH - 2, 46), 92) }}
+            className="shrink-0 min-w-[66px] max-w-[76px] px-2 rounded-2xl bg-white dark:bg-white text-slate-900 border border-slate-200/90 dark:border-transparent shadow-sm flex flex-col items-center justify-center cursor-pointer active:scale-95 transition"
           >
             <span className="text-[11px] font-semibold italic leading-tight truncate max-w-full">
               {activeLayerName}
@@ -1695,8 +1700,8 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
               return (
                 <div
                   key={g.id}
-                  style={{ left: Math.max(0, gr.x - 2), width: gr.w + 4 }}
-                  className={`pointer-events-none absolute ${range ? 'top-3.5' : 'top-0.5'} h-[80px] rounded-xl border-2 transition ${
+                  style={{ left: Math.max(0, gr.x - 2), width: gr.w + 4, height: cardH + 26 }}
+                  className={`pointer-events-none absolute ${range ? 'top-3.5' : 'top-0.5'} rounded-xl border-2 transition ${
                     g.hidden
                       ? 'border-slate-400/60 bg-slate-400/10 opacity-75'
                       : 'border-cyan-500/80 bg-cyan-500/[0.07]'
@@ -1744,7 +1749,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             })}
 
             {/* Frames Row (positioned accurately along shared slotX) */}
-            <div className="relative z-10 h-[54px]" style={{ width: trackW }}>
+            <div className="relative z-10" style={{ width: trackW, height: cardH }}>
               {timelineLayout.items.map((item) => {
                 if (item.kind === 'collapsed-group') {
                   const g = item.group;
@@ -1759,12 +1764,12 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                     <div
                       key={`cg_${g.id}`}
                       data-frame-idx={firstIdx}
-                      style={{ left: item.slotX, width: item.slotW }}
+                      style={{ left: item.slotX, width: item.slotW, height: cardH }}
                       onClick={(e) => {
                         const r = e.currentTarget.getBoundingClientRect();
                         openGroupPopupAt(g, r.left, r.top);
                       }}
-                      className={`absolute top-0 h-[54px] rounded-xl overflow-hidden border-2 cursor-pointer transition bg-white dark:bg-[#1c1e24] ${
+                      className={`absolute top-0 rounded-xl overflow-hidden border-2 cursor-pointer transition bg-white dark:bg-[#1c1e24] ${
                         isDropTarget
                           ? 'border-sky-500 ring-2 ring-sky-400/70 scale-[1.03] z-20 shadow-lg'
                           : activeInGroup
@@ -1822,7 +1827,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                   <div
                     key={i}
                     data-frame-idx={i}
-                    style={{ left: item.slotX, width: item.slotW }}
+                    style={{ left: item.slotX, width: item.slotW, height: cardH }}
                     onPointerDown={(e) => {
                       if (e.button !== 0) return;
                       if (snap.addFrameDragMode) {
@@ -1884,7 +1889,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
                       if (reorderActiveRef.current || suppressFrameClickRef.current) return;
                       openFramePopupAt(i, e.clientX, e.clientY);
                     }}
-                    className={`absolute top-0 h-[54px] rounded-xl overflow-hidden border-2 transition select-none bg-white dark:bg-[#1c1e24] ${
+                    className={`absolute top-0 rounded-xl overflow-hidden border-2 transition select-none bg-white dark:bg-[#1c1e24] ${
                       snap.addFrameDragMode
                         ? 'cursor-ew-resize ring-1 ring-cyan-400/50'
                         : isReorderSrc
@@ -2062,7 +2067,8 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
             onClick={() => engine.addBlankFrame(engine.frames.length)}
             title="Add blank frame at end"
             aria-label="Add blank frame at end"
-            className={`${timelineLayout.groupRects.length > 0 ? (range ? 'mt-9' : 'mt-6') : range ? 'mt-5' : 'mt-2.5'} ml-2 w-12 h-[54px] rounded-xl border-2 border-dashed border-slate-300/90 dark:border-white/15 hover:border-[#e8472f] hover:text-[#e8472f] hover:bg-[#e8472f]/5 flex items-center justify-center text-slate-400 dark:text-slate-500 shrink-0 cursor-pointer transition`}
+            style={{ height: cardH }}
+            className={`${timelineLayout.groupRects.length > 0 ? (range ? 'mt-9' : 'mt-6') : range ? 'mt-5' : 'mt-2.5'} ml-2 w-12 rounded-xl border-2 border-dashed border-slate-300/90 dark:border-white/15 hover:border-[#e8472f] hover:text-[#e8472f] hover:bg-[#e8472f]/5 flex items-center justify-center text-slate-400 dark:text-slate-500 shrink-0 cursor-pointer transition`}
           >
             <Plus className="w-5 h-5" />
           </button>
@@ -2076,7 +2082,8 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
           onClick={() => engine.togglePlay()}
           title={snap.playing ? 'Stop playback' : 'Play animation'}
           aria-label={snap.playing ? 'Stop playback' : 'Play animation'}
-          className={`shrink-0 w-11 h-[52px] rounded-2xl flex items-center justify-center cursor-pointer active:scale-95 transition ${
+          style={{ height: Math.min(Math.max(cardH - 2, 46), 92) }}
+          className={`shrink-0 w-11 rounded-2xl flex items-center justify-center cursor-pointer active:scale-95 transition ${
             snap.playing
               ? 'bg-[#e8472f] text-white shadow-sm'
               : 'bg-white/90 dark:bg-white/[0.08] text-slate-900 dark:text-white border border-slate-200/80 dark:border-white/10'
