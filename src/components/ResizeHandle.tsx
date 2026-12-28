@@ -184,7 +184,9 @@ export const ResizeHandle: React.FC<ResizeHandleProps> = ({
       onDoubleClick={handleDoubleClick}
       onKeyDown={handleKeyDown}
       className={`group relative shrink-0 touch-none select-none z-30 flex items-center justify-center outline-none focus-visible:ring-1 focus-visible:ring-[#e8472f] ${
-        isHoriz ? 'w-[8px] -mx-[3.5px] h-full cursor-col-resize' : 'h-[10px] -my-[4.5px] w-full cursor-row-resize'
+        isHoriz
+          ? 'w-[12px] -mx-[5.5px] md:w-[8px] md:-mx-[3.5px] h-full cursor-col-resize'
+          : 'h-[14px] -my-[6.5px] md:h-[10px] md:-my-[4.5px] w-full cursor-row-resize'
       } ${className}`}
     >
       {/* Visual hairline highlight on hover or active drag */}

@@ -8,7 +8,13 @@ import type {
   SceneNode,
 } from '../types/studio';
 import { clamp } from '../utils/color';
-import { cloneShadowSpec } from './shadowUtils';
+import {
+  cloneShadowSpec,
+  computeCastShadowBounds,
+  computeConvexHull,
+  computeGroundContactFromHull,
+  type ShadowPt,
+} from './shadowUtils';
 
 export const EASE_MAP: Record<EasingId, (t: number) => number> = {
   back: (t) => {
@@ -315,18 +321,162 @@ export function getNodeRenderBitmap(
   };
 }
 
+const SHADOW_BLEED = 2;
+const hullCache = new WeakMap<HTMLCanvasElement, ShadowPt[]>();
+
+function getBitmapLocalHull(bmp: HTMLCanvasElement): ShadowPt[] {
+  const cached = hullCache.get(bmp);
+  if (cached) return cached;
+  const w = bmp.width;
+  const h = bmp.height;
+  if (w <= 0 || h <= 0) {
+    const empty: ShadowPt[] = [];
+    hullCache.set(bmp, empty);
+    return empty;
+  }
+  const ctx = bmp.getContext('2d');
+  if (!ctx) {
+    const box: ShadowPt[] = [
+      { x: -w / 2, y: -h / 2 },
+      { x: w / 2, y: -h / 2 },
+      { x: w / 2, y: h / 2 },
+      { x: -w / 2, y: h / 2 },
+    ];
+    hullCache.set(bmp, box);
+    return box;
+  }
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const pts: ShadowPt[] = [];
+  const rowStep = h > 512 ? Math.max(2, Math.ceil(h / 256)) : 1;
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+
+  let firstRow = -1;
+  let lastRow = -1;
+  const scanRow = (y: number) => {
+    let lx = -1;
+    let rx = -1;
+    const rowOff = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      if (data[rowOff + x * 4 + 3] > 16) {
+        lx = x;
+        break;
+      }
+    }
+    if (lx < 0) return false;
+    for (let x = w - 1; x >= lx; x--) {
+      if (data[rowOff + x * 4 + 3] > 16) {
+        rx = x;
+        break;
+      }
+    }
+    // Use outer pixel corners [lx, lx+1] x [y, y+1] so the shadow contact seam has 0px gap
+    pts.push({ x: lx - cx, y: y - cy });
+    pts.push({ x: rx + 1 - cx, y: y - cy });
+    pts.push({ x: lx - cx, y: y + 1 - cy });
+    pts.push({ x: rx + 1 - cx, y: y + 1 - cy });
+    return true;
+  };
+
+  for (let y = 0; y < h; y += rowStep) {
+    if (scanRow(y)) {
+      if (firstRow < 0) firstRow = y;
+      lastRow = y;
+    }
+  }
+  // Ensure the exact lowest visible row is always included even when rowStep > 1
+  if (rowStep > 1) {
+    const startBottom = lastRow >= 0 ? lastRow + 1 : 0;
+    for (let y = h - 1; y >= startBottom; y--) {
+      if (scanRow(y)) {
+        lastRow = y;
+        break;
+      }
+    }
+    if (firstRow > 0) {
+      for (let y = 0; y < firstRow; y++) {
+        if (scanRow(y)) {
+          firstRow = y;
+          break;
+        }
+      }
+    }
+  }
+
+  const hull = pts.length >= 3
+    ? computeConvexHull(pts)
+    : [
+        { x: -cx, y: -cy },
+        { x: cx, y: -cy },
+        { x: cx, y: cy },
+        { x: -cx, y: cy },
+      ];
+  hullCache.set(bmp, hull);
+  return hull;
+}
+
+function parseHexRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  const full = clean.length === 3
+    ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+    : clean.padEnd(6, '0').slice(0, 6);
+  const n = parseInt(full, 16);
+  if (!Number.isFinite(n)) return [15, 23, 42];
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function buildShadowSilhouette(bmp: HTMLCanvasElement, hex: string, solid: boolean): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = bmp.width + SHADOW_BLEED * 2;
+  c.height = bmp.height + SHADOW_BLEED * 2;
+  const g = c.getContext('2d')!;
+  g.drawImage(bmp, SHADOW_BLEED, SHADOW_BLEED);
+
+  if (!solid) {
+    g.globalCompositeOperation = 'source-in';
+    g.fillStyle = hex;
+    g.fillRect(0, 0, c.width, c.height);
+    return c;
+  }
+
+  // Solidify alpha for crisp sharp shadows while keeping anti-aliased edge transitions
+  // and preserving genuinely transparent holes (alpha <= 8).
+  const img = g.getImageData(0, 0, c.width, c.height);
+  const d = img.data;
+  const [cr, cg, cb] = parseHexRgb(hex);
+  for (let i = 0; i < d.length; i += 4) {
+    const a = d[i + 3];
+    if (a <= 8) {
+      d[i + 3] = 0;
+      continue;
+    }
+    d[i] = cr;
+    d[i + 1] = cg;
+    d[i + 2] = cb;
+    d[i + 3] = a >= 88 ? 255 : Math.round(((a - 8) / 80) * 255);
+  }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+
 function getNodeShadowBitmap(
   n: Pick<SceneNode, 'bmp' | 'w' | 'h' | 'outline' | 'shadow' | '_shadowCache'>,
   rb: { bmp: HTMLCanvasElement; w: number; h: number },
-): HTMLCanvasElement {
+  solid: boolean,
+): { bmp: HTMLCanvasElement; pad: number } {
   const sh = n.shadow!;
   const outKey = n.outline && n.outline.width > 0 ? `${n.outline.color}:${n.outline.width}` : '';
-  const key = `${sh.color}|${rb.w}x${rb.h}|${outKey}`;
-  if (!n._shadowCache || n._shadowCache.key !== key) {
+  const key = `${sh.color}|${solid ? 1 : 0}|${rb.w}x${rb.h}|${outKey}`;
+  if (!n._shadowCache || n._shadowCache.key !== key || n._shadowCache.src !== rb.bmp) {
     if (n._shadowCache && n._shadowCache.bmp) disposeCanvas(n._shadowCache.bmp);
-    n._shadowCache = { key, bmp: recolorCanvas(rb.bmp, sh.color) };
+    n._shadowCache = {
+      key,
+      src: rb.bmp,
+      pad: SHADOW_BLEED,
+      bmp: buildShadowSilhouette(rb.bmp, sh.color, solid),
+    };
   }
-  return n._shadowCache.bmp;
+  return { bmp: n._shadowCache.bmp, pad: n._shadowCache.pad ?? SHADOW_BLEED };
 }
 
 export function clearNodeShadowCache(n: Pick<SceneNode, '_shadowCache'>): void {
@@ -334,17 +484,17 @@ export function clearNodeShadowCache(n: Pick<SceneNode, '_shadowCache'>): void {
   n._shadowCache = null;
 }
 
-function drawShadowSilhouette(
+function drawBlurredCanvas(
   g: CanvasRenderingContext2D,
-  sil: HTMLCanvasElement,
-  w: number,
-  h: number,
+  src: HTMLCanvasElement,
+  dx: number,
+  dy: number,
   blur: number,
 ): void {
   if (blur > 0) {
     if (typeof g.filter === 'string') {
       g.filter = `blur(${blur}px)`;
-      g.drawImage(sil, -w / 2, -h / 2);
+      g.drawImage(src, dx, dy);
       g.filter = 'none';
       return;
     }
@@ -357,15 +507,15 @@ function drawShadowSilhouette(
       g.globalAlpha = baseAlpha * (0.22 / rings);
       for (let i = 0; i < count; i++) {
         const a = (i / count) * Math.PI * 2;
-        g.drawImage(sil, -w / 2 + Math.cos(a) * dist, -h / 2 + Math.sin(a) * dist);
+        g.drawImage(src, dx + Math.cos(a) * dist, dy + Math.sin(a) * dist);
       }
     }
     g.globalAlpha = baseAlpha * 0.45;
-    g.drawImage(sil, -w / 2, -h / 2);
+    g.drawImage(src, dx, dy);
     g.globalAlpha = baseAlpha;
     return;
   }
-  g.drawImage(sil, -w / 2, -h / 2);
+  g.drawImage(src, dx, dy);
 }
 
 export function paintNodeShadow(
@@ -380,39 +530,76 @@ export function paintNodeShadow(
   const alpha = clamp(nodeAlpha * layerAlpha * (sh.opacity / 100), 0, 1);
   if (alpha <= 0.001) return;
 
-  const sil = getNodeShadowBitmap(n, rb);
+  const blur = Math.max(0, sh.blur || 0);
+  const isCast = sh.kind === 'cast';
+  const solid = blur === 0 || isCast;
+  const { bmp: sil, pad: silPad } = getNodeShadowBitmap(n, rb, solid);
   const rot = n.rot || 0;
   const sx = n.sx || 1;
   const sy = n.sy || 1;
 
   g.save();
   g.globalAlpha = alpha;
+  g.imageSmoothingEnabled = true;
   g.imageSmoothingQuality = 'high';
 
-  if (sh.kind === 'cast') {
-    // Compute the world-space bottom edge (ground contact plane) of the rotated/scaled object
-    const c = Math.cos(rot);
-    const s = Math.sin(rot);
-    const hw = (rb.w * Math.abs(sx)) / 2;
-    const hh = (rb.h * Math.abs(sy)) / 2;
-    const bottomY = n.cy + Math.abs(hw * s) + Math.abs(hh * c);
-    const footHeight = Math.max(1, bottomY - n.cy);
+  if (isCast) {
+    const hull = getBitmapLocalHull(rb.bmp);
+    const { contactX, bottomY } = computeGroundContactFromHull(hull, n.cx, n.cy, sx, sy, rot);
+    const anchorRelX = contactX - n.cx;
+    const anchorRelY = bottomY - n.cy;
+    const rawScaleY = sh.scaleY == null ? 0.45 : sh.scaleY;
+    const projY = Math.abs(rawScaleY) < 0.02 ? (rawScaleY < 0 ? -0.02 : 0.02) : rawScaleY;
+    const skewX = sh.skewX || 0;
+    const ox = sh.offsetX || 0;
+    const oy = sh.offsetY || 0;
 
-    // Anchor cast shadow to the ground contact line under the object
-    g.translate(n.cx + sh.offsetX, bottomY + sh.offsetY);
-    g.transform(1, 0, sh.skewX || 0, sh.scaleY || 0.28, 0, 0);
-    // Flip silhouette across the ground plane so feet meet feet accurately
-    g.scale(1, -1);
-    g.translate(0, -footHeight);
-    g.rotate(rot);
-    g.scale(sx, sy);
-    drawShadowSilhouette(g, sil, rb.w, rb.h, sh.blur || 0);
+    const applyCastMatrix = (ctx: CanvasRenderingContext2D, shiftX: number, shiftY: number) => {
+      ctx.translate(contactX + ox - shiftX, bottomY + oy - shiftY);
+      ctx.transform(1, 0, skewX, projY, 0, 0);
+      // Reflect across the ground plane y = 0 so feet/bottom edge stay glued to the object
+      ctx.scale(1, -1);
+      ctx.translate(-anchorRelX, -anchorRelY);
+      ctx.rotate(rot);
+      ctx.scale(sx, sy);
+    };
+
+    if (blur <= 0) {
+      // Sharp cast shadow: draw directly onto target context for razor-sharp DPR-accurate edges
+      applyCastMatrix(g, 0, 0);
+      g.drawImage(sil, -rb.w / 2 - silPad, -rb.h / 2 - silPad);
+    } else {
+      // Soft cast shadow: project sharp silhouette into a tight scratch canvas, then blur uniformly in stage space
+      const b = computeCastShadowBounds(hull, n.cx, n.cy, sx, sy, rot, contactX, bottomY, ox, oy, skewX, projY);
+      const bPad = Math.ceil(blur * 3) + 4;
+      const sx0 = Math.floor(b.x0) - bPad;
+      const sy0 = Math.floor(b.y0) - bPad;
+      const sw = Math.ceil(b.x1) + bPad - sx0;
+      const shPx = Math.ceil(b.y1) + bPad - sy0;
+
+      if (sw > 0 && shPx > 0 && sw <= 2400 && shPx <= 2400) {
+        const scratch = document.createElement('canvas');
+        scratch.width = sw;
+        scratch.height = shPx;
+        const sg = scratch.getContext('2d')!;
+        sg.imageSmoothingEnabled = true;
+        sg.imageSmoothingQuality = 'high';
+        applyCastMatrix(sg, sx0, sy0);
+        sg.drawImage(sil, -rb.w / 2 - silPad, -rb.h / 2 - silPad);
+        drawBlurredCanvas(g, scratch, sx0, sy0, blur);
+        disposeCanvas(scratch);
+      } else {
+        // Fallback for extremely large shadows
+        applyCastMatrix(g, 0, 0);
+        drawBlurredCanvas(g, sil, -rb.w / 2 - silPad, -rb.h / 2 - silPad, blur);
+      }
+    }
   } else {
     // Drop shadow in stage coordinates directly behind the object
     g.translate(n.cx + sh.offsetX, n.cy + sh.offsetY);
     g.rotate(rot);
     g.scale(sx, sy);
-    drawShadowSilhouette(g, sil, rb.w, rb.h, sh.blur || 0);
+    drawBlurredCanvas(g, sil, -rb.w / 2 - silPad, -rb.h / 2 - silPad, blur);
   }
   g.restore();
 }

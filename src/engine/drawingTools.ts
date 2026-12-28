@@ -228,6 +228,8 @@ export function renderShapeToBitmap(
     if (strokeOn) g.stroke();
     g.restore();
     const tr = trimBitmap(c);
+    c.width = 0;
+    c.height = 0;
     if (!tr) return null;
     return {
       bmp: tr.c,
@@ -274,6 +276,8 @@ export function renderShapeToBitmap(
     }
     g.restore();
     const tr = trimBitmap(c);
+    c.width = 0;
+    c.height = 0;
     if (!tr) return null;
     return {
       bmp: tr.c,
@@ -314,6 +318,8 @@ export function renderShapeToBitmap(
   );
   g.restore();
   const tr = trimBitmap(c);
+  c.width = 0;
+  c.height = 0;
   if (!tr) return null;
   return {
     bmp: tr.c,
@@ -362,6 +368,8 @@ export function renderTextToBitmap(spec: TextSpec): { bmp: HTMLCanvasElement; w:
     g.fillText(l, tx, pad + i * lineH);
   });
   const trimmed = trimBitmap(c);
+  c.width = 0;
+  c.height = 0;
   if (!trimmed) return null;
   return { bmp: trimmed.c, w: trimmed.c.width, h: trimmed.c.height };
 }
@@ -463,6 +471,7 @@ export function floodFillCanvas(
     }
   }
   // If gap closing was active, expand the filled mask back up to the true ink edge
+  // using 8-neighbor steps to match the square barrier dilation and avoid diagonal pinholes.
   if (gRad > 0 && transparentSeed && barrier) {
     for (let step = 0; step < gRad; step++) {
       const next = seen.slice();
@@ -470,10 +479,17 @@ export function floodFillCanvas(
         for (let x = 0; x < W; x++) {
           const p = y * W + x;
           if (seen[p] !== 1) continue;
-          if (x > 0 && next[p - 1] === 0 && d[(p - 1) * 4 + 3] <= 24) next[p - 1] = 1;
-          if (x < W - 1 && next[p + 1] === 0 && d[(p + 1) * 4 + 3] <= 24) next[p + 1] = 1;
-          if (y > 0 && next[p - W] === 0 && d[(p - W) * 4 + 3] <= 24) next[p - W] = 1;
-          if (y < H - 1 && next[p + W] === 0 && d[(p + W) * 4 + 3] <= 24) next[p + W] = 1;
+          const x0 = Math.max(0, x - 1);
+          const x1 = Math.min(W - 1, x + 1);
+          const y0 = Math.max(0, y - 1);
+          const y1 = Math.min(H - 1, y + 1);
+          for (let yy = y0; yy <= y1; yy++) {
+            const row = yy * W;
+            for (let xx = x0; xx <= x1; xx++) {
+              const np = row + xx;
+              if (next[np] === 0 && d[np * 4 + 3] <= 24) next[np] = 1;
+            }
+          }
         }
       }
       seen.set(next);

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Layers, Loader2, SlidersHorizontal, WifiOff } from 'lucide-react';
 import { StudioEngine } from './engine/studioEngine';
-import type { Point, ThemeMode, VideoImportInfo } from './types/studio';
+import type { Point, ProjectMeta, ThemeMode, VideoImportInfo } from './types/studio';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   applyLiveAppUpdate,
@@ -53,6 +53,8 @@ import {
   type PanelSizes,
 } from './utils/panelSizes';
 
+import { StartScreen, type StartProjectConfig } from './components/StartScreen';
+
 export type UiMode = 'minimal' | 'classic' | 'desktop';
 
 export default function App() {
@@ -82,6 +84,14 @@ export default function App() {
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [studioHubOpen, setStudioHubOpen] = useState(false);
+  const [showStartScreen, setShowStartScreen] = useState(true);
+  const [hasEnteredWorkspace, setHasEnteredWorkspace] = useState(false);
+  const [savedProjects, setSavedProjects] = useState<ProjectMeta[]>([]);
+  const [loadingProjects, setLoadingProjects] = useState(true);
+  const showStartScreenRef = useRef(true);
+  const hasEnteredRef = useRef(false);
+  showStartScreenRef.current = showStartScreen;
+  hasEnteredRef.current = hasEnteredWorkspace;
   const [uiMode, setUiMode] = useState<UiMode>(() => {
     try {
       const saved = localStorage.getItem('tw-ui-mode');
@@ -109,6 +119,26 @@ export default function App() {
       return next;
     });
   };
+  const [maxFrameHeight, setMaxFrameHeight] = useState(() =>
+    typeof window === 'undefined'
+      ? PANEL_SIZE_LIMITS.frameHeight.max
+      : Math.max(
+          PANEL_SIZE_LIMITS.frameHeight.min,
+          Math.min(PANEL_SIZE_LIMITS.frameHeight.max, Math.floor(window.innerHeight * 0.28)),
+        ),
+  );
+  useEffect(() => {
+    const syncMaxFrame = () => {
+      const next = Math.max(
+        PANEL_SIZE_LIMITS.frameHeight.min,
+        Math.min(PANEL_SIZE_LIMITS.frameHeight.max, Math.floor(window.innerHeight * 0.28)),
+      );
+      setMaxFrameHeight((prev) => (prev === next ? prev : next));
+    };
+    window.addEventListener('resize', syncMaxFrame);
+    return () => window.removeEventListener('resize', syncMaxFrame);
+  }, []);
+  const effectiveFrameHeight = Math.min(panelSizes.frameHeight, maxFrameHeight);
   const [inspectorOpen, setInspectorOpen] = useState(() => {
     if (typeof window === 'undefined') return true;
     try {
@@ -143,6 +173,7 @@ export default function App() {
   const updateStatus = useSyncExternalStore(subscribeAppUpdateStatus, getAppUpdateStatus);
 
   useEffect(() => {
+    if (showStartScreen) return;
     const tl = timelineWrapRef.current;
     const root = rootRef.current;
     if (!tl || !root) return;
@@ -158,7 +189,7 @@ export default function App() {
     const ro = new ResizeObserver(syncHeight);
     ro.observe(tl);
     return () => ro.disconnect();
-  }, []);
+  }, [showStartScreen]);
 
   useEffect(() => {
     if (isOnline) setOfflineDismissed(false);
@@ -249,9 +280,22 @@ export default function App() {
         setVideoPrompt({ info, resolve });
       });
     };
-    void engine.init();
+    let mounted = true;
+    setLoadingProjects(true);
+    void engine
+      .listSavedProjectsReadOnly()
+      .then((list) => {
+        if (mounted) setSavedProjects(list);
+      })
+      .catch(() => {
+        if (mounted) setSavedProjects([]);
+      })
+      .finally(() => {
+        if (mounted) setLoadingProjects(false);
+      });
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (showStartScreenRef.current) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (e.key === '?' && tag !== 'INPUT' && tag !== 'TEXTAREA') {
         setShortcutsOpen((v) => !v);
@@ -259,12 +303,15 @@ export default function App() {
       }
       engine.handleKeyDown(e);
     };
-    const onKeyUp = (e: KeyboardEvent) => engine.handleKeyUp(e);
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (showStartScreenRef.current) return;
+      engine.handleKeyUp(e);
+    };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (engine.saveStatus !== 'saved') {
+      if (hasEnteredRef.current && engine.saveStatus !== 'saved') {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -273,7 +320,8 @@ export default function App() {
     const unsubDesktopMenu = subscribeDesktopMenuActions((action) => {
       switch (action) {
         case 'new':
-          engine.newProject('Untitled');
+          void engine.listSavedProjectsReadOnly().then(setSavedProjects).catch(() => {});
+          setShowStartScreen(true);
           break;
         case 'open':
           void engine.openDiskProject();
@@ -315,6 +363,7 @@ export default function App() {
     });
     const unsubWheel = installGlobalWheelScroll();
     return () => {
+      mounted = false;
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('beforeunload', onBeforeUnload);
@@ -367,6 +416,64 @@ export default function App() {
   };
 
   const isDesktop = uiMode === 'desktop';
+
+  const handleStartCreate = async (config: StartProjectConfig) => {
+    handleSetUiMode(config.uiMode);
+    await engine.createConfiguredProject({
+      name: config.name,
+      width: config.width,
+      height: config.height,
+      fps: config.fps,
+      paperBg: config.paperBg,
+      bgTemplateId: config.bgTemplateId,
+      bgImageDataUrl: config.bgImageDataUrl,
+      bgFit: config.bgFit,
+      lockBackground: config.lockBackground,
+    });
+    setHasEnteredWorkspace(true);
+    setShowStartScreen(false);
+    requestAnimationFrame(() => engine.fitZoom());
+  };
+
+  const handleStartOpenSaved = async (id: string) => {
+    const ok = await engine.loadProj(id);
+    if (ok) {
+      setHasEnteredWorkspace(true);
+      setShowStartScreen(false);
+      requestAnimationFrame(() => engine.fitZoom());
+    }
+  };
+
+  const handleStartOpenFile = async (file: File) => {
+    await engine.importProjectJson(file);
+    setHasEnteredWorkspace(true);
+    setShowStartScreen(false);
+    requestAnimationFrame(() => engine.fitZoom());
+  };
+
+  const handleStartDeleteSaved = async (id: string) => {
+    await engine.deleteProject(id, false);
+    const list = await engine.listSavedProjectsReadOnly().catch(() => []);
+    setSavedProjects(list);
+  };
+
+  if (showStartScreen) {
+    return (
+      <StartScreen
+        theme={theme}
+        defaultUiMode={uiMode}
+        savedProjects={savedProjects}
+        loadingProjects={loadingProjects}
+        canReturnToStudio={hasEnteredWorkspace}
+        onReturnToStudio={() => setShowStartScreen(false)}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onCreateProject={handleStartCreate}
+        onOpenProject={handleStartOpenSaved}
+        onOpenProjectFile={handleStartOpenFile}
+        onDeleteProject={handleStartDeleteSaved}
+      />
+    );
+  }
 
   return (
     <div
@@ -599,13 +706,13 @@ export default function App() {
         )}
       </main>
 
-      <div ref={timelineWrapRef} className="shrink-0 relative">
+      <div ref={timelineWrapRef} className="shrink-0 relative max-h-[45dvh]">
         <ResizeHandle
           axis="vertical"
           invert
-          value={isDesktop && !deskShowThumbnails ? PANEL_SIZE_LIMITS.frameHeight.min : panelSizes.frameHeight}
+          value={isDesktop && !deskShowThumbnails ? PANEL_SIZE_LIMITS.frameHeight.min : effectiveFrameHeight}
           min={PANEL_SIZE_LIMITS.frameHeight.min}
-          max={PANEL_SIZE_LIMITS.frameHeight.max}
+          max={maxFrameHeight}
           defaultValue={DEFAULT_PANEL_SIZES.frameHeight}
           onChange={(v) => {
             if (isDesktop && !deskShowThumbnails && v > PANEL_SIZE_LIMITS.frameHeight.min + 12) {
@@ -628,7 +735,7 @@ export default function App() {
                 engine={engine}
                 snap={snap}
                 uiMode="classic"
-                frameHeight={panelSizes.frameHeight}
+                frameHeight={effectiveFrameHeight}
                 activeDrawer={activeDrawer}
                 onToggleDrawer={setActiveDrawer}
                 onOpenLayers={() => openInspectorTab('layers')}
@@ -651,7 +758,7 @@ export default function App() {
             engine={engine}
             snap={snap}
             uiMode={uiMode}
-            frameHeight={panelSizes.frameHeight}
+            frameHeight={effectiveFrameHeight}
             activeDrawer={activeDrawer}
             onToggleDrawer={setActiveDrawer}
             onOpenLayers={() => openInspectorTab('layers')}
@@ -678,7 +785,17 @@ export default function App() {
       {activeDrawer === 'sfx' && <SfxDrawer engine={engine} snap={snap} onClose={() => setActiveDrawer(null)} />}
 
       {/* Modals */}
-      {projectsOpen && <ProjectsModal engine={engine} snap={snap} onClose={() => setProjectsOpen(false)} />}
+      {projectsOpen && (
+        <ProjectsModal
+          engine={engine}
+          snap={snap}
+          onClose={() => setProjectsOpen(false)}
+          onOpenStartScreen={() => {
+            void engine.listSavedProjectsReadOnly().then(setSavedProjects).catch(() => {});
+            setShowStartScreen(true);
+          }}
+        />
+      )}
       {canvasSizeOpen && <CanvasSizeModal engine={engine} snap={snap} onClose={() => setCanvasSizeOpen(false)} />}
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
       {helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}

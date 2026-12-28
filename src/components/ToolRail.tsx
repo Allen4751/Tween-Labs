@@ -107,7 +107,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({ engine, snap, uiMode = 'clas
 
   return (
     <aside
-      style={widthPx ? { width: widthPx } : undefined}
+      style={widthPx ? { width: `min(44vw, ${widthPx}px)` } : undefined}
       className={`flex ${widthPx ? '' : 'w-12 sm:w-[80px]'} pt-2 pb-3 px-1 sm:px-1.5 flex-col items-center gap-1.5 bg-white dark:bg-[#1c1e24] border-r border-slate-200/80 dark:border-slate-800/80 shrink-0 overflow-y-auto studio-scroll select-none relative z-20`}
     >
       {/* Compact Phone (< sm): Clean FlipaClip-style Primary Tools + More Tools Popover */}

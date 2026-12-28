@@ -28,15 +28,46 @@ export function ShadowPanel({ engine, shadow, hasShadowClipboard, compact = fals
   const dialRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
 
-  const { angleDeg, distance } = shadowOffsetToAngleDist(spec.offsetX, spec.offsetY);
+  const isCast = spec.kind === 'cast';
+  const sharpCastPreset = SHADOW_PRESETS.find((p) => p.id === 'sharp-cast') || SHADOW_PRESETS[0];
+  const softDropPreset = SHADOW_PRESETS.find((p) => p.id === 'soft-drop') || SHADOW_PRESETS[0];
+
+  const { angleDeg, distance } = isCast
+    ? shadowOffsetToAngleDist(spec.skewX * 40, spec.scaleY * 40)
+    : shadowOffsetToAngleDist(spec.offsetX, spec.offsetY);
   const maxDialDist = 60;
-  const normR = clamp(distance / maxDialDist, 0, 1);
-  const rad = (angleDeg * Math.PI) / 180;
-  const knobX = 50 + Math.cos(rad) * normR * 38;
-  const knobY = 50 + Math.sin(rad) * normR * 38;
+  const maxCastSkewDial = 2.5;
+  const maxCastScaleDial = 1.6;
+
+  let knobX = 50;
+  let knobY = 50;
+  let dialRightLabel = `${Math.round(distance)} px`;
+  if (isCast) {
+    const nx = clamp(spec.skewX / maxCastSkewDial, -1, 1);
+    const ny = clamp(spec.scaleY / maxCastScaleDial, -1, 1);
+    const mag = Math.hypot(nx, ny);
+    const sx = mag > 1 ? nx / mag : nx;
+    const sy = mag > 1 ? ny / mag : ny;
+    knobX = 50 + sx * 38;
+    knobY = 50 + sy * 38;
+    dialRightLabel = `${Math.round(spec.scaleY * 100)}%`;
+  } else {
+    const normR = clamp(distance / maxDialDist, 0, 1);
+    const rad = (angleDeg * Math.PI) / 180;
+    knobX = 50 + Math.cos(rad) * normR * 38;
+    knobY = 50 + Math.sin(rad) * normR * 38;
+  }
 
   const updateShadow = (patch: Partial<ObjectShadowSpec>) => {
     engine.setSelectionShadow({ ...spec, enabled: true, ...patch }, true);
+  };
+
+  const resetDial = () => {
+    if (isCast) {
+      updateShadow({ offsetX: 0, offsetY: 0, skewX: 0, scaleY: 0.35 });
+    } else {
+      updateShadow({ offsetX: 0, offsetY: 0, skewX: 0 });
+    }
   };
 
   const setKind = (mode: 'off' | ShadowKind) => {
@@ -45,10 +76,14 @@ export function ShadowPanel({ engine, shadow, hasShadowClipboard, compact = fals
       return;
     }
     if (mode === 'cast') {
-      const next = active?.kind === 'cast' ? spec : { ...SHADOW_PRESETS[2].spec, color: active ? spec.color : '#0f172a', opacity: active ? spec.opacity : 34 };
+      const next = active?.kind === 'cast'
+        ? spec
+        : { ...sharpCastPreset.spec, color: active ? spec.color : sharpCastPreset.spec.color, opacity: active ? spec.opacity : sharpCastPreset.spec.opacity };
       engine.setSelectionShadow({ ...next, kind: 'cast', enabled: true }, true);
     } else {
-      const next = active?.kind === 'drop' ? spec : { ...SHADOW_PRESETS[0].spec, color: active ? spec.color : '#0f172a', opacity: active ? spec.opacity : 38 };
+      const next = active?.kind === 'drop'
+        ? spec
+        : { ...softDropPreset.spec, color: active ? spec.color : softDropPreset.spec.color, opacity: active ? spec.opacity : softDropPreset.spec.opacity };
       engine.setSelectionShadow({ ...next, kind: 'drop', enabled: true }, true);
     }
   };
@@ -62,15 +97,19 @@ export function ShadowPanel({ engine, shadow, hasShadowClipboard, compact = fals
     const rMax = Math.max(12, Math.min(rect.width, rect.height) * 0.4);
     const dx = clientX - cx;
     const dy = clientY - cy;
-    const distPx = Math.hypot(dx, dy);
-    const clampedFrac = clamp(distPx / rMax, 0, 1.5);
-    const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
-    const offset = angleDistToShadowOffset(ang, clampedFrac * maxDialDist);
-    if (spec.kind === 'cast') {
-      const skewX = clamp(Math.round(((dx / rMax) * 1.1) * 100) / 100, -1.5, 1.5);
-      const scaleY = clamp(Math.round((0.18 + Math.max(0, dy / rMax) * 0.72) * 100) / 100, 0.1, 1.2);
-      updateShadow({ offsetX: offset.offsetX, offsetY: clamp(Math.round(offset.offsetY * 0.35), -40, 60), skewX, scaleY });
+    if (isCast) {
+      const nx = clamp(dx / rMax, -1.6, 1.6);
+      const ny = clamp(dy / rMax, -1.5, 1.5);
+      const skewX = clamp(Math.round(nx * maxCastSkewDial * 100) / 100, -4, 4);
+      const rawScale = ny * maxCastScaleDial;
+      const scaleY = clamp(Math.round(rawScale * 100) / 100, -2.5, 2.5);
+      // Keep cast shadow feet pinned (leave offsetX/offsetY untouched)
+      updateShadow({ skewX, scaleY });
     } else {
+      const distPx = Math.hypot(dx, dy);
+      const clampedFrac = clamp(distPx / rMax, 0, 1.5);
+      const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
+      const offset = angleDistToShadowOffset(ang, clampedFrac * maxDialDist);
       updateShadow({ offsetX: offset.offsetX, offsetY: offset.offsetY });
     }
   };
@@ -115,7 +154,8 @@ export function ShadowPanel({ engine, shadow, hasShadowClipboard, compact = fals
             active.blur === p.spec.blur &&
             active.offsetX === p.spec.offsetX &&
             active.offsetY === p.spec.offsetY &&
-            active.color === p.spec.color;
+            active.color === p.spec.color &&
+            (p.spec.kind !== 'cast' || (active.scaleY === p.spec.scaleY && active.skewX === p.spec.skewX));
           return (
             <button
               key={p.id}
@@ -168,9 +208,9 @@ export function ShadowPanel({ engine, shadow, hasShadowClipboard, compact = fals
           onPointerCancel={() => {
             draggingRef.current = false;
           }}
-          onDoubleClick={() => updateShadow({ offsetX: 0, offsetY: 0, skewX: 0 })}
+          onDoubleClick={resetDial}
           className="relative w-16 h-16 shrink-0 rounded-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1f222a] cursor-crosshair touch-none select-none shadow-inner"
-          title="Drag to aim shadow · Double-tap to center"
+          title={isCast ? 'Drag to cast forward/back & lean · Double-tap to reset' : 'Drag to aim shadow · Double-tap to center'}
         >
           <svg viewBox="0 0 100 100" className="w-full h-full pointer-events-none">
             <line x1="50" y1="12" x2="50" y2="88" stroke="currentColor" className="text-slate-200 dark:text-slate-700" strokeWidth="1.5" />
@@ -188,13 +228,13 @@ export function ShadowPanel({ engine, shadow, hasShadowClipboard, compact = fals
               <Sun className="w-3 h-3 text-amber-500" />
               <span>{angleDeg}°</span>
             </span>
-            <span className="font-mono-num text-slate-500 dark:text-slate-400">{Math.round(distance)} px</span>
+            <span className="font-mono-num text-slate-500 dark:text-slate-400">{dialRightLabel}</span>
             <button
               type="button"
-              onClick={() => updateShadow({ offsetX: 0, offsetY: 0, skewX: 0 })}
+              onClick={resetDial}
               className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 cursor-pointer"
-              title="Center shadow offset"
-              aria-label="Center shadow offset"
+              title={isCast ? 'Reset cast shadow angle' : 'Center shadow offset'}
+              aria-label={isCast ? 'Reset cast shadow angle' : 'Center shadow offset'}
             >
               <RotateCcw className="w-3 h-3" />
             </button>
@@ -250,55 +290,90 @@ export function ShadowPanel({ engine, shadow, hasShadowClipboard, compact = fals
 
       {/* Precision Sliders + Editable Numeric Inputs */}
       <div className="space-y-1.5">
-        <NumericRow
-          label="Offset X"
-          value={spec.offsetX}
-          min={-200}
-          max={200}
-          unit="px"
-          onChange={(v) => updateShadow({ offsetX: v })}
-        />
-        <NumericRow
-          label="Offset Y"
-          value={spec.offsetY}
-          min={-200}
-          max={200}
-          unit="px"
-          onChange={(v) => updateShadow({ offsetY: v })}
-        />
-        <NumericRow
-          label="Blur"
-          value={spec.blur}
-          min={0}
-          max={80}
-          unit="px"
-          onChange={(v) => updateShadow({ blur: v })}
-        />
-        <NumericRow
-          label="Opacity"
-          value={spec.opacity}
-          min={0}
-          max={100}
-          unit="%"
-          onChange={(v) => updateShadow({ opacity: v })}
-        />
-        {spec.kind === 'cast' && (
+        {isCast ? (
           <>
             <NumericRow
-              label="Squash"
+              label="Lean"
+              value={Math.round(spec.skewX * 100)}
+              min={-400}
+              max={400}
+              unit="%"
+              onChange={(v) => updateShadow({ skewX: v / 100 })}
+            />
+            <NumericRow
+              label="Length"
               value={Math.round(spec.scaleY * 100)}
-              min={10}
-              max={120}
+              min={-250}
+              max={250}
               unit="%"
               onChange={(v) => updateShadow({ scaleY: v / 100 })}
             />
             <NumericRow
-              label="Skew X"
-              value={Math.round(spec.skewX * 100)}
-              min={-150}
-              max={150}
+              label="Blur"
+              value={spec.blur}
+              min={0}
+              max={80}
+              unit="px"
+              onChange={(v) => updateShadow({ blur: v })}
+            />
+            <NumericRow
+              label="Opacity"
+              value={spec.opacity}
+              min={0}
+              max={100}
               unit="%"
-              onChange={(v) => updateShadow({ skewX: v / 100 })}
+              onChange={(v) => updateShadow({ opacity: v })}
+            />
+            <NumericRow
+              label="Shift X"
+              value={spec.offsetX}
+              min={-200}
+              max={200}
+              unit="px"
+              onChange={(v) => updateShadow({ offsetX: v })}
+            />
+            <NumericRow
+              label="Shift Y"
+              value={spec.offsetY}
+              min={-200}
+              max={200}
+              unit="px"
+              onChange={(v) => updateShadow({ offsetY: v })}
+            />
+          </>
+        ) : (
+          <>
+            <NumericRow
+              label="Offset X"
+              value={spec.offsetX}
+              min={-200}
+              max={200}
+              unit="px"
+              onChange={(v) => updateShadow({ offsetX: v })}
+            />
+            <NumericRow
+              label="Offset Y"
+              value={spec.offsetY}
+              min={-200}
+              max={200}
+              unit="px"
+              onChange={(v) => updateShadow({ offsetY: v })}
+            />
+            <NumericRow
+              label="Blur"
+              value={spec.blur}
+              min={0}
+              max={80}
+              unit="px"
+              onChange={(v) => updateShadow({ blur: v })}
+            />
+            <NumericRow
+              label="Opacity"
+              value={spec.opacity}
+              min={0}
+              max={100}
+              unit="%"
+              onChange={(v) => updateShadow({ opacity: v })}
             />
           </>
         )}

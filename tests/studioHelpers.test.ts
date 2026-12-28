@@ -6,6 +6,9 @@ import { computeClampedPopoverBox } from '../src/utils/popoverClamp.ts';
 import {
   SHADOW_PRESETS,
   angleDistToShadowOffset,
+  computeCastShadowBounds,
+  computeConvexHull,
+  computeGroundContactFromHull,
   interpolateShadowSpec,
   normalizeShadowSpec,
   shadowOffsetToAngleDist,
@@ -199,8 +202,8 @@ describe('shadow math and tween interpolation', () => {
     assert.equal(norm.blur, 0);
     assert.equal(norm.offsetX, 200);
     assert.equal(norm.offsetY, -200);
-    assert.equal(norm.scaleY, 1.2);
-    assert.equal(norm.skewX, -1.5);
+    assert.equal(norm.scaleY, 2.5);
+    assert.equal(norm.skewX, -4);
   });
 
   it('interpolates shadow specs smoothly for object tweening', () => {
@@ -222,14 +225,47 @@ describe('shadow math and tween interpolation', () => {
     assert.equal(fadeOut.opacity, 45);
   });
 
-  it('ships valid normalized shadow presets including drop and cast modes', () => {
-    assert.ok(SHADOW_PRESETS.length >= 4);
+  it('ships valid normalized shadow presets including a pinned Sharp Cast preset', () => {
+    assert.ok(SHADOW_PRESETS.length >= 5);
     assert.ok(SHADOW_PRESETS.some((p) => p.spec.kind === 'drop'));
     assert.ok(SHADOW_PRESETS.some((p) => p.spec.kind === 'cast'));
+    const sharpCast = SHADOW_PRESETS.find((p) => p.id === 'sharp-cast');
+    assert.ok(sharpCast, 'Sharp Cast preset should exist');
+    assert.equal(sharpCast.spec.kind, 'cast');
+    assert.equal(sharpCast.spec.blur, 0);
+    assert.equal(sharpCast.spec.offsetX, 0);
+    assert.equal(sharpCast.spec.offsetY, 0);
     for (const p of SHADOW_PRESETS) {
       const n = normalizeShadowSpec(p.spec);
       assert.deepEqual(n, p.spec, `Preset ${p.id} should already be normalized`);
     }
+  });
+
+  it('anchors cast shadows to exact rotated visible hull pixels without padding gaps', () => {
+    // 16-point circle of radius 40 (even inside a huge padded bitmap, hull ignores empty margin)
+    const circlePts = Array.from({ length: 16 }, (_, i) => {
+      const a = (i / 16) * Math.PI * 2;
+      return { x: Math.cos(a) * 40, y: Math.sin(a) * 40 };
+    });
+    circlePts.push({ x: 0, y: 0 }, { x: 10, y: -5 }); // interior points removed by hull
+    const hull = computeConvexHull(circlePts);
+    assert.equal(hull.length, 16);
+
+    const rot45 = computeGroundContactFromHull(hull, 200, 150, 1, 1, Math.PI / 4);
+    assert.ok(Math.abs(rot45.bottomY - 190) < 1.5, `Expected circle bottom ~190, got ${rot45.bottomY}`);
+    assert.ok(Math.abs(rot45.contactX - 200) < 1.5, `Expected circle contactX ~200, got ${rot45.contactX}`);
+
+    // Forward cast shadow leans right and stays pinned at bottomY
+    const fwd = computeCastShadowBounds(hull, 200, 150, 1, 1, 0, rot45.contactX, rot45.bottomY, 0, 0, 1.0, 0.5);
+    assert.ok(Math.abs(fwd.y0 - rot45.bottomY) < 1.5);
+    assert.ok(fwd.y1 > rot45.bottomY + 35);
+    assert.ok(fwd.x1 > 240);
+
+    // Backward cast shadow (negative scaleY) projects upward behind the object
+    const back = computeCastShadowBounds(hull, 200, 150, 1, 1, 0, rot45.contactX, rot45.bottomY, 0, 0, -0.5, -0.5);
+    assert.ok(Math.abs(back.y1 - rot45.bottomY) < 1.5);
+    assert.ok(back.y0 < rot45.bottomY - 35);
+    assert.ok(back.x0 < 160);
   });
 });
 

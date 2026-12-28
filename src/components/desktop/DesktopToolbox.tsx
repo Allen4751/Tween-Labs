@@ -70,7 +70,7 @@ export const DesktopToolbox: React.FC<DesktopToolboxProps> = ({ engine, snap, wi
   return (
     <aside
       aria-label="Toolbox"
-      style={{ width: widthPx }}
+      style={{ width: `min(42vw, ${widthPx}px)` }}
       className="shrink-0 h-full flex flex-col items-center py-1 bg-slate-100 dark:bg-[#1a1c22] border-r border-slate-300 dark:border-white/10 select-none z-10 overflow-y-auto no-scrollbar"
     >
       <div

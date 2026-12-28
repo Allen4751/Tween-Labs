@@ -1,5 +1,6 @@
 import type {
   AudioTrackClip,
+  BgFitMode,
   BrushId,
   BSplineNode,
   CameraKey,
@@ -111,6 +112,12 @@ import {
   shrinkAudioBlob,
 } from './mediaAndExport';
 import { NIGHT_ROOM_BG } from './nightRoomAsset';
+import {
+  type BackgroundTemplateId,
+  computeImageFitRect,
+  drawBackgroundTemplate,
+  loadImageElement,
+} from './backgroundTemplates';
 import {
   EASE_MAP,
   FX_DEF,
@@ -893,6 +900,10 @@ export class StudioEngine {
     if (this.onionScratchC) {
       disposeCanvas(this.onionScratchC);
       this.onionScratchC = null;
+    }
+    if (this.onionProbeC) {
+      disposeCanvas(this.onionProbeC);
+      this.onionProbeC = null;
     }
   }
 
@@ -3888,6 +3899,7 @@ export class StudioEngine {
           shape: cloneShapeSpec(s.shape),
           textSpec: s.textSpec ? Object.assign({}, s.textSpec) : null,
           outline: s.outline ? Object.assign({}, s.outline) : null,
+          shadow: s.shadow ? cloneShadowSpec(s.shadow) : null,
           kids: s.kids ? s.kids.map(cloneNode) : null,
         } as FloatingSelection);
         // Reset source object to its original position so dragging to another frame performs a clean copy-drop
@@ -3902,9 +3914,22 @@ export class StudioEngine {
         this.dropFrameSwitched = false;
 
         if (targetIdx !== originIdx) {
-          this.commitFloat();
           const targetFrame = this.frames[targetIdx];
           const targetLi = clamp(origLayerIdx, 0, Math.max(0, targetFrame.layers.length - 1));
+          const targetMeta = targetFrame.meta[targetLi];
+          if (targetMeta?.locked) {
+            this.render();
+            this.emit();
+            this.toast(`Layer on Frame ${targetIdx + 1} is locked`);
+            return;
+          }
+          if (targetMeta && !targetMeta.visible) {
+            this.render();
+            this.emit();
+            this.toast(`Layer on Frame ${targetIdx + 1} is hidden`);
+            return;
+          }
+          this.commitFloat();
           const targetL = targetFrame.layers[targetLi];
           const preTargetObjs = snapObjs(targetL);
           this.fi = targetIdx;
@@ -4637,6 +4662,7 @@ export class StudioEngine {
         bg.translate(-o.cx, -o.cy);
         bg.drawImage(this.eraserMaskC, 0, 0);
         bg.restore();
+        clearNodeShadowCache(o);
       }
     }
     L._d = 1;
@@ -5151,11 +5177,7 @@ export class StudioEngine {
       this.setTool('sel', { preserveColor: true });
     } else {
       const resumeTool = this.lastDrawTool || 'pen';
-      const resumeColor = this.lastDrawColor || '#000000';
       this.setTool(resumeTool, { preserveColor: true });
-      this.color = resumeColor;
-      this.emit();
-      this.drawUI();
     }
   }
 
@@ -5243,7 +5265,12 @@ export class StudioEngine {
         if (changed) {
           const g = makeGroupNode(s.kids, !!s.temp, this.W, this.H);
           s.bmp = g.bmp;
+          s.w = g.w;
+          s.h = g.h;
+          s.bx = g.bx;
+          s.by = g.by;
           s._outCache = null;
+          clearNodeShadowCache(s);
           this.floatDirty = true;
           this.render();
           this.dirty();
@@ -5550,10 +5577,16 @@ export class StudioEngine {
       });
       const g = makeGroupNode(s.kids, !!s.temp, this.W, this.H);
       s.bmp = g.bmp;
+      s.w = g.w;
+      s.h = g.h;
+      s.bx = g.bx;
+      s.by = g.by;
       s._outCache = null;
+      clearNodeShadowCache(s);
     } else {
       s.bmp = recolorCanvas(s.bmp, norm);
       s._outCache = null;
+      clearNodeShadowCache(s);
     }
     this.floatDirty = true;
     this.render();
@@ -5902,6 +5935,8 @@ export class StudioEngine {
     if (!s || !s.kids || !s.temp) return;
     s.temp = false;
     s.objectName = 'Group';
+    this.floatDirty = true;
+    this.dirty();
     this.emit();
     this.toast('Objects grouped');
   }
@@ -5910,12 +5945,17 @@ export class StudioEngine {
     const s = this.floatSel;
     if (!s || !s.kids || !s.kids.length) return;
     const L = s.frame.layers[s.li];
-    const b = snapObjs(L);
+    const b =
+      this.lastObjSnapshot && this.lastObjSnapshot.c === L
+        ? this.lastObjSnapshot.objs
+        : snapObjs(L);
+    this.lastObjSnapshot = null;
     const a = objsOf(L);
     const items = s.kids.map((k) => composeChild(s, k));
     a.splice(s.zi == null ? a.length : Math.min(s.zi, a.length), 0, ...items);
     L._d = 1;
     this.floatSel = null;
+    this.floatDirty = false;
     this.pushUndo({ kind: 'objs', f: this.frames.indexOf(s.frame), l: s.li, b, a: snapObjs(L) });
     this.render();
     this.dirty();
@@ -5925,9 +5965,22 @@ export class StudioEngine {
 
   duplicateSelection(): void {
     if (!this.floatSel) return;
-    this.copySelection();
+    const f = this.curF();
+    const m = f?.meta[this.li];
+    if (m?.locked) {
+      this.toast('Layer is locked');
+      return;
+    }
+    if (m && !m.visible) {
+      this.toast('Layer is hidden');
+      return;
+    }
+    const prevClip = this.selClip;
+    this.copySelection(true);
     this.commitFloat();
     this.pasteSelection();
+    this.selClip = prevClip;
+    this.emit();
   }
 
   reorderSelection(dir: 'front' | 'forward' | 'backward' | 'back'): void {
@@ -5953,8 +6006,9 @@ export class StudioEngine {
     this.promoteFloatToObjectLayer(s);
     const c = Math.cos(s.rot || 0);
     const sn = Math.sin(s.rot || 0);
-    const hw = (s.w * Math.abs(s.sx)) / 2;
-    const hh = (s.h * Math.abs(s.sy)) / 2;
+    const pad = this.floatPad(s);
+    const hw = ((s.w + pad * 2) * Math.abs(s.sx)) / 2;
+    const hh = ((s.h + pad * 2) * Math.abs(s.sy)) / 2;
     const rx = Math.abs(hw * c) + Math.abs(hh * sn);
     const ry = Math.abs(hw * sn) + Math.abs(hh * c);
     if (mode === 'left') s.cx = rx;
@@ -5988,7 +6042,16 @@ export class StudioEngine {
   }
 
   cutSelection(): void {
-    if (!this.floatSel) return;
+    const s = this.floatSel;
+    if (!s) return;
+    if (s.locked) {
+      this.toast('Object is locked');
+      return;
+    }
+    if (s.frame.meta[s.li]?.locked) {
+      this.toast('Layer is locked');
+      return;
+    }
     this.copySelection(true);
     this.deleteSelection();
     this.toast('Cut');
@@ -5996,6 +6059,16 @@ export class StudioEngine {
 
   pasteSelection(): void {
     if (!this.selClip) return;
+    const f = this.curF();
+    const m = f?.meta[this.li];
+    if (m?.locked) {
+      this.toast('Layer is locked');
+      return;
+    }
+    if (m && !m.visible) {
+      this.toast('Layer is hidden');
+      return;
+    }
     if (this.floatSel) this.commitFloat();
     const o = this.selClip;
     const L = this.curL();
@@ -6022,9 +6095,18 @@ export class StudioEngine {
   }
 
   deleteSelection(): void {
-    if (!this.floatSel) return;
     const s = this.floatSel;
+    if (!s) return;
+    if (s.locked) {
+      this.toast('Object is locked');
+      return;
+    }
+    if (s.frame.meta[s.li]?.locked) {
+      this.toast('Layer is locked');
+      return;
+    }
     this.floatSel = null;
+    this.floatDirty = false;
     if (!s.rasterLift) {
       if (this.lastObjSnapshot && this.lastObjSnapshot.c === s.frame.layers[s.li]) {
         this.commitObjUndo();
@@ -9411,6 +9493,9 @@ export class StudioEngine {
     } catch (e) {
       this.toast((e as Error).message || 'Video import failed');
     } finally {
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
       URL.revokeObjectURL(url);
     }
   }
@@ -10050,6 +10135,15 @@ export class StudioEngine {
 
   private clearAudioStateOnly(): void {
     this.stopAllAudio();
+    if (this.audEl) {
+      try {
+        this.audEl.pause();
+        this.audEl.removeAttribute('src');
+        this.audEl.load();
+      } catch {
+        // ignore
+      }
+    }
     if (this.audUrl) URL.revokeObjectURL(this.audUrl);
     this.audUrl = '';
     this.audEl = null;
@@ -10061,9 +10155,23 @@ export class StudioEngine {
     this.audEnvelope = null;
     this.audMuted = false;
     this.extraTracks.forEach((t) => {
+      if (t.el && typeof t.el.pause === 'function') {
+        try {
+          t.el.pause();
+          t.el.removeAttribute('src');
+          t.el.load();
+        } catch {
+          // ignore
+        }
+      }
       if (t.url) URL.revokeObjectURL(t.url);
     });
     this.extraTracks = [];
+    if (this.scrubAudioCtx) {
+      const ctx = this.scrubAudioCtx;
+      this.scrubAudioCtx = null;
+      if (ctx.state !== 'closed') ctx.close().catch(() => {});
+    }
     this.invalidateWaveCache();
   }
 
@@ -10099,10 +10207,108 @@ export class StudioEngine {
     this.toast(`Created "${name}"`);
   }
 
+  async createConfiguredProject(opts: {
+    name: string;
+    width: number;
+    height: number;
+    fps: number;
+    paperBg: PaperBgMode;
+    bgTemplateId?: BackgroundTemplateId;
+    bgImageDataUrl?: string | null;
+    bgFit?: BgFitMode;
+    lockBackground?: boolean;
+  }): Promise<void> {
+    const nw = clamp(Math.round(opts.width) || 960, 160, 3840);
+    const nh = clamp(Math.round(opts.height) || 540, 160, 2160);
+    const nfps = clamp(Math.round(opts.fps) || 12, 1, 60);
+    const name = (opts.name || '').trim() || 'Untitled';
+    const hasCustomImg = !!opts.bgImageDataUrl;
+    const tplId: BackgroundTemplateId = opts.bgTemplateId || 'none';
+    const hasTemplate = !hasCustomImg && tplId !== 'none';
+    const hasBgArt = hasCustomImg || hasTemplate;
+
+    let loadedImg: HTMLImageElement | null = null;
+    if (hasCustomImg && opts.bgImageDataUrl) {
+      loadedImg = await loadImageElement(opts.bgImageDataUrl);
+    } else if (tplId === 'night-room') {
+      loadedImg = await loadImageElement(NIGHT_ROOM_BG);
+    }
+
+    clearLinkedDiskFile();
+    this.stop();
+    this.clearAudioStateOnly();
+    this.resetTransientState();
+    this.clearHistory();
+    this.frames.forEach((f) => disposeFrame(f));
+    this.releaseScratchCanvases();
+    releaseCharScratch();
+
+    this.W = nw;
+    this.H = nh;
+    this.fps = nfps;
+    this.paperBg = opts.paperBg;
+    if (opts.paperBg !== 'checker') this.lastNonCheckerBg = opts.paperBg;
+    this.projId = makeUniqueProjId();
+    this.projName = name;
+    this.thumbFrameIdx = 0;
+    this.frameGroups = [];
+
+    const bgLayer = makeCanvas(nw, nh);
+    if (hasBgArt) {
+      const g = bgLayer.getContext('2d')!;
+      if (hasCustomImg && loadedImg) {
+        const rect = computeImageFitRect(
+          loadedImg.naturalWidth || loadedImg.width,
+          loadedImg.naturalHeight || loadedImg.height,
+          nw,
+          nh,
+          opts.bgFit || 'cover',
+        );
+        g.drawImage(loadedImg, rect.x, rect.y, rect.w, rect.h);
+      } else {
+        drawBackgroundTemplate(g, tplId, nw, nh, loadedImg);
+      }
+      bgLayer._d = 1;
+      bgLayer._blank = false;
+    }
+
+    const artLayer = makeCanvas(nw, nh);
+    this.frames = [
+      {
+        layers: [bgLayer, artLayer],
+        meta: [
+          {
+            name: 'Background',
+            visible: true,
+            opacity: 1,
+            locked: hasBgArt ? opts.lockBackground !== false : false,
+          },
+          { name: 'Layer 1', visible: true, opacity: 1 },
+        ],
+        hold: 1,
+        fx: null,
+      },
+    ];
+    this.fi = 0;
+    this.li = 1;
+    this.resizeCanvasStack();
+    this.fitZoom();
+    this.render();
+    this.dirty();
+    this.emit();
+    await this.saveNow();
+    this.toast(`Created "${name}" (${nw}×${nh})`);
+  }
+
   renameProject(name: string): void {
     this.projName = name.trim() || 'Untitled';
     this.dirty();
     this.emit();
+  }
+
+  async listSavedProjectsReadOnly(): Promise<ProjectMeta[]> {
+    const list = await IDB.list<ProjectMeta>('meta:');
+    return list.sort((a, b) => (b.updated || 0) - (a.updated || 0));
   }
 
   async listProjects(): Promise<ProjectMeta[]> {
@@ -10126,12 +10332,12 @@ export class StudioEngine {
     this.toast(`Duplicated "${d.name}"`);
   }
 
-  async deleteProject(id: string): Promise<void> {
+  async deleteProject(id: string, reloadIfActive = true): Promise<void> {
     await IDB.delK('proj:' + id);
     await IDB.delK('meta:' + id);
     await IDB.delK('aud:' + id);
     await IDB.delK('multiAud:' + id);
-    if (id === this.projId) {
+    if (reloadIfActive && id === this.projId) {
       const list = await IDB.list<ProjectMeta>('meta:');
       if (list.length) await this.loadProj(list[0].id);
       else this.newProject('Untitled');
@@ -10261,6 +10467,11 @@ export class StudioEngine {
     if (e.key === 'Delete' && this.bsplineNodes.length > 0) {
       e.preventDefault();
       this.deleteSelectedBSplineNode();
+      return;
+    }
+    if (e.key === 'Delete' && this.curveAnchors.length > 0 && !this.floatSel) {
+      e.preventDefault();
+      this.undoLastCurveAnchor();
       return;
     }
     if ((e.key === 'Delete' || e.key === 'Backspace') && this.floatSel) {
@@ -10665,6 +10876,7 @@ export class StudioEngine {
       const dw = tr.c.width * scale;
       const dh = tr.c.height * scale;
       L.getContext('2d')!.drawImage(tr.c, this.W / 2 - dw / 2, this.H / 2 - dh / 2, dw, dh);
+      disposeCanvas(tr.c);
       L._d = 1;
       this.render();
       this.dirty();
@@ -10752,6 +10964,7 @@ export class StudioEngine {
         d: L.getContext('2d')!.getImageData(0, 0, this.W, this.H),
       });
       L.getContext('2d')!.drawImage(bmp, cx - bmp.width / 2, cy - bmp.height / 2);
+      disposeCanvas(bmp);
       L._d = 1;
       this.render();
       this.dirty();

@@ -473,7 +473,8 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     if (!cv || trackW <= 0) return;
 
     const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
-    const pw = Math.max(1, Math.round(trackW * dpr));
+    const MAX_WAVE_CANVAS_W = 8192;
+    const pw = Math.max(1, Math.min(MAX_WAVE_CANVAS_W, Math.round(trackW * dpr)));
     const ph = Math.max(1, Math.round(WAVE_ROW_HEIGHT * dpr));
     if (cv.width !== pw || cv.height !== ph) {
       cv.width = pw;
@@ -483,7 +484,7 @@ export const TimelineDock: React.FC<TimelineDockProps> = ({
     const g = cv.getContext('2d');
     if (!g) return;
     g.save();
-    g.scale(dpr, dpr);
+    g.scale(pw / trackW, dpr);
     g.clearRect(0, 0, trackW, WAVE_ROW_HEIGHT);
 
     const hasAnyAudio = snap.hasAudio || snap.extraTracks.length > 0;

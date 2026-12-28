@@ -95,11 +95,12 @@ const ModalShell: React.FC<{ title: string; onClose: () => void; widthClass?: st
   );
 };
 
-export const ProjectsModal: React.FC<{ engine: StudioEngine; snap: EngineSnapshot; onClose: () => void }> = ({
-  engine,
-  snap,
-  onClose,
-}) => {
+export const ProjectsModal: React.FC<{
+  engine: StudioEngine;
+  snap: EngineSnapshot;
+  onClose: () => void;
+  onOpenStartScreen?: () => void;
+}> = ({ engine, snap, onClose, onOpenStartScreen }) => {
   const [list, setList] = useState<ProjectMeta[]>([]);
   const [armedDel, setArmedDel] = useState<string | null>(null);
   const projectFileRef = useRef<HTMLInputElement>(null);
@@ -164,10 +165,26 @@ export const ProjectsModal: React.FC<{ engine: StudioEngine; snap: EngineSnapsho
             Auto-saved offline in browser · Press <strong className="font-mono-num">Ctrl+S</strong> anytime to download a <strong className="font-mono-num">.tween.json</strong> file
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
+            {onOpenStartScreen && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenStartScreen();
+                }}
+                className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
+              >
+                <span>New Project Setup…</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handleOpenProjectFile()}
-              className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"
+              className={`inline-flex items-center gap-1 h-8 px-3 rounded-lg font-semibold cursor-pointer ${
+                onOpenStartScreen
+                  ? 'border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#2a2e38]'
+                  : 'bg-[#e8472f] hover:bg-[#d13b24] text-white'
+              }`}
             >
               <FolderOpen className="w-3.5 h-3.5" />
               <span>Open Project File…</span>

@@ -31,6 +31,8 @@ export type LayerBlendMode = 'source-over' | 'multiply' | 'screen' | 'overlay' |
 
 export type PaperBgMode = 'white' | 'cream' | 'slate' | 'checker';
 
+export type BgFitMode = 'cover' | 'contain' | 'stretch';
+
 export type GridMode = 'off' | 'grid' | 'thirds';
 
 export type WaveformStyle = 'bars' | 'line' | 'mirrored';
@@ -128,7 +130,7 @@ export interface SceneNode {
   shadow?: ObjectShadowSpec | null;
   locked?: boolean;
   _outCache?: { key: string; bmp: HTMLCanvasElement } | null;
-  _shadowCache?: { key: string; bmp: HTMLCanvasElement } | null;
+  _shadowCache?: { key: string; bmp: HTMLCanvasElement; src?: HTMLCanvasElement; pad?: number } | null;
   kids?: SceneNode[] | null;
   bx?: number;
   by?: number;
@@ -248,7 +250,7 @@ export interface FloatingSelection {
   shadow?: ObjectShadowSpec | null;
   locked?: boolean;
   _outCache?: { key: string; bmp: HTMLCanvasElement } | null;
-  _shadowCache?: { key: string; bmp: HTMLCanvasElement } | null;
+  _shadowCache?: { key: string; bmp: HTMLCanvasElement; src?: HTMLCanvasElement; pad?: number } | null;
   kids?: SceneNode[] | null;
   bx?: number;
   by?: number;

@@ -117,8 +117,8 @@ export const DesktopColorDock: React.FC<DesktopColorDockProps> = ({ engine, snap
   return (
     <aside
       aria-label="Color palette dock"
-      style={{ width: widthPx }}
-      className="shrink-0 h-full flex flex-col items-center bg-slate-100 dark:bg-[#1a1c22] border-l border-slate-300 dark:border-white/10 select-none z-10"
+      style={{ width: `min(38vw, ${widthPx}px)` }}
+      className="shrink-0 h-full flex flex-col items-center bg-slate-100 dark:bg-[#1a1c22] border-l border-slate-300 dark:border-white/10 select-none z-10 overflow-hidden"
     >
       {/* Top: Open Color Studio */}
       <button
@@ -170,8 +170,11 @@ export const DesktopColorDock: React.FC<DesktopColorDockProps> = ({ engine, snap
 
       {/* Scrollable swatches column / adaptive grid */}
       <div
-        className="flex-1 min-h-0 w-full overflow-y-auto no-scrollbar grid gap-[2px] py-1 px-1 place-items-center content-start"
-        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+        className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden no-scrollbar grid gap-[2px] py-1 px-1 place-items-center content-start"
+        style={{
+          gridTemplateColumns:
+            cols <= 1 ? 'minmax(0, 1fr)' : `repeat(auto-fill, minmax(22px, 1fr))`,
+        }}
         title="Left-click: fill / brush · Right-click: outline"
       >
         {swatches.map((hex) => {
