@@ -5,6 +5,7 @@ import {
   Download,
   FilePlus2,
   FolderOpen,
+  GripHorizontal,
   HelpCircle,
   ImagePlus,
   Keyboard,
@@ -24,11 +25,13 @@ import {
   Trash2,
   Undo2,
   Video,
+  X,
 } from 'lucide-react';
 import type { EngineSnapshot, ThemeMode } from '../types/studio';
 import type { StudioEngine } from '../engine/studioEngine';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ViewportPopover } from './ViewportPopover';
+import { useDraggablePanel } from '../hooks/useDraggablePanel';
 
 interface TopBarProps {
   engine: StudioEngine;
@@ -73,6 +76,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [moreOpen, setMoreOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [newName, setNewName] = useState('Untitled');
+  const newModalDrag = useDraggablePanel();
 
   const exportRef = useRef<HTMLDivElement>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
@@ -144,12 +148,13 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   useEffect(() => {
     if (!newOpen) return;
+    newModalDrag.resetPosition();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setNewOpen(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [newOpen]);
+  }, [newOpen, newModalDrag.resetPosition]);
 
   const baseStatus =
     snap.saveStatus === 'saved'
@@ -833,11 +838,29 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={() => setNewOpen(false)}
           >
             <div
+              ref={newModalDrag.panelRef}
+              style={newModalDrag.panelStyle}
               data-wheel-body="true"
-              className="w-full max-w-xs max-h-[90dvh] overflow-y-auto studio-scroll rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl"
+              className="w-full max-w-xs max-h-[90dvh] overflow-y-auto studio-scroll rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl will-change-transform"
               onClick={(e) => e.stopPropagation()}
             >
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-2">New Project</h3>
+              <div
+                {...newModalDrag.dragHandleProps}
+                className="flex items-center justify-between gap-2 mb-3 -mx-1 px-1 pb-2 border-b border-slate-200 dark:border-slate-800 cursor-grab active:cursor-grabbing select-none touch-none"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <GripHorizontal className="w-4 h-4 text-slate-400 shrink-0" />
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">New Project</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNewOpen(false)}
+                  aria-label="Close"
+                  className="p-1 rounded-md hover:bg-slate-100 dark:hover:bg-[#2a2e38] text-slate-500 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
               <input
                 autoFocus
                 value={newName}

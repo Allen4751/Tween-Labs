@@ -139,7 +139,7 @@ export const DesktopPageBar: React.FC<DesktopPageBarProps> = ({
             onClick={() => engine.selectFrame(0)}
             title="First frame"
             aria-label="First frame"
-            className={navBtn}
+            className={`hidden sm:inline-flex ${navBtn.replace('inline-flex', '')}`}
           >
             <SkipBack className="w-3 h-3" />
           </button>
@@ -154,7 +154,7 @@ export const DesktopPageBar: React.FC<DesktopPageBarProps> = ({
             <ChevronLeft className="w-3.5 h-3.5" />
           </button>
 
-          <div className="inline-flex items-center gap-1 px-1 text-[11px] font-mono-num text-slate-700 dark:text-slate-200">
+          <div className="inline-flex items-center gap-0.5 sm:gap-1 px-0.5 sm:px-1 text-[11px] font-mono-num text-slate-700 dark:text-slate-200">
             <input
               type="text"
               inputMode="numeric"
@@ -175,9 +175,13 @@ export const DesktopPageBar: React.FC<DesktopPageBarProps> = ({
                 }
               }}
               aria-label="Current frame number"
-              className="w-[30px] h-[20px] text-center rounded-sm bg-white dark:bg-[#141519] border border-slate-300 dark:border-white/15 outline-none focus:border-[#e8472f] text-[11px]"
+              className="w-[26px] sm:w-[30px] h-[20px] text-center rounded-sm bg-white dark:bg-[#141519] border border-slate-300 dark:border-white/15 outline-none focus:border-[#e8472f] text-[11px]"
             />
-            <span className="opacity-65">of {snap.frameCount}</span>
+            <span className="opacity-65 whitespace-nowrap">
+              <span className="hidden sm:inline">of </span>
+              <span className="sm:hidden">/</span>
+              {snap.frameCount}
+            </span>
           </div>
 
           <button
@@ -196,7 +200,7 @@ export const DesktopPageBar: React.FC<DesktopPageBarProps> = ({
             onClick={() => engine.selectFrame(Math.max(0, snap.frameCount - 1))}
             title="Last frame"
             aria-label="Last frame"
-            className={navBtn}
+            className={`hidden sm:inline-flex ${navBtn.replace('inline-flex', '')}`}
           >
             <SkipForward className="w-3 h-3" />
           </button>
@@ -334,11 +338,11 @@ export const DesktopPageBar: React.FC<DesktopPageBarProps> = ({
       </div>
 
       {/* Slim Bottom Status Bar */}
-      <div className="h-[22px] px-2 flex items-center justify-between gap-3 bg-slate-50 dark:bg-[#141519] border-t border-slate-300 dark:border-white/10 text-[10.5px] text-slate-600 dark:text-slate-400 overflow-hidden">
+      <div className="h-[22px] px-2 flex items-center justify-between gap-2 sm:gap-3 bg-slate-50 dark:bg-[#141519] border-t border-slate-300 dark:border-white/10 text-[10.5px] text-slate-600 dark:text-slate-400 overflow-hidden">
         <span className="truncate min-w-0">{hint}</span>
 
-        <div className="flex items-center gap-3 shrink-0 font-mono-num">
-          <span ref={cursorSpanRef} className="w-[78px] text-right whitespace-nowrap text-slate-700 dark:text-slate-300">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0 font-mono-num">
+          <span ref={cursorSpanRef} className="w-[68px] sm:w-[78px] text-right whitespace-nowrap text-slate-700 dark:text-slate-300">
             — , — px
           </span>
 

@@ -417,6 +417,10 @@ export default function App() {
 
   const isDesktop = uiMode === 'desktop';
 
+  const scheduleFitZoom = () => {
+    requestAnimationFrame(() => requestAnimationFrame(() => engine.fitZoom()));
+  };
+
   const handleStartCreate = async (config: StartProjectConfig) => {
     handleSetUiMode(config.uiMode);
     await engine.createConfiguredProject({
@@ -432,23 +436,24 @@ export default function App() {
     });
     setHasEnteredWorkspace(true);
     setShowStartScreen(false);
-    requestAnimationFrame(() => engine.fitZoom());
+    scheduleFitZoom();
   };
 
-  const handleStartOpenSaved = async (id: string) => {
+  const handleStartOpenSaved = async (id: string): Promise<boolean> => {
     const ok = await engine.loadProj(id);
     if (ok) {
       setHasEnteredWorkspace(true);
       setShowStartScreen(false);
-      requestAnimationFrame(() => engine.fitZoom());
+      scheduleFitZoom();
     }
+    return ok;
   };
 
   const handleStartOpenFile = async (file: File) => {
     await engine.importProjectJson(file);
     setHasEnteredWorkspace(true);
     setShowStartScreen(false);
-    requestAnimationFrame(() => engine.fitZoom());
+    scheduleFitZoom();
   };
 
   const handleStartDeleteSaved = async (id: string) => {
@@ -459,19 +464,26 @@ export default function App() {
 
   if (showStartScreen) {
     return (
-      <StartScreen
-        theme={theme}
-        defaultUiMode={uiMode}
-        savedProjects={savedProjects}
-        loadingProjects={loadingProjects}
-        canReturnToStudio={hasEnteredWorkspace}
-        onReturnToStudio={() => setShowStartScreen(false)}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onCreateProject={handleStartCreate}
-        onOpenProject={handleStartOpenSaved}
-        onOpenProjectFile={handleStartOpenFile}
-        onDeleteProject={handleStartDeleteSaved}
-      />
+      <>
+        <StartScreen
+          theme={theme}
+          defaultUiMode={uiMode}
+          savedProjects={savedProjects}
+          loadingProjects={loadingProjects}
+          canReturnToStudio={hasEnteredWorkspace}
+          onReturnToStudio={() => setShowStartScreen(false)}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onCreateProject={handleStartCreate}
+          onOpenProject={handleStartOpenSaved}
+          onOpenProjectFile={handleStartOpenFile}
+          onDeleteProject={handleStartDeleteSaved}
+        />
+        {toastMsg && (
+          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-900/95 dark:bg-white/95 text-white dark:text-slate-900 text-xs font-semibold shadow-xl pointer-events-none max-w-[calc(100vw-2rem)] text-center">
+            {toastMsg}
+          </div>
+        )}
+      </>
     );
   }
 
@@ -480,7 +492,7 @@ export default function App() {
       ref={rootRef}
       data-inspector={inspectorOpen ? 'open' : 'closed'}
       data-ui-mode={uiMode}
-      className="group/app h-[100dvh] w-screen flex flex-col bg-slate-50 dark:bg-[#141519] text-slate-900 dark:text-slate-100 overflow-hidden"
+      className="group/app h-[100dvh] w-full flex flex-col bg-slate-50 dark:bg-[#141519] text-slate-900 dark:text-slate-100 overflow-hidden"
     >
       {isDesktop ? (
         <div className="shrink-0 flex flex-col">
@@ -679,17 +691,18 @@ export default function App() {
 
         {/* Classic Mode Reopen Controls when Inspector is closed */}
         {!inspectorOpen && uiMode === 'classic' && (
-          <div className="flex absolute right-2 bottom-2.5 z-20 items-center gap-1.5">
+          <div className="flex absolute right-2 bottom-2.5 z-20 items-center gap-1 sm:gap-1.5">
             {snap.hasSelection && (
               <button
                 type="button"
                 onClick={() => openInspectorTab('properties')}
                 title="Open Object Properties"
                 aria-label="Open Object Properties"
-                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-xl bg-white/95 dark:bg-[#1c1e24]/95 border border-[#e8472f]/40 shadow-md backdrop-blur-md text-xs font-semibold text-[#e8472f] cursor-pointer hover:bg-[#e8472f]/10 transition"
+                className="inline-flex items-center justify-center gap-1 sm:gap-1.5 h-8 px-2 sm:px-3 rounded-xl bg-white/95 dark:bg-[#1c1e24]/95 border border-[#e8472f]/40 shadow-md backdrop-blur-md text-[11px] sm:text-xs font-semibold text-[#e8472f] cursor-pointer hover:bg-[#e8472f]/10 transition"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                <span>Properties</span>
+                <span className="hidden min-[380px]:inline">Props</span>
+                <span className="hidden sm:inline -ml-1">erties</span>
               </button>
             )}
             <button
@@ -697,10 +710,10 @@ export default function App() {
               onClick={() => openInspectorTab('layers')}
               title="Open Layers"
               aria-label="Open Layers"
-              className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-xl bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-slate-700/80 shadow-md backdrop-blur-md text-xs font-semibold cursor-pointer hover:border-slate-300 dark:hover:border-slate-600 transition"
+              className="inline-flex items-center justify-center gap-1 sm:gap-1.5 h-8 px-2 sm:px-3 rounded-xl bg-white/95 dark:bg-[#1c1e24]/95 border border-slate-200 dark:border-slate-700/80 shadow-md backdrop-blur-md text-[11px] sm:text-xs font-semibold cursor-pointer hover:border-slate-300 dark:hover:border-slate-600 transition"
             >
               <Layers className="w-3.5 h-3.5 text-[#e8472f] shrink-0" />
-              <span>Layers</span>
+              <span className="hidden min-[380px]:inline">Layers</span>
             </button>
           </div>
         )}

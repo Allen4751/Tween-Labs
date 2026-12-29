@@ -1,21 +1,24 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, Download, ExternalLink, MoreVertical, Share, Smartphone, X } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, GripHorizontal, MoreVertical, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useDraggablePanel } from '../hooks/useDraggablePanel';
 
 export const PWAInstallButton: React.FC<{ compactMobile?: boolean }> = ({ compactMobile = false }) => {
   const { isInstallable, isInstalled, isIOS, isAndroid, isInIframe, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const modalDrag = useDraggablePanel();
 
   useEffect(() => {
     if (!showGuide) return;
+    modalDrag.resetPosition();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setShowGuide(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [showGuide]);
+  }, [showGuide, modalDrag.resetPosition]);
 
   if (isInstalled) return null;
 
@@ -63,14 +66,22 @@ export const PWAInstallButton: React.FC<{ compactMobile?: boolean }> = ({ compac
             onClick={() => setShowGuide(false)}
           >
             <div
+              ref={modalDrag.panelRef}
+              style={modalDrag.panelStyle}
               data-wheel-body="true"
-              className="w-full max-w-sm max-h-[90dvh] overflow-y-auto studio-scroll rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl space-y-3"
+              className="w-full max-w-sm max-h-[90dvh] overflow-y-auto studio-scroll rounded-2xl bg-white dark:bg-[#1c1e24] border border-slate-200 dark:border-slate-700 p-4 shadow-2xl space-y-3 will-change-transform"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {isIOS ? 'Install Offline on iPhone / iPad' : 'Install Tween Studio Offline'}
-                </h3>
+              <div
+                {...modalDrag.dragHandleProps}
+                className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800 cursor-grab active:cursor-grabbing select-none touch-none"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <GripHorizontal className="w-4 h-4 text-slate-400 shrink-0" />
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    {isIOS ? 'Install Offline on iPhone / iPad' : 'Install Tween Studio Offline'}
+                  </h3>
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowGuide(false)}

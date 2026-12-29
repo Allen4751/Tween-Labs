@@ -303,8 +303,34 @@ export const CanvasSizeModal: React.FC<{ engine: StudioEngine; snap: EngineSnaps
   const [w, setW] = useState(snap.width);
   const [h, setH] = useState(snap.height);
   const [fps, setFps] = useState(snap.fps);
+  const [wDraft, setWDraft] = useState(String(snap.width));
+  const [hDraft, setHDraft] = useState(String(snap.height));
+  const [fpsDraft, setFpsDraft] = useState(String(snap.fps));
   const [mode, setMode] = useState<'scale' | 'center'>('scale');
   const [bg, setBg] = useState<PaperBgMode>(snap.paperBg);
+
+  const clampDim = (raw: string, min: number, max: number, fallback: number) => {
+    const parsed = Number(raw.trim());
+    return Number.isFinite(parsed) && parsed > 0 ? Math.min(max, Math.max(min, Math.round(parsed))) : fallback;
+  };
+
+  const commitW = () => {
+    const next = clampDim(wDraft, 160, 3840, w);
+    setW(next);
+    setWDraft(String(next));
+  };
+
+  const commitH = () => {
+    const next = clampDim(hDraft, 160, 2160, h);
+    setH(next);
+    setHDraft(String(next));
+  };
+
+  const commitFps = () => {
+    const next = clampDim(fpsDraft, 1, 60, fps);
+    setFps(next);
+    setFpsDraft(String(next));
+  };
 
   const setOrientation = (dir: 'landscape' | 'portrait' | 'square') => {
     const big = Math.max(w, h);
@@ -312,12 +338,18 @@ export const CanvasSizeModal: React.FC<{ engine: StudioEngine; snap: EngineSnaps
     if (dir === 'landscape') {
       setW(big);
       setH(small);
+      setWDraft(String(big));
+      setHDraft(String(small));
     } else if (dir === 'portrait') {
       setW(small);
       setH(big);
+      setWDraft(String(small));
+      setHDraft(String(big));
     } else {
       setW(small);
       setH(small);
+      setWDraft(String(small));
+      setHDraft(String(small));
     }
   };
 
@@ -335,6 +367,8 @@ export const CanvasSizeModal: React.FC<{ engine: StudioEngine; snap: EngineSnaps
               onClick={() => {
                 setW(p.w);
                 setH(p.h);
+                setWDraft(String(p.w));
+                setHDraft(String(p.h));
               }}
               className={`px-2.5 py-1.5 rounded-lg border text-left cursor-pointer ${
                 w === p.w && h === p.h
@@ -371,15 +405,60 @@ export const CanvasSizeModal: React.FC<{ engine: StudioEngine; snap: EngineSnaps
       <div className="grid grid-cols-3 gap-2">
         <label className="block space-y-1">
           <span className="text-slate-500">Width (px)</span>
-          <input type="number" min={160} max={3840} value={w} onChange={(e) => setW(Number(e.target.value))} className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] font-mono-num" />
+          <input
+            type="number"
+            min={160}
+            max={3840}
+            value={wDraft}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setWDraft(raw);
+              const parsed = Number(raw);
+              if (raw !== '' && Number.isFinite(parsed) && parsed >= 160 && parsed <= 3840) {
+                setW(Math.round(parsed));
+              }
+            }}
+            onBlur={commitW}
+            className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] font-mono-num"
+          />
         </label>
         <label className="block space-y-1">
           <span className="text-slate-500">Height (px)</span>
-          <input type="number" min={160} max={2160} value={h} onChange={(e) => setH(Number(e.target.value))} className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] font-mono-num" />
+          <input
+            type="number"
+            min={160}
+            max={2160}
+            value={hDraft}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setHDraft(raw);
+              const parsed = Number(raw);
+              if (raw !== '' && Number.isFinite(parsed) && parsed >= 160 && parsed <= 2160) {
+                setH(Math.round(parsed));
+              }
+            }}
+            onBlur={commitH}
+            className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] font-mono-num"
+          />
         </label>
         <label className="block space-y-1">
           <span className="text-slate-500">FPS</span>
-          <input type="number" min={1} max={60} value={fps} onChange={(e) => setFps(Number(e.target.value))} className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] font-mono-num" />
+          <input
+            type="number"
+            min={1}
+            max={60}
+            value={fpsDraft}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setFpsDraft(raw);
+              const parsed = Number(raw);
+              if (raw !== '' && Number.isFinite(parsed) && parsed >= 1 && parsed <= 60) {
+                setFps(Math.round(parsed));
+              }
+            }}
+            onBlur={commitFps}
+            className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] font-mono-num"
+          />
         </label>
       </div>
 
@@ -439,8 +518,11 @@ export const CanvasSizeModal: React.FC<{ engine: StudioEngine; snap: EngineSnaps
         <button
           type="button"
           onClick={() => {
-            engine.setCanvasSizeAndBg(w, h, mode, bg);
-            if (fps !== snap.fps) engine.setFps(fps);
+            const safeW = clampDim(wDraft, 160, 3840, w);
+            const safeH = clampDim(hDraft, 160, 2160, h);
+            const safeFps = clampDim(fpsDraft, 1, 60, fps);
+            engine.setCanvasSizeAndBg(safeW, safeH, mode, bg);
+            if (safeFps !== snap.fps) engine.setFps(safeFps);
             onClose();
           }}
           className="h-8 px-4 rounded-lg bg-[#e8472f] hover:bg-[#d13b24] text-white font-semibold cursor-pointer"

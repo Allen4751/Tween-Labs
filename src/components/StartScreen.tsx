@@ -48,7 +48,7 @@ interface StartScreenProps {
   onReturnToStudio?: () => void;
   onToggleTheme: () => void;
   onCreateProject: (config: StartProjectConfig) => Promise<void>;
-  onOpenProject: (id: string) => Promise<void>;
+  onOpenProject: (id: string) => Promise<boolean>;
   onOpenProjectFile: (file: File) => Promise<void>;
   onDeleteProject: (id: string) => Promise<void>;
 }
@@ -154,6 +154,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   const [name, setName] = useState('Untitled');
   const [width, setWidth] = useState(960);
   const [height, setHeight] = useState(540);
+  const [widthDraft, setWidthDraft] = useState('960');
+  const [heightDraft, setHeightDraft] = useState('540');
   const [fps, setFps] = useState(12);
   const [paperBg, setPaperBg] = useState<PaperBgMode>('white');
   const [uiMode, setUiMode] = useState<StartUiMode>(defaultUiMode);
@@ -165,6 +167,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   const [dragOver, setDragOver] = useState(false);
   const [creating, setCreating] = useState(false);
   const [openingId, setOpeningId] = useState<string | null>(null);
+  const [openingFile, setOpeningFile] = useState(false);
   const [armedDel, setArmedDel] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -177,6 +180,20 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   const safeW = Math.min(3840, Math.max(160, Math.round(Number(width) || 960)));
   const safeH = Math.min(2160, Math.max(160, Math.round(Number(height) || 540)));
   const hasBgArt = Boolean(customImgUrl) || bgTemplateId !== 'none';
+
+  const commitWidthDraft = () => {
+    const parsed = Number(widthDraft.trim());
+    const next = Number.isFinite(parsed) && parsed > 0 ? Math.min(3840, Math.max(160, Math.round(parsed))) : safeW;
+    setWidth(next);
+    setWidthDraft(String(next));
+  };
+
+  const commitHeightDraft = () => {
+    const parsed = Number(heightDraft.trim());
+    const next = Number.isFinite(parsed) && parsed > 0 ? Math.min(2160, Math.max(160, Math.round(parsed))) : safeH;
+    setHeight(next);
+    setHeightDraft(String(next));
+  };
 
   const templateThumbs = useMemo(() => {
     const map: Partial<Record<BackgroundTemplateId, string | null>> = {};
@@ -281,7 +298,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   const handleCreate = async () => {
     if (creating) return;
     setErrorMsg(null);
+    setArmedDel(null);
     setCreating(true);
+    setWidth(safeW);
+    setHeight(safeH);
+    setWidthDraft(String(safeW));
+    setHeightDraft(String(safeH));
     try {
       await onCreateProject({
         name: name.trim() || 'Untitled',
@@ -302,12 +324,33 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   };
 
   const handleOpenSaved = async (id: string) => {
-    if (openingId) return;
+    if (openingId || openingFile) return;
+    setErrorMsg(null);
+    setArmedDel(null);
     setOpeningId(id);
     try {
-      await onOpenProject(id);
+      const ok = await onOpenProject(id);
+      if (!ok) {
+        setErrorMsg('Could not open that saved project. It may be corrupted or missing.');
+      }
+    } catch (err) {
+      setErrorMsg((err as Error).message || 'Could not open that saved project.');
     } finally {
       setOpeningId(null);
+    }
+  };
+
+  const handleOpenProjectFile = async (file: File) => {
+    if (openingFile || openingId) return;
+    setErrorMsg(null);
+    setArmedDel(null);
+    setOpeningFile(true);
+    try {
+      await onOpenProjectFile(file);
+    } catch (err) {
+      setErrorMsg((err as Error).message || 'Could not open project file. Make sure it is a valid Tween Studio JSON file.');
+    } finally {
+      setOpeningFile(false);
     }
   };
 
@@ -316,7 +359,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     : BACKGROUND_TEMPLATES.find((t) => t.id === bgTemplateId)?.name || 'Blank';
 
   return (
-    <div className="min-h-[100dvh] max-h-[100dvh] w-screen overflow-y-auto bg-slate-50 dark:bg-[#141519] text-slate-900 dark:text-slate-100">
+    <div className="h-[100dvh] w-full overflow-y-auto overflow-x-hidden bg-slate-50 dark:bg-[#141519] text-slate-900 dark:text-slate-100">
       <input
         ref={imgInputRef}
         type="file"
@@ -334,7 +377,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f) void onOpenProjectFile(f);
+          if (f) void handleOpenProjectFile(f);
           e.target.value = '';
         }}
       />
@@ -366,11 +409,16 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             )}
             <button
               type="button"
+              disabled={openingFile}
               onClick={() => projFileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-[#23262f] text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-[#23262f] disabled:opacity-60 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <FolderOpen className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-              <span>Open File</span>
+              {openingFile ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500 dark:text-slate-400" />
+              ) : (
+                <FolderOpen className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+              )}
+              <span>{openingFile ? 'Opening…' : 'Open File'}</span>
             </button>
             <button
               type="button"
@@ -499,7 +547,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {BACKGROUND_TEMPLATES.map((tpl) => {
                   const selected = !customImgUrl && bgTemplateId === tpl.id;
                   const thumbUrl = templateThumbs[tpl.id];
@@ -508,6 +556,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                       key={tpl.id}
                       type="button"
                       onClick={() => {
+                        loadedCustomRef.current = null;
                         setCustomImgUrl(null);
                         setCustomImgName(null);
                         setBgTemplateId(tpl.id);
@@ -601,9 +650,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const prevW = width;
-                    setWidth(height);
+                    const prevW = safeW;
+                    const prevH = safeH;
+                    setWidth(prevH);
                     setHeight(prevW);
+                    setWidthDraft(String(prevH));
+                    setHeightDraft(String(prevW));
                   }}
                   title="Swap width and height"
                   className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
@@ -623,6 +675,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                       onClick={() => {
                         setWidth(p.w);
                         setHeight(p.h);
+                        setWidthDraft(String(p.w));
+                        setHeightDraft(String(p.h));
                       }}
                       className={`px-2.5 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
                         active
@@ -646,8 +700,16 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     type="number"
                     min={160}
                     max={3840}
-                    value={width}
-                    onChange={(e) => setWidth(Number(e.target.value))}
+                    value={widthDraft}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setWidthDraft(raw);
+                      const parsed = Number(raw);
+                      if (raw !== '' && Number.isFinite(parsed) && parsed >= 160 && parsed <= 3840) {
+                        setWidth(Math.round(parsed));
+                      }
+                    }}
+                    onBlur={commitWidthDraft}
                     className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs font-mono-num text-slate-900 dark:text-white focus:outline-none focus:border-[#e8472f]"
                   />
                 </label>
@@ -657,8 +719,16 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     type="number"
                     min={160}
                     max={2160}
-                    value={height}
-                    onChange={(e) => setHeight(Number(e.target.value))}
+                    value={heightDraft}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setHeightDraft(raw);
+                      const parsed = Number(raw);
+                      if (raw !== '' && Number.isFinite(parsed) && parsed >= 160 && parsed <= 2160) {
+                        setHeight(Math.round(parsed));
+                      }
+                    }}
+                    onBlur={commitHeightDraft}
                     className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#141519] text-xs font-mono-num text-slate-900 dark:text-white focus:outline-none focus:border-[#e8472f]"
                   />
                 </label>
@@ -812,11 +882,17 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                       onClick={() => void handleOpenSaved(p.id)}
                       className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
                     >
-                      <img
-                        src={p.thumb}
-                        alt={p.name}
-                        className="w-20 h-12 rounded-md object-cover bg-white border border-slate-200 dark:border-slate-700 shrink-0"
-                      />
+                      {p.thumb ? (
+                        <img
+                          src={p.thumb}
+                          alt={p.name}
+                          className="w-20 h-12 rounded-md object-cover bg-white border border-slate-200 dark:border-slate-700 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-20 h-12 rounded-md bg-slate-100 dark:bg-[#141519] border border-slate-200 dark:border-slate-700 shrink-0 flex items-center justify-center text-[10px] font-medium text-slate-400">
+                          No preview
+                        </div>
+                      )}
                       <div className="min-w-0 space-y-0.5">
                         <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
                           {p.name}

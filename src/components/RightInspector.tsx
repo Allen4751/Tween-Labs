@@ -142,8 +142,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       } h-full flex flex-col bg-white/95 dark:bg-[#191b22]/95 border-l border-slate-200/70 dark:border-white/[0.06] shrink-0 overflow-hidden select-none`}
     >
       {/* Unified Non-Blocking Tab Switcher & Close Header */}
-      <div className="px-2.5 py-1.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-1.5 shrink-0 bg-slate-50/70 dark:bg-[#141519]/70">
-        <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/70 dark:bg-white/[0.06]">
+      <div className="px-2 py-1.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-1 shrink-0 bg-slate-50/70 dark:bg-[#141519]/70">
+        <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/70 dark:bg-white/[0.06] min-w-0 overflow-x-auto no-scrollbar">
           {(
             [
               { id: 'properties', label: 'Props' },
@@ -157,7 +157,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setTab(tab.id)}
-                className={`px-2.5 h-7 rounded-md text-[11px] font-semibold cursor-pointer transition ${
+                className={`px-2 h-7 rounded-md text-[11px] font-semibold cursor-pointer transition shrink-0 whitespace-nowrap ${
                   on
                     ? 'bg-white dark:bg-[#252832] text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -174,7 +174,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             onClick={onClose}
             aria-label="Close inspector panel"
             title="Close panel"
-            className="inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-slate-200/80 dark:hover:bg-white/[0.1] text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer transition"
+            className="inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-slate-200/80 dark:hover:bg-white/[0.1] text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer transition shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

@@ -1359,7 +1359,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
         {/* Bottom-left Stage Status & Zoom HUD (Classic mode only; Minimal uses pinch + Guides popover) */}
         {uiMode === 'classic' && (
-        <div className="flex absolute bottom-2.5 left-2 sm:left-2.5 z-10 h-8 max-w-[calc(100%-104px)] items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2.5 rounded-xl bg-white/92 dark:bg-[#191b22]/92 border border-slate-200/70 dark:border-white/10 shadow-lg backdrop-blur-md text-xs select-none overflow-hidden">
+        <div
+          className={`flex absolute bottom-2.5 left-2 sm:left-2.5 z-10 h-8 ${
+            !inspectorOpen && snap.hasSelection
+              ? 'max-w-[calc(100%-86px)] min-[380px]:max-w-[calc(100%-154px)] sm:max-w-[calc(100%-204px)]'
+              : 'max-w-[calc(100%-54px)] min-[380px]:max-w-[calc(100%-96px)] sm:max-w-[calc(100%-116px)]'
+          } items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2.5 rounded-xl bg-white/92 dark:bg-[#191b22]/92 border border-slate-200/70 dark:border-white/10 shadow-lg backdrop-blur-md text-xs select-none overflow-hidden`}
+        >
           <button
             type="button"
             onClick={() => engine.zoomStep(0.8)}
@@ -1388,8 +1394,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <Maximize className="w-3 h-3" />
             <span className="hidden sm:inline">Fit</span>
           </button>
-          <div className="hidden min-[420px]:block h-3.5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" />
-          <span className="hidden min-[420px]:inline font-mono-num text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+          <div className={`${!inspectorOpen && snap.hasSelection ? 'hidden sm:block' : 'hidden min-[420px]:block'} h-3.5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0`} />
+          <span className={`${!inspectorOpen && snap.hasSelection ? 'hidden sm:inline' : 'hidden min-[420px]:inline'} font-mono-num text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0`}>
             F{snap.frameIndex + 1}/{snap.frameCount}
             <span className="hidden sm:inline"> · {snap.memMb.toFixed(1)} MB</span>
           </span>
